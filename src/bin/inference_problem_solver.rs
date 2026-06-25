@@ -1,6 +1,8 @@
-use biodivine_algo_smt_inference::bn_inference::constraints::{StateIsFixedPoint, ValueComparison};
+use biodivine_algo_smt_inference::bn_inference::constraints::{
+    SpaceIsNonEmpty, SpaceVariableBinding, StateIsFixedPoint, ValueComparison,
+};
 use biodivine_algo_smt_inference::bn_inference::{
-    BlockingAtom, InferenceProblem, InferenceProblemEncoder, InferenceProblemIterator,
+    BlockingAtom, InferenceProblem, InferenceProblemEncoder, InferenceProblemIterator, SpaceLiteral,
 };
 use biodivine_algo_smt_inference::smt_solver::{
     AbstractMonotoneSolver, AbstractSolver, BoundedIntSolver, DynMonotoneBoundedIntSolver,
@@ -13,10 +15,6 @@ use log::{error, info};
 use std::collections::BTreeMap;
 use std::str::FromStr;
 use z3::{Model, SatResult, set_global_param};
-
-fn parse_blocking_atom(input: &str) -> Result<BlockingAtom, String> {
-    BlockingAtom::from_str(input).map_err(|err| err.to_string())
-}
 
 #[derive(Parser)]
 #[clap(about = "SMT benchmarking prototype for BN inference.")]
@@ -76,6 +74,56 @@ struct Arguments {
     /// `state/var` = variable in state, `$var` = function of var).
     #[clap(long, value_parser = parse_blocking_atom, default_values = ["*/*", "$*"])]
     projection: Vec<BlockingAtom>,
+}
+
+/// A non-empty set of allowed literals for one variable in a trap space (e.g. `[1, "*"]`).
+/// Single literals in JSON are parsed as singleton vectors.
+type SpaceValue = Vec<SpaceLiteral>;
+
+fn parse_trap_literal(value: &serde_json::Value) -> Result<SpaceLiteral, String> {
+    match value {
+        serde_json::Value::Number(number) => match number.as_u64() {
+            Some(0) => Ok(SpaceLiteral::Zero),
+            Some(1) => Ok(SpaceLiteral::One),
+            _ => Err(format!("Invalid trap literal number: {number}")),
+        },
+        serde_json::Value::String(string) => match string.as_str() {
+            "0" => Ok(SpaceLiteral::Zero),
+            "1" => Ok(SpaceLiteral::One),
+            "*" => Ok(SpaceLiteral::Any),
+            _ => Err(format!("Invalid trap literal string: {string}")),
+        },
+        other => Err(format!("Invalid trap literal: {other}")),
+    }
+}
+
+fn parse_trap_value(value: serde_json::Value) -> Result<SpaceValue, String> {
+    match value {
+        serde_json::Value::Array(values) => {
+            if values.is_empty() {
+                return Err("Trap value set must be non-empty".to_string());
+            }
+            values.iter().map(parse_trap_literal).collect()
+        }
+        other => parse_trap_literal(&other).map(|literal| vec![literal]),
+    }
+}
+
+fn parse_trap_space(json_str: &str) -> BTreeMap<String, SpaceValue> {
+    let raw: BTreeMap<String, serde_json::Value> =
+        serde_json::from_str(json_str).expect("Failed to parse trap space string as JSON");
+    raw.into_iter()
+        .map(|(var_name, value)| {
+            let trap_value = parse_trap_value(value).unwrap_or_else(|err| {
+                panic!("Invalid trap value for variable `{var_name}`: {err}")
+            });
+            (var_name, trap_value)
+        })
+        .collect()
+}
+
+fn parse_blocking_atom(input: &str) -> Result<BlockingAtom, String> {
+    BlockingAtom::from_str(input).map_err(|err| err.to_string())
 }
 
 fn print_solution_details<S: AbstractMonotoneSolver + 'static>(
@@ -162,13 +210,14 @@ fn main() -> Result<(), anyhow::Error> {
     let psbn = BooleanNetwork::try_from(model_string.as_str()).unwrap();
     let psbn = psbn.name_implicit_parameters();
 
-    info!("Loading observations and collecting fixed-point specification...");
+    info!("Loading observations and collecting fixed-point/trap-space specification...");
 
     let annotations = ModelAnnotation::from_model_string(&model_string);
 
     // This is a legacy way to read constraints that will be removed in the future,
     // but for now we keep it to ensure backwards compatibility.
-    let mut observations = BTreeMap::new();
+    let mut fp_observations = BTreeMap::new();
+    let mut trap_spaces = BTreeMap::new();
 
     // Here, iteration is safe because we are inserting into a sorted map that will be used later.
     #[allow(clippy::iter_over_hash_type)]
@@ -177,9 +226,23 @@ fn main() -> Result<(), anyhow::Error> {
             let json_str = fp_values.value().expect("Missing annotation value");
             let map: BTreeMap<String, u32> =
                 serde_json::from_str(json_str).expect("Failed to parse fixed-point string as JSON");
-            observations.insert(fp_id.to_string(), map);
+            fp_observations.insert(fp_id.to_string(), map);
         }
     }
+
+    #[allow(clippy::iter_over_hash_type)]
+    if let Some(trap_node) = annotations.get_child(&["trap"]) {
+        for (trap_id, trap_values) in trap_node.children() {
+            let json_str = trap_values.value().expect("Missing annotation value");
+            trap_spaces.insert(trap_id.to_string(), parse_trap_space(json_str));
+        }
+    }
+
+    info!(
+        "Loaded {} fixed-point(s) and {} trap space(s).",
+        fp_observations.len(),
+        trap_spaces.len()
+    );
 
     info!("Building solver using `{}` encoding..", args.solver);
 
@@ -222,7 +285,7 @@ fn main() -> Result<(), anyhow::Error> {
     inference_problem.initialize_regulation_constraints(psbn.as_graph())?;
 
     // Declare all fixed-points:
-    for (state_name, observation) in &observations {
+    for (state_name, observation) in &fp_observations {
         assert!(inference_problem.declare_state(state_name.as_str()));
         let fix_constraint = StateIsFixedPoint::new(state_name.as_str());
         inference_problem.assert_constraint(fix_constraint)?;
@@ -235,6 +298,32 @@ fn main() -> Result<(), anyhow::Error> {
             let constraint = ValueComparison::variable_assignment(state_name, var_id, *value);
             inference_problem.assert_constraint(constraint)?;
         }
+    }
+
+    // Declare all trap-spaces:
+    for (space_name, space_values) in &trap_spaces {
+        assert!(inference_problem.declare_space(space_name.as_str()));
+        let space = inference_problem
+            .get_space(space_name.as_str())
+            .unwrap()
+            .clone();
+        // Ensure the space is non-empty:
+        let space_valid_constraint = SpaceIsNonEmpty::new(space.clone());
+        inference_problem.assert_constraint(space_valid_constraint)?;
+
+        // Here, we ignore observation weights (if any) and just assert them all as hard constraints:
+        for (var_name, space_value) in space_values {
+            let var_id = psbn
+                .as_graph()
+                .find_variable(var_name)
+                .unwrap_or_else(|| panic!("Unknown variable: `{}`", var_name));
+            // Restrict the range of low/high states for the variable based on the allowed values:
+            let constraint =
+                SpaceVariableBinding::new(space.low(), space.high(), var_id, space_value.clone());
+            inference_problem.assert_constraint(constraint)?;
+        }
+
+        // TODO: Assert that the space is a valid trap space (maybe in the loop above?).
     }
 
     inference_problem.initialize_constraints(&psbn, &annotations)?;

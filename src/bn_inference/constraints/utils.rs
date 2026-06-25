@@ -39,6 +39,16 @@ pub fn check_state_exists<S: 'static>(
     Ok(())
 }
 
+pub fn check_space_exists<S: 'static>(
+    problem: &InferenceProblem<S>,
+    space: &str,
+) -> Result<(), anyhow::Error> {
+    if !problem.has_space(space) {
+        anyhow::bail!("Space `{space}` not found.");
+    }
+    Ok(())
+}
+
 pub fn check_variable_exists<S: 'static>(
     problem: &InferenceProblem<S>,
     variable: VariableId,

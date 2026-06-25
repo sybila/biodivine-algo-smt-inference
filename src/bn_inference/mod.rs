@@ -1,5 +1,6 @@
 mod inference_problem;
 pub use inference_problem::InferenceProblem;
+pub use inference_problem::{Space, SpaceLiteral};
 
 mod inference_problem_encoder;
 pub use inference_problem_encoder::InferenceProblemEncoder;

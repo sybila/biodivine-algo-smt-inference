@@ -2,20 +2,59 @@ use crate::bn_inference::constraints::{
     ConstraintStrings, RawConstraint, RegulatorIsEssential, RegulatorIsMonotone, SoftConstraint,
     StateComparison, StateIsFixedPoint, ValueComparison,
 };
-use crate::bn_inference::{DynInferenceConstraint, InferenceConstraint};
+use crate::bn_inference::{DynInferenceConstraint, InferenceConstraint, InferenceProblemEncoder};
 use crate::smt_solver::typed_ast::{AstType, TypedAst};
 use crate::smt_solver::{
-    AbstractMonotoneBoundedIntOptimizeSolver, AbstractMonotoneBoundedIntSolver,
+    AbstractMonotoneBoundedIntOptimizeSolver, AbstractMonotoneBoundedIntSolver, AbstractSolver,
 };
 use biodivine_lib_param_bn::{
     BooleanNetwork, FnUpdate, ModelAnnotation, RegulatoryGraph, VariableId,
 };
 use num_rational::BigRational;
 use num_traits::Zero;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Index, IndexMut};
 use z3::ast::Bool;
 use z3::{Sort, SortKind};
+
+/// A single literal in a trap space specification: `0`, `1`, or `*` (any value).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SpaceLiteral {
+    Zero,
+    One,
+    Any,
+}
+
+#[derive(Eq, PartialEq, Hash, PartialOrd, Ord, Debug, Clone)]
+pub struct Space {
+    name: String,
+    low: String,
+    high: String,
+}
+
+impl Space {
+    pub fn new(name: &str) -> Space {
+        let low = format!("{}__low", name);
+        let high = format!("{}__high", name);
+        Space {
+            name: name.to_string(),
+            low,
+            high,
+        }
+    }
+
+    pub fn low(&self) -> &str {
+        &self.low
+    }
+
+    pub fn high(&self) -> &str {
+        &self.high
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
 
 /// Stores input data for a model inference problem without interacting with a solver.
 pub struct InferenceProblem<SOLVER> {
@@ -24,6 +63,10 @@ pub struct InferenceProblem<SOLVER> {
     /// Collection of "named states" that can be referenced by inference constraints
     /// to assert model properties.
     declared_abstract_states: BTreeSet<String>,
+    /// Collection of "named spaces" that can be referenced by inference constraints
+    /// to assert model properties. Spaces are internally represented by a pair of abstract
+    /// states (low and high).
+    declared_abstract_spaces: BTreeMap<String, Space>,
     /// List of constraints that must be satisfied by the inferred model.
     inference_constraints: Vec<DynInferenceConstraint<SOLVER>>,
 }
@@ -148,6 +191,7 @@ impl<SOLVER: 'static> InferenceProblem<SOLVER> {
         InferenceProblem {
             declared_variables: vec![],
             declared_abstract_states: Default::default(),
+            declared_abstract_spaces: Default::default(),
             inference_constraints: vec![],
         }
     }
@@ -170,8 +214,16 @@ impl<SOLVER: 'static> InferenceProblem<SOLVER> {
         self.declared_variables.get_mut(variable.to_index())
     }
 
+    pub fn get_space(&self, space_name: &str) -> Option<&Space> {
+        self.declared_abstract_spaces.get(space_name)
+    }
+
     pub fn has_state(&self, state: &str) -> bool {
         self.declared_abstract_states.contains(state)
+    }
+
+    pub fn has_space(&self, space_name: &str) -> bool {
+        self.declared_abstract_spaces.contains_key(space_name)
     }
 
     pub fn variables(&self) -> impl Iterator<Item = VariableId> {
@@ -180,6 +232,10 @@ impl<SOLVER: 'static> InferenceProblem<SOLVER> {
 
     pub fn states(&self) -> impl Iterator<Item = String> {
         self.declared_abstract_states.iter().cloned()
+    }
+
+    pub fn spaces(&self) -> impl Iterator<Item = String> {
+        self.declared_abstract_spaces.keys().cloned()
     }
 
     pub fn constraints(&self) -> impl Iterator<Item = &dyn InferenceConstraint<SOLVER>> {
@@ -215,6 +271,22 @@ impl<SOLVER: 'static> InferenceProblem<SOLVER> {
             return false;
         }
         self.declared_abstract_states.insert(name.to_string());
+        true
+    }
+
+    /// Declare a new abstract space, returning true if the space was created
+    /// successfully (false if it already exists).
+    ///
+    /// Each space is internally represented by a pair of abstract states (low and high).
+    pub fn declare_space(&mut self, name: &str) -> bool {
+        if self.declared_abstract_states.contains(name) {
+            return false;
+        }
+        let space = Space::new(name);
+        self.declare_state(space.low());
+        self.declare_state(space.high());
+        self.declared_abstract_spaces
+            .insert(name.to_string(), space);
         true
     }
 
