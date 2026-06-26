@@ -8,6 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use z3::ast::{Ast, Bool, Dynamic, forall_const};
 use z3::{FuncDecl, Model, SatResult, Symbol};
 
+/// A single input-space and output-value specification for an update function.
+/// It consists of the input space bounds (low and high vectors) and the output value
+/// bounds (low and high atoms).
+type FunctionSpaceSpecification = (Vec<TypedAst>, Vec<TypedAst>, TypedAst, TypedAst);
+
 pub struct QuantifiedMonotoneSolver<INNER: AbstractSolver> {
     inner: INNER,
     /// When quantification over Boolean input is detected, one quantified variable is eliminated
@@ -18,12 +23,16 @@ pub struct QuantifiedMonotoneSolver<INNER: AbstractSolver> {
     /// The solver uses this set to identify functions that already have their monotonicity
     /// asserted and thus do not need new assertions.
     merged_monotonicity_constraints: Option<BTreeSet<String>>,
-    /// Indicates which functions appeared in existing assertions (monotonicity must be declared
-    /// before the function is first used). We are saving the whole declaration, not just the name,
-    /// because we have to take the declaration from somewhere before creating the
-    /// merged constraint.
+    /// Indicates which functions already appeared in ordinary assertions, i.e. outside
+    /// monotonicity or space registration. Monotonicity must be declared before any space specification
+    /// and both must be declared before the function is first used in ordinary assertions.
+    /// We are saving the whole declaration, not just the name, because we have to take the declaration from
+    /// somewhere before creating the merged constraint.
     has_asserted: BTreeMap<String, FuncDecl>,
     function_info: BTreeMap<String, BTreeMap<usize, Monotonicity>>,
+    /// Function space specifications for each update function (each specification is a tuple of input space
+    /// bounds and function output bounds).
+    fn_space_specifications: BTreeMap<String, Vec<FunctionSpaceSpecification>>,
 }
 
 impl<INNER: AbstractSolver> QuantifiedMonotoneSolver<INNER> {
@@ -36,6 +45,7 @@ impl<INNER: AbstractSolver> QuantifiedMonotoneSolver<INNER> {
             merged_monotonicity_constraints: None,
             has_asserted: BTreeMap::new(),
             function_info: BTreeMap::new(),
+            fn_space_specifications: BTreeMap::new(),
         }
     }
 
@@ -48,6 +58,7 @@ impl<INNER: AbstractSolver> QuantifiedMonotoneSolver<INNER> {
             merged_monotonicity_constraints: Some(BTreeSet::new()),
             has_asserted: BTreeMap::new(),
             function_info: BTreeMap::new(),
+            fn_space_specifications: BTreeMap::new(),
         }
     }
 
@@ -220,12 +231,64 @@ impl<INNER: AbstractSolver> QuantifiedMonotoneSolver<INNER> {
 
         if !self.should_merge_monotonicity_constraints() {
             // If constraint merging is turned off, immediately assert the monotonicity
-            // for this specific function input:
+            // for this specific function input. Use `inner.assert` so this registration
+            // phase does not count as an ordinary function usage.
             let is_positive = monotonicity == Monotonicity::Positive;
-            self.assert(&self.mk_single_monotonicity_constraint(f, i, is_positive)?);
+            self.inner
+                .assert(&self.mk_single_monotonicity_constraint(f, i, is_positive)?);
         }
 
         Ok(())
+    }
+
+    /// Create a quantified specification constraint for an uninterpreted update function.
+    /// The constraint ensures that if the input arguments are within the given space bounds, then the
+    /// output value of the function is within the given output value bounds.
+    ///
+    /// The constraint has the following form:
+    /// ```text
+    /// forall arg_vector: ((\bigwedge_{i=0}^{n} argument_low[i] <= arg_vector[i] <= argument_high[i]) ->
+    ///                     (output_low <= f(arg_vector) <= output_high))
+    /// ```
+    fn mk_function_space_constraint(
+        f: &FuncDecl,
+        argument_low: &[TypedAst],
+        argument_high: &[TypedAst],
+        output_low: &TypedAst,
+        output_high: &TypedAst,
+    ) -> Result<Bool, anyhow::Error> {
+        let (domain, range) = extract_function_type_signature(f)?;
+
+        if argument_low.len() != domain.len() || argument_high.len() != domain.len() {
+            anyhow::bail!("Function input space argument bounds have invalid length.");
+        }
+
+        // Variables representing the arguments of the update function (used for quantification)
+        let args: Vec<TypedAst> = domain
+            .iter()
+            .enumerate()
+            .map(|(i, ty)| ty.new_const(format!("fn_input_arg_{}_{}", f.name(), i)))
+            .collect();
+
+        let input_in_bounds = args
+            .iter()
+            .enumerate()
+            .map(|(i, arg)| {
+                Ok(Bool::and(&[
+                    argument_low[i].le(arg)?,
+                    arg.le(&argument_high[i])?,
+                ]))
+            })
+            .collect::<Result<Vec<_>, anyhow::Error>>()?;
+
+        let f_output = TypedAst::cast_dynamic(range, f.apply(&args.iter().dyn_vec()));
+        let output_in_bounds = Bool::and(&[output_low.le(&f_output)?, f_output.le(output_high)?]);
+
+        Ok(forall_const(
+            &args.iter().dyn_vec(),
+            &[],
+            &Bool::and(&input_in_bounds).implies(&output_in_bounds),
+        ))
     }
 
     /// Create unified monotonicity assertions for functions that have some declared monotonicity
@@ -282,6 +345,49 @@ impl<INNER: AbstractSolver> AbstractMonotoneSolver for QuantifiedMonotoneSolver<
             .get(&f.name())
             .and_then(|info| info.get(&i).copied())
     }
+
+    fn set_space_specification(
+        &mut self,
+        f: &FuncDecl,
+        argument_low: &[TypedAst],
+        argument_high: &[TypedAst],
+        output_low: &TypedAst,
+        output_high: &TypedAst,
+    ) -> Result<(), anyhow::Error> {
+        let name = f.name();
+        if self.has_asserted.contains_key(&name) {
+            anyhow::bail!(
+                "Function space specification of `{name}` must be declared before all ordinary assertions using `{name}`."
+            );
+        }
+
+        if argument_low.len() != f.arity() || argument_high.len() != f.arity() {
+            anyhow::bail!(
+                "Expected {} function input space argument bounds for `{name}`, but got {} and {}.",
+                f.arity(),
+                argument_low.len(),
+                argument_high.len()
+            );
+        }
+
+        // Assert the space specification constraint for this function. Use `inner.assert` so this
+        // registration phase does not count as an ordinary function usage.
+        self.inner.assert(&Self::mk_function_space_constraint(
+            f,
+            argument_low,
+            argument_high,
+            output_low,
+            output_high,
+        )?);
+
+        self.fn_space_specifications.entry(name).or_default().push((
+            argument_low.to_vec(),
+            argument_high.to_vec(),
+            output_low.clone(),
+            output_high.clone(),
+        ));
+        Ok(())
+    }
 }
 
 impl Default for QuantifiedMonotoneSolver<z3::Solver> {
@@ -292,6 +398,7 @@ impl Default for QuantifiedMonotoneSolver<z3::Solver> {
             merged_monotonicity_constraints: None,
             function_info: BTreeMap::new(),
             has_asserted: BTreeMap::new(),
+            fn_space_specifications: BTreeMap::new(),
         }
     }
 }
@@ -300,7 +407,7 @@ impl<INNER: AbstractSolver> AbstractSolver for QuantifiedMonotoneSolver<INNER> {
     fn assert(&mut self, formula: &Bool) {
         self.inner.assert(formula);
 
-        // Remember functions that already appeared in an assertion:
+        // Remember functions that already appeared in an (ordinary) assertion:
         for app in extract_function_applications(formula) {
             let decl = app.decl();
             self.has_asserted.insert(decl.name(), decl);

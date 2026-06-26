@@ -2,10 +2,10 @@ use crate::bn_inference::constraints::{
     ConstraintStrings, RawConstraint, RegulatorIsEssential, RegulatorIsMonotone, SoftConstraint,
     StateComparison, StateIsFixedPoint, ValueComparison,
 };
-use crate::bn_inference::{DynInferenceConstraint, InferenceConstraint, InferenceProblemEncoder};
+use crate::bn_inference::{DynInferenceConstraint, InferenceConstraint};
 use crate::smt_solver::typed_ast::{AstType, TypedAst};
 use crate::smt_solver::{
-    AbstractMonotoneBoundedIntOptimizeSolver, AbstractMonotoneBoundedIntSolver, AbstractSolver,
+    AbstractMonotoneBoundedIntOptimizeSolver, AbstractMonotoneBoundedIntSolver,
 };
 use biodivine_lib_param_bn::{
     BooleanNetwork, FnUpdate, ModelAnnotation, RegulatoryGraph, VariableId,
@@ -381,22 +381,42 @@ impl<SOLVER: AbstractMonotoneBoundedIntSolver + 'static> InferenceProblem<SOLVER
         Ok(())
     }
 
+    /// Initialize monotonicity constraints. These must be encoded before trap-space
+    /// specifications and any other constraints that call update functions.
+    pub fn initialize_monotonicity_constraints(
+        &mut self,
+        rg: &RegulatoryGraph,
+    ) -> Result<(), anyhow::Error> {
+        for c in RegulatorIsMonotone::read_from(rg) {
+            self.assert_constraint(c)?;
+        }
+        Ok(())
+    }
+
+    /// Initialize essentiality constraints. These call update functions and must be encoded
+    /// after trap-space specifications (see [`SpaceIsTrapSpace`]).
+    pub fn initialize_essentiality_constraints(
+        &mut self,
+        rg: &RegulatoryGraph,
+    ) -> Result<(), anyhow::Error> {
+        for c in RegulatorIsEssential::read_from(rg) {
+            self.assert_constraint(c)?;
+        }
+        Ok(())
+    }
+
     /// Initialize the regulation constraints (monotonicity and essentiality) with the assumption
     /// that all relevant regulations already exist.
+    ///
+    /// When trap spaces are present, call [`Self::initialize_monotonicity_constraints`],
+    /// register trap constraints, then [`Self::initialize_essentiality_constraints`]
+    /// to satisfy the required solver encoding order.
     pub fn initialize_regulation_constraints(
         &mut self,
         rg: &RegulatoryGraph,
     ) -> Result<(), anyhow::Error> {
-        // Declare all monotonic inputs (these need to go first):
-        for c in RegulatorIsMonotone::read_from(rg) {
-            self.assert_constraint(c)?;
-        }
-
-        // Declare all essential inputs:
-        for c in RegulatorIsEssential::read_from(rg) {
-            self.assert_constraint(c)?;
-        }
-
+        self.initialize_monotonicity_constraints(rg)?;
+        self.initialize_essentiality_constraints(rg)?;
         Ok(())
     }
 

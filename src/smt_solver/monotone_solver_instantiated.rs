@@ -338,6 +338,17 @@ impl<INNER: AbstractSolver> AbstractMonotoneSolver for InstantiatedMonotoneSolve
             .get(&f.name())
             .and_then(|info| info.arguments.get(&i).copied())
     }
+
+    fn set_space_specification(
+        &mut self,
+        _f: &FuncDecl,
+        _argument_low: &[TypedAst],
+        _argument_high: &[TypedAst],
+        _output_low: &TypedAst,
+        _output_high: &TypedAst,
+    ) -> Result<(), anyhow::Error> {
+        todo!("Trap-space specifications are not yet supported by the instantiated solver.")
+    }
 }
 
 impl<INNER: AbstractSolver> AbstractSolver for InstantiatedMonotoneSolver<INNER> {

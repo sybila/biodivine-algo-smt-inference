@@ -1,5 +1,5 @@
 use biodivine_algo_smt_inference::bn_inference::constraints::{
-    SpaceIsNonEmpty, SpaceVariableBinding, StateIsFixedPoint, ValueComparison,
+    SpaceIsNonEmpty, SpaceIsTrapSpace, SpaceVariableBinding, StateIsFixedPoint, ValueComparison,
 };
 use biodivine_algo_smt_inference::bn_inference::{
     BlockingAtom, InferenceProblem, InferenceProblemEncoder, InferenceProblemIterator, SpaceLiteral,
@@ -282,7 +282,36 @@ fn main() -> Result<(), anyhow::Error> {
 
     inference_problem.initialize_regulations(psbn.as_graph())?;
     inference_problem.initialize_update_expressions(&psbn)?;
-    inference_problem.initialize_regulation_constraints(psbn.as_graph())?;
+    inference_problem.initialize_monotonicity_constraints(psbn.as_graph())?;
+
+    // Trap spaces (and essentiality below) must be encoded before constraints that call
+    // update functions in ordinary assertions (fixed points, essentiality, etc.).
+    // TODO: Maybe merge how we handle fixed points and trap spaces?
+    for (space_name, space_values) in &trap_spaces {
+        assert!(inference_problem.declare_space(space_name.as_str()));
+        inference_problem.assert_constraint(SpaceIsTrapSpace::new(space_name))?;
+
+        let space = inference_problem
+            .get_space(space_name.as_str())
+            .unwrap()
+            .clone();
+        inference_problem.assert_constraint(SpaceIsNonEmpty::new(space))?;
+
+        // Here, we ignore observation weights (if any) and just assert them all as hard constraints:
+        for (var_name, space_value) in space_values {
+            let var_id = psbn
+                .as_graph()
+                .find_variable(var_name)
+                .unwrap_or_else(|| panic!("Unknown variable: `{}`", var_name));
+            inference_problem.assert_constraint(SpaceVariableBinding::new(
+                space_name,
+                var_id,
+                space_value.clone(),
+            ))?;
+        }
+    }
+
+    inference_problem.initialize_essentiality_constraints(psbn.as_graph())?;
 
     // Declare all fixed-points:
     for (state_name, observation) in &fp_observations {
@@ -298,32 +327,6 @@ fn main() -> Result<(), anyhow::Error> {
             let constraint = ValueComparison::variable_assignment(state_name, var_id, *value);
             inference_problem.assert_constraint(constraint)?;
         }
-    }
-
-    // Declare all trap-spaces:
-    for (space_name, space_values) in &trap_spaces {
-        assert!(inference_problem.declare_space(space_name.as_str()));
-        let space = inference_problem
-            .get_space(space_name.as_str())
-            .unwrap()
-            .clone();
-        // Ensure the space is non-empty:
-        let space_valid_constraint = SpaceIsNonEmpty::new(space.clone());
-        inference_problem.assert_constraint(space_valid_constraint)?;
-
-        // Here, we ignore observation weights (if any) and just assert them all as hard constraints:
-        for (var_name, space_value) in space_values {
-            let var_id = psbn
-                .as_graph()
-                .find_variable(var_name)
-                .unwrap_or_else(|| panic!("Unknown variable: `{}`", var_name));
-            // Restrict the range of low/high states for the variable based on the allowed values:
-            let constraint =
-                SpaceVariableBinding::new(space.low(), space.high(), var_id, space_value.clone());
-            inference_problem.assert_constraint(constraint)?;
-        }
-
-        // TODO: Assert that the space is a valid trap space (maybe in the loop above?).
     }
 
     inference_problem.initialize_constraints(&psbn, &annotations)?;

@@ -16,22 +16,15 @@ use z3::ast::Bool;
 /// - `*` requires the bounds to differ (`low != high`).
 #[derive(InferenceConstraint, Debug, PartialEq, Eq, Clone, Hash)]
 pub struct SpaceVariableBinding {
-    low: String,
-    high: String,
+    space: String,
     variable: VariableId,
     allowed_values: Vec<SpaceLiteral>,
 }
 
 impl SpaceVariableBinding {
-    pub fn new(
-        low: &str,
-        high: &str,
-        variable: VariableId,
-        allowed_values: Vec<SpaceLiteral>,
-    ) -> Self {
+    pub fn new(space: &str, variable: VariableId, allowed_values: Vec<SpaceLiteral>) -> Self {
         SpaceVariableBinding {
-            low: low.to_string(),
-            high: high.to_string(),
+            space: space.to_string(),
             variable,
             allowed_values,
         }
@@ -43,29 +36,32 @@ impl SpaceVariableBinding {
         encoder: &InferenceProblemEncoder<SOLVER>,
         literal: SpaceLiteral,
     ) -> Result<Bool, anyhow::Error> {
+        let space = encoder.problem.get_space(&self.space).unwrap();
         match literal {
             SpaceLiteral::Zero => {
-                let low_is_zero = ValueComparison::variable_assignment(&self.low, self.variable, 0);
+                let low_is_zero =
+                    ValueComparison::variable_assignment(space.low(), self.variable, 0);
                 let high_is_zero =
-                    ValueComparison::variable_assignment(&self.high, self.variable, 0);
+                    ValueComparison::variable_assignment(space.high(), self.variable, 0);
                 Ok(Bool::and(&[
                     low_is_zero.mk_assertion(encoder)?,
                     high_is_zero.mk_assertion(encoder)?,
                 ]))
             }
             SpaceLiteral::One => {
-                let low_is_one = ValueComparison::variable_assignment(&self.low, self.variable, 1);
+                let low_is_one =
+                    ValueComparison::variable_assignment(space.low(), self.variable, 1);
                 let high_is_one =
-                    ValueComparison::variable_assignment(&self.high, self.variable, 1);
+                    ValueComparison::variable_assignment(space.high(), self.variable, 1);
                 Ok(Bool::and(&[
                     low_is_one.mk_assertion(encoder)?,
                     high_is_one.mk_assertion(encoder)?,
                 ]))
             }
             SpaceLiteral::Any => ValueComparison::new(
-                ComparedValue::VariableInState(self.low.clone(), self.variable),
+                ComparedValue::VariableInState(space.low().to_string(), self.variable),
                 CmpOp::NotEqual,
-                ComparedValue::VariableInState(self.high.clone(), self.variable),
+                ComparedValue::VariableInState(space.high().to_string(), self.variable),
             )
             .mk_assertion(encoder),
         }
@@ -77,8 +73,11 @@ impl<SOLVER: AbstractSolver + 'static> SimpleInferenceConstraint<SOLVER> for Spa
         if self.allowed_values.is_empty() {
             anyhow::bail!("Space variable binding must contain at least one literal.");
         }
-        check_state_exists(problem, &self.low)?;
-        check_state_exists(problem, &self.high)?;
+        let space = problem
+            .get_space(&self.space)
+            .ok_or_else(|| anyhow::anyhow!("Space `{}` not found.", self.space))?;
+        check_state_exists(problem, space.low())?;
+        check_state_exists(problem, space.high())?;
         check_variable_exists(problem, self.variable)?;
         Ok(())
     }

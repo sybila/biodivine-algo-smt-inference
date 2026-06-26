@@ -21,6 +21,9 @@ pub use soft_constraint::SoftConstraint;
 mod space_is_non_empty;
 pub use space_is_non_empty::SpaceIsNonEmpty;
 
+mod space_is_trap_space;
+pub use space_is_trap_space::SpaceIsTrapSpace;
+
 mod space_variable_binding;
 pub use space_variable_binding::SpaceVariableBinding;
 

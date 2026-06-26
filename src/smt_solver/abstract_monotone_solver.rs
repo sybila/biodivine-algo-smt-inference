@@ -1,3 +1,4 @@
+use crate::smt_solver::typed_ast::TypedAst;
 use crate::smt_solver::{AbstractSolver, IntFunction};
 use auto_impl::auto_impl;
 use z3::{FuncDecl, Model};
@@ -25,8 +26,24 @@ pub trait AbstractMonotoneSolver: AbstractSolver {
     ///
     /// What type of function can be declared as monotone is solver-dependent, but typically,
     /// the solver should support functions with domain/range using `Int` and `Bool` values.
-    /// /// Returns an error result if the function-argument combination is not supported.
+    ///
+    /// Returns an error result if the function-argument combination is not supported.
     fn set_antimonotone(&mut self, f: &FuncDecl, i: usize) -> Result<(), anyhow::Error>;
+
+    /// Specify that an update function must map all input vectors within a given space (given as two
+    /// vectors of `argument_low` and `argument_high` bounds) to an output within given output bounds
+    /// (`output_low` and `output_high`).
+    ///
+    /// Like monotonicity, this must be declared before the function is first used in an assert.
+    /// The order of declaration is monotone first, then space specification, then the rest.
+    fn set_space_specification(
+        &mut self,
+        f: &FuncDecl,
+        argument_low: &[TypedAst],
+        argument_high: &[TypedAst],
+        output_low: &TypedAst,
+        output_high: &TypedAst,
+    ) -> Result<(), anyhow::Error>;
 
     /// Return `Some(true)` or `Some(false)` if the given function is declared as positively
     /// or negatively monotone, `None` otherwise.
