@@ -13,6 +13,8 @@ Satisfiable:
     - Simple 3-variable fully specified BN with a trap space hierarchy (6 trap spaces).
 - `trap-hierarchy.aeon`
     - Simple 3-variable PSBN with a with a trap space hierarchy (6 trap spaces) forcing one sat solution.
+- `fully-spec-constraint-combination.aeon`
+    - Simple 3-variable PSBN with a with a trap space specification and additional fixed-point contraints declared using value comparisons.
 
 Unsatisfiable:
 - `fully-spec-fp-unsat.aeon`

@@ -67,6 +67,18 @@ fn run_trap_inference_trap_hierarchy() {
 }
 
 #[test]
+fn run_trap_inference_fully_spec_constraint_combination() {
+    trap_solver()
+        .arg("--solutions=100")
+        .arg("data/example_trap_space/fully-spec-constraint-combination.aeon")
+        .assert()
+        .success()
+        .stdout(contains("Solution #1"))
+        .stdout(contains("Solution #2").not())
+        .stdout(ends_with("1\n"));
+}
+
+#[test]
 fn run_trap_inference_fully_spec_fp_unsat() {
     trap_solver()
         .arg("data/example_trap_space/fully-spec-fp-unsat.aeon")
