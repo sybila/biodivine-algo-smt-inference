@@ -11,6 +11,9 @@ pub use abstract_monotone_solver::Monotonicity;
 mod abstract_bounded_int_solver;
 pub use abstract_bounded_int_solver::AbstractBoundedIntSolver;
 
+mod function_space_specification;
+pub use function_space_specification::FunctionSpaceSpecification;
+
 mod monotone_solver_quantified;
 pub use monotone_solver_quantified::QuantifiedMonotoneSolver;
 

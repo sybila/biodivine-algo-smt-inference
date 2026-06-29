@@ -47,11 +47,11 @@ impl<SOLVER: AbstractMonotoneSolver + 'static> InferenceConstraint<SOLVER> for S
             .ok_or_else(|| anyhow::anyhow!("Space `{}` not found.", self.space))?;
 
         for var in encoder.problem.variables() {
-            // Output bounds for the update function of the given variable.
+            // Output bounds: trap space projected onto this variable.
             let output_low = encoder.state_atom(space.low(), var).clone();
             let output_high = encoder.state_atom(space.high(), var).clone();
 
-            // Input bounds specifying the projected space on the regulators of the given variable.
+            // Argument bounds: trap space projected onto this variable's regulators.
             let argument_low = encoder.problem[var]
                 .regulators_iter()
                 .map(|regulator| encoder.state_atom(space.low(), regulator).clone())

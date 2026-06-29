@@ -30,19 +30,22 @@ pub trait AbstractMonotoneSolver: AbstractSolver {
     /// Returns an error result if the function-argument combination is not supported.
     fn set_antimonotone(&mut self, f: &FuncDecl, i: usize) -> Result<(), anyhow::Error>;
 
-    /// Specify that an update function must map all input vectors within a given space (given as two
-    /// vectors of `argument_low` and `argument_high` bounds) to an output within given output bounds
-    /// (`output_low` and `output_high`).
+    /// Specify that an update function must map all input vectors within a given input space (given as
+    /// two vectors of `args_low` and `args_high` bounds) to an output within given output bounds
+    /// (`out_low` and `out_high`).
+    ///
+    /// This is currently used when encoding trap spaces, but the same registration may be reused
+    /// for other high-level constraints in the future.
     ///
     /// Like monotonicity, this must be declared before the function is first used in an assert.
-    /// The order of declaration is monotone first, then space specification, then the rest.
+    /// The order of declaration is monotone first, then function space specification, then the rest.
     fn set_space_specification(
         &mut self,
         f: &FuncDecl,
-        argument_low: &[TypedAst],
-        argument_high: &[TypedAst],
-        output_low: &TypedAst,
-        output_high: &TypedAst,
+        args_low: &[TypedAst],
+        args_high: &[TypedAst],
+        out_low: &TypedAst,
+        out_high: &TypedAst,
     ) -> Result<(), anyhow::Error>;
 
     /// Return `Some(true)` or `Some(false)` if the given function is declared as positively

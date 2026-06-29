@@ -1,8 +1,8 @@
 use crate::smt_solver::typed_ast::{AstType, TypedAst};
 use crate::smt_solver::{
     AbstractBoundedIntSolver, AbstractMonotoneSolver, AbstractOptimizeSolver, AbstractSolver,
-    Monotonicity, extract_function_applications, extract_function_type_signature,
-    model_eval_int_function,
+    FunctionSpaceSpecification, Monotonicity, extract_function_applications,
+    extract_function_type_signature, model_eval_int_function,
 };
 use linked_hash_set::LinkedHashSet;
 use log::{debug, info};
@@ -27,6 +27,9 @@ pub struct InstantiatedMonotoneSolver<INNER: AbstractSolver> {
     /// before the function is first used).
     has_asserted: BTreeSet<FunctionName>,
     function_info: BTreeMap<FunctionName, FunctionMonotonicityData>,
+    /// Function specifications for each update function (each specification specifies input space
+    /// and corresponding function output bounds).
+    fn_space_specifications: BTreeMap<FunctionName, Vec<FunctionSpaceSpecification>>,
 }
 
 /// Stores internal info about monotonicity properties related to one of the uninterpreted
@@ -222,6 +225,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
             lazy_lemma_creation: false,
             function_info: BTreeMap::new(),
             force_lazy_reinitialization: false,
+            fn_space_specifications: BTreeMap::new(),
         }
     }
 
@@ -235,6 +239,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
             lazy_lemma_creation: true,
             function_info: BTreeMap::new(),
             force_lazy_reinitialization: force_reinitialization,
+            fn_space_specifications: BTreeMap::new(),
         }
     }
 
@@ -341,13 +346,19 @@ impl<INNER: AbstractSolver> AbstractMonotoneSolver for InstantiatedMonotoneSolve
 
     fn set_space_specification(
         &mut self,
-        _f: &FuncDecl,
-        _argument_low: &[TypedAst],
-        _argument_high: &[TypedAst],
-        _output_low: &TypedAst,
-        _output_high: &TypedAst,
+        f: &FuncDecl,
+        args_low: &[TypedAst],
+        args_high: &[TypedAst],
+        out_low: &TypedAst,
+        out_high: &TypedAst,
     ) -> Result<(), anyhow::Error> {
-        todo!("Trap-space specifications are not yet supported by the instantiated solver.")
+        let fn_spec = FunctionSpaceSpecification::new(args_low, args_high, out_low, out_high);
+        self.fn_space_specifications
+            .entry(f.name())
+            .or_default()
+            .push(fn_spec);
+
+        todo!("Function space specifications are not yet supported by the instantiated solver.")
     }
 }
 

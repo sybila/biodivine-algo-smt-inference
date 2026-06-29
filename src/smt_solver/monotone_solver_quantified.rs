@@ -1,17 +1,13 @@
 use crate::smt_solver::typed_ast::{AstType, MapDynAst, TypedAst};
 use crate::smt_solver::{
     AbstractBoundedIntSolver, AbstractMonotoneSolver, AbstractOptimizeSolver, AbstractSolver,
-    Monotonicity, extract_function_applications, extract_function_type_signature,
+    FunctionSpaceSpecification, Monotonicity, extract_function_applications,
+    extract_function_type_signature,
 };
 use num_rational::BigRational;
 use std::collections::{BTreeMap, BTreeSet};
 use z3::ast::{Ast, Bool, Dynamic, forall_const};
 use z3::{FuncDecl, Model, SatResult, Symbol};
-
-/// A single input-space and output-value specification for an update function.
-/// It consists of the input space bounds (low and high vectors) and the output value
-/// bounds (low and high atoms).
-type FunctionSpaceSpecification = (Vec<TypedAst>, Vec<TypedAst>, TypedAst, TypedAst);
 
 pub struct QuantifiedMonotoneSolver<INNER: AbstractSolver> {
     inner: INNER,
@@ -32,6 +28,9 @@ pub struct QuantifiedMonotoneSolver<INNER: AbstractSolver> {
     function_info: BTreeMap<String, BTreeMap<usize, Monotonicity>>,
     /// Function space specifications for each update function (each specification is a tuple of input space
     /// bounds and function output bounds).
+    ///
+    /// TODO: We may not need to store this here at all (and just assert the constraints as we go), but it may
+    /// be useful later if we decide to do some "merged assertion" of multiple space specifications at once.
     fn_space_specifications: BTreeMap<String, Vec<FunctionSpaceSpecification>>,
 }
 
@@ -349,10 +348,10 @@ impl<INNER: AbstractSolver> AbstractMonotoneSolver for QuantifiedMonotoneSolver<
     fn set_space_specification(
         &mut self,
         f: &FuncDecl,
-        argument_low: &[TypedAst],
-        argument_high: &[TypedAst],
-        output_low: &TypedAst,
-        output_high: &TypedAst,
+        args_low: &[TypedAst],
+        args_high: &[TypedAst],
+        out_low: &TypedAst,
+        out_high: &TypedAst,
     ) -> Result<(), anyhow::Error> {
         let name = f.name();
         if self.has_asserted.contains_key(&name) {
@@ -361,31 +360,26 @@ impl<INNER: AbstractSolver> AbstractMonotoneSolver for QuantifiedMonotoneSolver<
             );
         }
 
-        if argument_low.len() != f.arity() || argument_high.len() != f.arity() {
+        if args_low.len() != f.arity() || args_high.len() != f.arity() {
             anyhow::bail!(
                 "Expected {} function input space argument bounds for `{name}`, but got {} and {}.",
                 f.arity(),
-                argument_low.len(),
-                argument_high.len()
+                args_low.len(),
+                args_high.len()
             );
         }
 
         // Assert the space specification constraint for this function. Use `inner.assert` so this
         // registration phase does not count as an ordinary function usage.
         self.inner.assert(&Self::mk_function_space_constraint(
-            f,
-            argument_low,
-            argument_high,
-            output_low,
-            output_high,
+            f, args_low, args_high, out_low, out_high,
         )?);
 
-        self.fn_space_specifications.entry(name).or_default().push((
-            argument_low.to_vec(),
-            argument_high.to_vec(),
-            output_low.clone(),
-            output_high.clone(),
-        ));
+        let fn_spec = FunctionSpaceSpecification::new(args_low, args_high, out_low, out_high);
+        self.fn_space_specifications
+            .entry(name)
+            .or_default()
+            .push(fn_spec);
         Ok(())
     }
 }
