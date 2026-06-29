@@ -30,6 +30,34 @@ impl SpaceVariableBinding {
         }
     }
 
+    pub fn space(&self) -> &str {
+        &self.space
+    }
+
+    pub fn variable(&self) -> VariableId {
+        self.variable
+    }
+
+    /// If the allowed literals determine low/high bound values, return them as `(low, high)`.
+    /// `None` in a position means that bound atom should remain unchanged.
+    pub fn propagated_bounds(&self) -> (Option<u32>, Option<u32>) {
+        let has_zero = self.allowed_values.contains(&SpaceLiteral::Zero);
+        let has_one = self.allowed_values.contains(&SpaceLiteral::One);
+        let has_any = self.allowed_values.contains(&SpaceLiteral::Any);
+
+        // If a single literal is present, it determines both bounds.
+        // If we have * and only one of 1/0 is present, one bound is determined.
+        // If we have both 0 and 1 present, we can't determine the bounds.
+        match (has_zero, has_one, has_any) {
+            (true, false, false) => (Some(0), Some(0)),
+            (false, true, false) => (Some(1), Some(1)),
+            (false, false, true) => (Some(0), Some(1)),
+            (true, false, true) => (Some(0), None),
+            (false, true, true) => (None, Some(1)),
+            _ => (None, None),
+        }
+    }
+
     /// Create an assertion for a single allowed literal.
     fn mk_literal_assertion<SOLVER: AbstractSolver + 'static>(
         &self,

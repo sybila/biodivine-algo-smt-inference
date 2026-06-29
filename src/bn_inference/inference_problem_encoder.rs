@@ -1,5 +1,6 @@
 use crate::bn_inference::InferenceProblem;
 use crate::bn_inference::UpdateFunctionDefinition;
+use crate::bn_inference::constraints::SpaceVariableBinding;
 use crate::bn_inference::constraints::ValueComparison;
 use crate::smt_solver::typed_ast::{MapDynAst, TypedAst};
 use crate::smt_solver::{
@@ -76,6 +77,50 @@ impl<SOLVER: AbstractBoundedIntSolver + 'static> InferenceProblemEncoder<SOLVER>
                 let val_const = encoder.problem[var].ast_type().new_value(value);
                 atoms.insert(var, val_const);
                 info!("Propagated value of `{var:?}` in state `{state}` to `{value}.");
+            }
+
+            // For each space, find variable bindings and inline low/high bound atoms when fully
+            // determined by the allowed literals (see [`SpaceVariableBinding::propagated_bounds`]).
+            for constraint in encoder.problem.constraints() {
+                let Some(constraint) = constraint.downcast_ref::<SpaceVariableBinding>() else {
+                    continue;
+                };
+
+                let (low_value, high_value) = constraint.propagated_bounds();
+                if low_value.is_none() && high_value.is_none() {
+                    continue;
+                }
+
+                let space = encoder
+                    .problem
+                    .get_space(constraint.space())
+                    .expect("Unreachable: Space must exist.");
+                let variable = constraint.variable();
+                let ast_type = encoder.problem[variable].ast_type();
+
+                if let Some(value) = low_value {
+                    let atoms = encoder
+                        .state_atoms
+                        .get_mut(space.low())
+                        .expect("Unreachable: Space low state must exist.");
+                    atoms.insert(variable, ast_type.new_value(value));
+                    info!(
+                        "Propagated low bound of `{variable:?}` in space `{}` to `{value}`.",
+                        space.name()
+                    );
+                }
+
+                if let Some(value) = high_value {
+                    let atoms = encoder
+                        .state_atoms
+                        .get_mut(space.high())
+                        .expect("Unreachable: Space high state must exist.");
+                    atoms.insert(variable, ast_type.new_value(value));
+                    info!(
+                        "Propagated high bound of `{variable:?}` in space `{}` to `{value}`.",
+                        space.name()
+                    );
+                }
             }
         }
 
