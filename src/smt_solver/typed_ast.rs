@@ -327,3 +327,83 @@ impl<'a, I: Iterator<Item = &'a Int>> MapDynAst<'a, &'a Int> for I {
         self.map(|x| x as &dyn Ast)
     }
 }
+
+/// A low/high interval over typed SMT AST values.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypedAstInterval {
+    pub low: TypedAst,
+    pub high: TypedAst,
+}
+
+impl TypedAstInterval {
+    pub fn new(low: &TypedAst, high: &TypedAst) -> Self {
+        assert_eq!(low.ast_type(), high.ast_type());
+
+        Self {
+            low: low.clone(),
+            high: high.clone(),
+        }
+    }
+
+    pub fn low(&self) -> &TypedAst {
+        &self.low
+    }
+
+    pub fn high(&self) -> &TypedAst {
+        &self.high
+    }
+
+    pub fn ast_type(&self) -> AstType {
+        self.low.ast_type()
+    }
+
+    pub fn sort_kind(&self) -> SortKind {
+        self.low.sort_kind()
+    }
+
+    pub fn eval_in(&self, model: &Model) -> Option<TypedAstInterval> {
+        Some(TypedAstInterval::new(
+            &self.low.eval_in(model)?,
+            &self.high.eval_in(model)?,
+        ))
+    }
+
+    pub fn as_value_bounds(&self) -> Option<(u32, u32)> {
+        Some((self.low.as_value()?, self.high.as_value()?))
+    }
+
+    pub fn with_low(&self, low: &TypedAst) -> Self {
+        Self::new(low, &self.high)
+    }
+
+    pub fn with_high(&self, high: &TypedAst) -> Self {
+        Self::new(&self.low, high)
+    }
+
+    pub fn as_bool_bounds(&self) -> Option<(&Bool, &Bool)> {
+        match (&self.low, &self.high) {
+            (TypedAst::Bool(low), TypedAst::Bool(high)) => Some((low, high)),
+            _ => None,
+        }
+    }
+
+    pub fn is_singleton_bool(&self) -> Bool {
+        let (low, high) = self.as_bool_bounds().expect("Expected a Boolean interval.");
+
+        low.iff(high)
+    }
+
+    /// Make a formula describing the intersection of two Boolean intervals.
+    ///
+    /// Boolean intervals only fail to intersect when both intervals are singletons with different values.
+    pub fn intersects_bool(&self, other: &Self) -> Bool {
+        let (_, self_high) = self.as_bool_bounds().expect("Expected a Boolean interval.");
+        let (other_low, _) = other
+            .as_bool_bounds()
+            .expect("Expected a Boolean interval.");
+        let same_singleton_value = self_high.iff(other_low);
+
+        Bool::and(&[self.is_singleton_bool(), other.is_singleton_bool()])
+            .implies(&same_singleton_value)
+    }
+}

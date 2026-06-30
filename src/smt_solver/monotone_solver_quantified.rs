@@ -375,7 +375,8 @@ impl<INNER: AbstractSolver> AbstractMonotoneSolver for QuantifiedMonotoneSolver<
             f, args_low, args_high, out_low, out_high,
         )?);
 
-        let fn_spec = FunctionSpaceSpecification::new(args_low, args_high, out_low, out_high);
+        let fn_spec =
+            FunctionSpaceSpecification::from_bounds(args_low, args_high, out_low, out_high);
         self.fn_space_specifications
             .entry(name)
             .or_default()

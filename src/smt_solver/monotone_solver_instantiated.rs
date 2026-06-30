@@ -352,7 +352,8 @@ impl<INNER: AbstractSolver> AbstractMonotoneSolver for InstantiatedMonotoneSolve
         out_low: &TypedAst,
         out_high: &TypedAst,
     ) -> Result<(), anyhow::Error> {
-        let fn_spec = FunctionSpaceSpecification::new(args_low, args_high, out_low, out_high);
+        let fn_spec =
+            FunctionSpaceSpecification::from_bounds(args_low, args_high, out_low, out_high);
         self.fn_space_specifications
             .entry(f.name())
             .or_default()

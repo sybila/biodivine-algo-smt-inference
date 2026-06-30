@@ -32,6 +32,7 @@ pub use abstract_solver_dyn::*;
 /// Wrappers that allow us to work with Z3 ASTs restricted to `Bool` and `Int`
 /// types in a slightly more convenient way.
 pub mod typed_ast;
+pub use typed_ast::TypedAstInterval;
 
 pub mod int_function;
 pub use int_function::CmpOp;
