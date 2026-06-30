@@ -1,0 +1,10 @@
+# Trap spaces that conflict with each directly on projection of regulators of c.
+# Values for a, b are the same but c varies.
+
+a -?? a
+a -?? b
+b -?? c
+a -?? c
+
+#! trap : ts1 : {"a": 0, "b": 0, "c": 0}
+#! trap : ts2 : {"a": 0, "b": 0, "c": 1}

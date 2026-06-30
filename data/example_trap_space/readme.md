@@ -23,3 +23,7 @@ Unsatisfiable:
     - Simple fully specified BN with a trap space that is not compatible with the functions.
 - `monotone-unsat.aeon`
     - 3-variable PSBN with both monotonicity and essentiality and two trap spaces that are together not compatible with the regulation properties.
+- `conflicting-traps-unsat.aeon`
+    - 3-variable PSBN with with two trap spaces that are directly conflicting (when projected on regulators of variable c, the spaces intersect, but output value for c is different).
+- `conflicting-traps-mono-unsat.aeon`
+    - 3-variable PSBN with with two trap spaces that are conflicting when accounting for monotonicity - when projected on regulators of variable c, one space is "greater" than the other (in terms of monotonicity), but its value for c is "smaller" than the other.
