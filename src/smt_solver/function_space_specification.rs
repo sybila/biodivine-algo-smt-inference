@@ -65,6 +65,47 @@ impl FnSpec {
         }
     }
 
+    /// Build a lemma which states that if the given function application's arguments are within the input space
+    /// bounds of this specification, then the function output must be within the output bounds.
+    pub fn mk_application_in_space_lemma(&self, app: &TypedAst) -> Bool {
+        assert!(app.as_dyn_ref().is_app());
+        let app_args = app
+            .typed_children()
+            .expect("Correctness violation: Invalid argument types.");
+        assert_eq!(app_args.len(), self.args.len());
+
+        let assumptions = app_args
+            .into_iter()
+            .zip(&self.args)
+            .map(|(arg, interval_arg)| {
+                let low_le_arg = interval_arg
+                    .low()
+                    .le(&arg)
+                    .expect("Correctness violation: Invalid function argument types.");
+                let arg_le_high = arg
+                    .le(interval_arg.high())
+                    .expect("Correctness violation: Invalid function argument types.");
+                Bool::and(&[low_le_arg, arg_le_high])
+            })
+            .collect::<Vec<_>>();
+
+        let low_le_app = self
+            .out
+            .low()
+            .le(app)
+            .expect("Correctness violation: Invalid function output types.");
+        let app_le_high = app
+            .le(self.out.high())
+            .expect("Correctness violation: Invalid function output types.");
+        let consequent = Bool::and(&[low_le_app, app_le_high]);
+
+        if assumptions.is_empty() {
+            consequent
+        } else {
+            Bool::and(&assumptions).implies(&consequent)
+        }
+    }
+
     /// Assert that the function specification has the given input space arity.
     pub fn assert_valid_arity(&self, arity: usize) {
         assert_eq!(self.args.len(), arity);
@@ -123,7 +164,7 @@ impl MonotoneFnSpec {
                     *down_arg = down_arg.with_low(&zero);
                 }
                 Monotonicity::Negative => {
-                    *up_arg = up_arg.with_low(&one);
+                    *up_arg = up_arg.with_low(&zero);
                     *down_arg = down_arg.with_high(&one);
                 }
             }
@@ -150,5 +191,17 @@ impl MonotoneFnSpec {
         let up1_down2 = self.up.mk_non_conflicting_lemma(&other.down);
         let up2_down1 = other.up.mk_non_conflicting_lemma(&self.down);
         (up1_down2, up2_down1)
+    }
+
+    /// Build two lemmas relating the given function application to the monotone variants of this
+    /// specification.
+    ///
+    /// Each lemma has the form: if the function application's arguments are within the input space
+    /// bounds of this specification, then the function output must be within the output bounds.
+    /// The first lemma is for the monotone down variant, and the second is for the monotone up variant.
+    pub fn mk_application_in_space_lemmas(&self, app: &TypedAst) -> (Bool, Bool) {
+        let in_down_space = self.down.mk_application_in_space_lemma(app);
+        let in_up_space = self.up.mk_application_in_space_lemma(app);
+        (in_down_space, in_up_space)
     }
 }

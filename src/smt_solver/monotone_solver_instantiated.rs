@@ -364,9 +364,36 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
         }
     }
 
+    /// Adds all lemmas relating the given function application to all function space
+    /// specifications for this function, assuming these lemmas have not been already added before.
+    fn relate_app_to_fn_specifications(&mut self, app: Dynamic) {
+        assert!(app.is_app());
+        let fn_name = app.decl().name();
+        let app = TypedAst::try_from(app)
+            .expect("Correctness violation: Function application has invalid type.");
+
+        if let Some(info) = self.function_info.get_mut(&fn_name)
+            && info.occurrences.contains(&app)
+        {
+            // Don't add new lemmas if this is a known function application.
+            return;
+        }
+
+        if let Some(fn_specs) = self.fn_space_specifications.get(&fn_name) {
+            for fn_spec in fn_specs {
+                let (lemma1, lemma2) = fn_spec.mk_application_in_space_lemmas(&app);
+                self.inner.assert(&lemma1);
+                self.inner.assert(&lemma2);
+            }
+        }
+    }
+
     fn handle_assert(&mut self, formula: &Bool) {
         for app in extract_function_applications(formula) {
             self.has_asserted.insert(app.decl().name());
+            // First, relate the function application to the function space specifications.
+            self.relate_app_to_fn_specifications(app.clone());
+            // Then, handle the application monotonicity (and insert the app to the occurrences set).
             self.handle_application_monotonicity(app);
         }
     }
