@@ -292,7 +292,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
             );
         }
 
-        // Extend the function space specification with the monotonicity information.
+        // Extend the function space specification with respect to the monotonicity.
         let empty_monotonicity = BTreeMap::new();
         let arg_monotonicity = self
             .function_info
@@ -301,13 +301,21 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
             .unwrap_or(&empty_monotonicity);
         let monotone_fn_spec = fn_spec.extend_with_monotonicity(arg_monotonicity);
 
+        // Assert the non-conflicting lemmas for the monotone function space specifications.
+        for other_spec in self.fn_space_specifications.get(&name).unwrap().iter() {
+            let (lemma1, lemma2) = monotone_fn_spec.mk_non_conflicting_lemmas(other_spec);
+            // No need to call `handle_assert` here, as these lemmas do not contain any function applications.
+            self.inner.assert(&lemma1);
+            self.inner.assert(&lemma2);
+        }
+
+        // Store the monotone function space specification for later lemma creation.
         self.fn_space_specifications
             .entry(f.name())
             .or_default()
             .push(monotone_fn_spec);
 
-        // TODO: This is a temporary placeholder until we fully support function space specifications.
-        todo!("Function space specifications are not yet supported by the instantiated solver.")
+        Ok(())
     }
 
     fn ensure_function_info(

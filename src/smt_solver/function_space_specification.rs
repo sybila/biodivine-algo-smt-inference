@@ -1,6 +1,7 @@
 use crate::smt_solver::Monotonicity;
 use crate::smt_solver::typed_ast::{TypedAst, TypedAstInterval};
 use std::collections::BTreeMap;
+use z3::ast::Bool;
 
 /// A single input-space and output-value specification for an update function.
 /// It consists of the input space bounds (low and high vectors) and the output value
@@ -38,6 +39,29 @@ impl FnSpec {
         Self {
             args,
             out: TypedAstInterval::new(out_low, out_high),
+        }
+    }
+
+    /// Build a non-conflicting lemma for two function specifications.
+    ///
+    /// The lemma has the form: if the input intervals intersect position-wise, then the
+    /// output intervals intersect.
+    pub fn mk_non_conflicting_lemma(&self, other: &FnSpec) -> Bool {
+        assert_eq!(self.args.len(), other.args.len());
+
+        let assumptions = self
+            .args
+            .iter()
+            .zip(&other.args)
+            .map(|(arg, other_arg)| arg.intersects_bool(other_arg))
+            .collect::<Vec<_>>();
+
+        let consequent = self.out.intersects_bool(&other.out);
+
+        if assumptions.is_empty() {
+            consequent
+        } else {
+            Bool::and(&assumptions).implies(&consequent)
         }
     }
 
@@ -115,5 +139,16 @@ impl MonotoneFnSpec {
             up: FnSpec::new(&up_args, &up_out),
             down: FnSpec::new(&down_args, &down_out),
         }
+    }
+
+    /// Build the two symmetric non-conflicting lemmas for monotone specifications.
+    ///
+    /// Each lemma is of the form: if the input intervals intersect position-wise, then the
+    /// output intervals intersect. The first compares `self.up` with `other.down`, and the
+    /// second compares `other.up` with `self.down`.
+    pub fn mk_non_conflicting_lemmas(&self, other: &MonotoneFnSpec) -> (Bool, Bool) {
+        let up1_down2 = self.up.mk_non_conflicting_lemma(&other.down);
+        let up2_down1 = other.up.mk_non_conflicting_lemma(&self.down);
+        (up1_down2, up2_down1)
     }
 }
