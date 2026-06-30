@@ -60,6 +60,10 @@ pub trait AbstractMonotoneSolver: AbstractSolver {
         f: &FuncDecl,
         model: &Model,
     ) -> Result<IntFunction, anyhow::Error> {
+        // TODO: Integrate function specifications into the resulting function.
+        //       This can be done similar to `extract_function_points` but not evaluating the terms
+        //       in assertions but rather evaluating low and high states of the specifications.
+
         let mut point_function = self.extract_function_points(f, model)?;
         for arg_index in 0..f.arity() {
             if let Some(monotone) = self.is_monotone(f, arg_index) {

@@ -1,3 +1,4 @@
+use crate::smt_solver::FnSpec;
 use crate::smt_solver::typed_ast::{AstType, TypedAst};
 use anyhow::anyhow;
 use linked_hash_set::LinkedHashSet;
@@ -105,5 +106,34 @@ pub fn model_eval_int_function(expr: &TypedAst, model: &Model) -> (Vec<u32>, u32
     let output = expr
         .eval_as_constant(model)
         .expect("Precondition violation: AST does not evaluate to a constant.");
+    (args, output)
+}
+
+/// Evaluate the low and high bounds of the given function space specification.
+/// Returns a vector of evaluated argument bound pairs and the evaluated output bound pair.
+///
+/// # Panics
+/// 
+/// Fails if the argument or output bounds are not correctly typed or if they do not evaluate to
+/// constant values.
+pub fn _model_eval_fn_spec(fn_spec: &FnSpec, model: &Model) -> (Vec<(u32, u32)>, (u32, u32)) {
+    let args = fn_spec
+        .args
+        .iter()
+        .map(|arg_interval| {
+            arg_interval
+                .eval_in(model)
+                .expect("Precondition violation: Argument cannot be evaluated.")
+                .as_value_bounds()
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+
+    let output = fn_spec
+        .out
+        .eval_in(model)
+        .expect("Precondition violation: Output cannot be evaluated.")
+        .as_value_bounds()
+        .unwrap();
     (args, output)
 }
