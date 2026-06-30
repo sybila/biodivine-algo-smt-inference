@@ -28,6 +28,12 @@ struct Arguments {
     #[clap(short, long)]
     output_path: Option<String>,
 
+    /// If specified, inferred state valuations are saved to this CSV file. The first column
+    /// is the state name, followed by one column per variable. When enumerating, solution
+    /// index is appended before the file extension (e.g., `.2.csv`).
+    #[clap(long)]
+    states_output_path: Option<String>,
+
     /// Used SMT monotonicity encoding type.
     #[clap(long, value_parser = PossibleValuesParser::new(["instantiated-eager", "instantiated-lazy", "quantified-individual", "quantified-merge"]), default_value = "instantiated-eager")]
     solver: String,
@@ -126,6 +132,49 @@ fn parse_blocking_atom(input: &str) -> Result<BlockingAtom, String> {
     BlockingAtom::from_str(input).map_err(|err| err.to_string())
 }
 
+fn indexed_output_path(path: &str, solution_index: usize, extension: &str) -> String {
+    if solution_index > 0 {
+        path.replace(extension, &format!("{solution_index}{extension}"))
+    } else {
+        path.to_string()
+    }
+}
+
+fn write_states_csv<S: AbstractSolver + 'static>(
+    encoder: &InferenceProblemEncoder<S>,
+    model: &Model,
+    psbn: &BooleanNetwork,
+    output_path: &str,
+) -> Result<(), anyhow::Error> {
+    let mut variables: Vec<_> = psbn.variables().collect();
+    variables.sort_by_key(|var| psbn.get_variable_name(*var));
+
+    let variable_names = variables
+        .iter()
+        .map(|var| psbn.get_variable_name(*var).to_string())
+        .collect::<Vec<_>>();
+
+    let mut lines = vec![format!("ID, {}", variable_names.join(", "))];
+
+    for state in encoder.problem.states() {
+        let decoded = encoder.decode_state(&state, model);
+        let values = variables
+            .iter()
+            .map(|var| {
+                decoded
+                    .get(var)
+                    .copied()
+                    .expect("Correctness violation: missing state variable valuation.")
+                    .to_string()
+            })
+            .collect::<Vec<_>>();
+        lines.push(format!("{state}, {}", values.join(", ")));
+    }
+
+    std::fs::write(output_path, format!("{}\n", lines.join("\n")))?;
+    Ok(())
+}
+
 fn print_solution_details<S: AbstractMonotoneSolver + 'static>(
     encoder: &InferenceProblemEncoder<S>,
     solver: &S,
@@ -139,11 +188,7 @@ fn print_solution_details<S: AbstractMonotoneSolver + 'static>(
         println!("=== Solution #{solution_index} ===");
     }
     if let Some(output_path) = &args.output_path {
-        let output_path = if solution_index > 0 {
-            output_path.replace(".aeon", &format!("{solution_index}.aeon"))
-        } else {
-            output_path.clone()
-        };
+        let output_path = indexed_output_path(output_path, solution_index, ".aeon");
 
         match encoder.decode_boolean_network(solver, model, true) {
             Ok(bn) => {
@@ -153,6 +198,11 @@ fn print_solution_details<S: AbstractMonotoneSolver + 'static>(
                 error!("Unable to decode Boolean network. {err}",);
             }
         }
+    }
+
+    if let Some(output_path) = &args.states_output_path {
+        let output_path = indexed_output_path(output_path, solution_index, ".csv");
+        write_states_csv(encoder, model, psbn, &output_path)?;
     }
 
     if args.print_state_valuations {
