@@ -39,7 +39,7 @@ pub trait AbstractMonotoneSolver: AbstractSolver {
     ///
     /// Like monotonicity, this must be declared before the function is first used in an assert.
     /// The order of declaration is monotone first, then function space specification, then the rest.
-    fn set_space_specification(
+    fn set_fn_space_specification(
         &mut self,
         f: &FuncDecl,
         args_low: &[TypedAst],

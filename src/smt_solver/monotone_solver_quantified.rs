@@ -1,8 +1,7 @@
 use crate::smt_solver::typed_ast::{AstType, MapDynAst, TypedAst};
 use crate::smt_solver::{
     AbstractBoundedIntSolver, AbstractMonotoneSolver, AbstractOptimizeSolver, AbstractSolver,
-    FunctionSpaceSpecification, Monotonicity, extract_function_applications,
-    extract_function_type_signature,
+    FnSpec, Monotonicity, extract_function_applications, extract_function_type_signature,
 };
 use num_rational::BigRational;
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,7 +30,7 @@ pub struct QuantifiedMonotoneSolver<INNER: AbstractSolver> {
     ///
     /// TODO: We may not need to store this here at all (and just assert the constraints as we go), but it may
     /// be useful later if we decide to do some "merged assertion" of multiple space specifications at once.
-    fn_space_specifications: BTreeMap<String, Vec<FunctionSpaceSpecification>>,
+    fn_space_specifications: BTreeMap<String, Vec<FnSpec>>,
 }
 
 impl<INNER: AbstractSolver> QuantifiedMonotoneSolver<INNER> {
@@ -345,7 +344,7 @@ impl<INNER: AbstractSolver> AbstractMonotoneSolver for QuantifiedMonotoneSolver<
             .and_then(|info| info.get(&i).copied())
     }
 
-    fn set_space_specification(
+    fn set_fn_space_specification(
         &mut self,
         f: &FuncDecl,
         args_low: &[TypedAst],
@@ -375,8 +374,7 @@ impl<INNER: AbstractSolver> AbstractMonotoneSolver for QuantifiedMonotoneSolver<
             f, args_low, args_high, out_low, out_high,
         )?);
 
-        let fn_spec =
-            FunctionSpaceSpecification::from_bounds(args_low, args_high, out_low, out_high);
+        let fn_spec = FnSpec::from_bounds(args_low, args_high, out_low, out_high);
         self.fn_space_specifications
             .entry(name)
             .or_default()

@@ -1,7 +1,7 @@
 use crate::smt_solver::typed_ast::{AstType, TypedAst};
 use crate::smt_solver::{
     AbstractBoundedIntSolver, AbstractMonotoneSolver, AbstractOptimizeSolver, AbstractSolver,
-    FunctionSpaceSpecification, Monotonicity, extract_function_applications,
+    FnSpec, MonotoneFnSpec, Monotonicity, extract_function_applications,
     extract_function_type_signature, model_eval_int_function,
 };
 use linked_hash_set::LinkedHashSet;
@@ -28,8 +28,8 @@ pub struct InstantiatedMonotoneSolver<INNER: AbstractSolver> {
     has_asserted: BTreeSet<FunctionName>,
     function_info: BTreeMap<FunctionName, FunctionMonotonicityData>,
     /// Function specifications for each update function (each specification specifies input space
-    /// and corresponding function output bounds).
-    fn_space_specifications: BTreeMap<FunctionName, Vec<FunctionSpaceSpecification>>,
+    /// and corresponding function output bounds). Includes precomputed variants for monotone relaxations.
+    fn_space_specifications: BTreeMap<FunctionName, Vec<MonotoneFnSpec>>,
 }
 
 /// Stores internal info about monotonicity properties related to one of the uninterpreted
@@ -258,6 +258,11 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
         monotonicity: Monotonicity,
     ) -> Result<(), anyhow::Error> {
         let name = f.name();
+        if self.fn_space_specifications.contains_key(&name) {
+            anyhow::bail!(
+                "Monotonicity of `{name}` must be declared before all function space specifications for `{name}`."
+            );
+        }
         if self.has_asserted.contains(&name) {
             anyhow::bail!(
                 "Monotonicity of `{name}` must be declared before all assertions using `{name}`."
@@ -275,6 +280,34 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
             .arguments
             .insert(i, monotonicity);
         Ok(())
+    }
+
+    /// Set the function space specification for the given function.
+    /// The monotonicity must be already fully declared for the function.
+    fn set_fn_space_spec(&mut self, f: &FuncDecl, fn_spec: FnSpec) -> Result<(), anyhow::Error> {
+        let name = f.name();
+        if self.has_asserted.contains(&name) {
+            anyhow::bail!(
+                "Function space specification of `{name}` must be declared before all ordinary assertions using `{name}`."
+            );
+        }
+
+        // Extend the function space specification with the monotonicity information.
+        let empty_monotonicity = BTreeMap::new();
+        let arg_monotonicity = self
+            .function_info
+            .get(&f.name())
+            .map(|info| &info.arguments)
+            .unwrap_or(&empty_monotonicity);
+        let monotone_fn_spec = fn_spec.extend_with_monotonicity(arg_monotonicity);
+
+        self.fn_space_specifications
+            .entry(f.name())
+            .or_default()
+            .push(monotone_fn_spec);
+
+        // TODO: This is a temporary placeholder until we fully support function space specifications.
+        todo!("Function space specifications are not yet supported by the instantiated solver.")
     }
 
     fn ensure_function_info(
@@ -344,7 +377,7 @@ impl<INNER: AbstractSolver> AbstractMonotoneSolver for InstantiatedMonotoneSolve
             .and_then(|info| info.arguments.get(&i).copied())
     }
 
-    fn set_space_specification(
+    fn set_fn_space_specification(
         &mut self,
         f: &FuncDecl,
         args_low: &[TypedAst],
@@ -352,14 +385,8 @@ impl<INNER: AbstractSolver> AbstractMonotoneSolver for InstantiatedMonotoneSolve
         out_low: &TypedAst,
         out_high: &TypedAst,
     ) -> Result<(), anyhow::Error> {
-        let fn_spec =
-            FunctionSpaceSpecification::from_bounds(args_low, args_high, out_low, out_high);
-        self.fn_space_specifications
-            .entry(f.name())
-            .or_default()
-            .push(fn_spec);
-
-        todo!("Function space specifications are not yet supported by the instantiated solver.")
+        let fn_spec = FnSpec::from_bounds(args_low, args_high, out_low, out_high);
+        self.set_fn_space_spec(f, fn_spec)
     }
 }
 

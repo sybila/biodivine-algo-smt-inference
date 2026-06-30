@@ -64,7 +64,7 @@ impl<SOLVER: AbstractMonotoneSolver + 'static> InferenceConstraint<SOLVER> for S
             match encoder.update_function(var) {
                 // For uninterpreted update functions, just declare the space specification.
                 UpdateFunctionDefinition::Uninterpreted(function) => {
-                    solver.set_space_specification(
+                    solver.set_fn_space_specification(
                         function,
                         &argument_low,
                         &argument_high,
