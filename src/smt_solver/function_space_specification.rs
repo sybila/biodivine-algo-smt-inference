@@ -1,12 +1,12 @@
-use crate::smt_solver::Monotonicity;
-use crate::smt_solver::typed_ast::{TypedAst, TypedAstInterval};
+use crate::smt_solver::typed_ast::{AstType, TypedAst, TypedAstInterval};
+use crate::smt_solver::{Monotonicity, signature_is_boolean};
 use std::collections::BTreeMap;
 use z3::ast::Bool;
 
 /// A single input-space and output-value specification for an update function.
 /// It consists of the input space bounds (low and high vectors) and the output value
 /// bounds (low and high atoms).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FnSpec {
     /// Intervals specifying the input space bounds, one for each argument.
     pub args: Vec<TypedAstInterval>,
@@ -121,6 +121,25 @@ impl FnSpec {
         &self.out
     }
 
+    /// Get the argument types of this function specification.
+    pub fn signature(&self) -> (Vec<AstType>, AstType) {
+        (
+            self.args.iter().map(|arg| arg.ast_type()).collect(),
+            self.output_type(),
+        )
+    }
+
+    /// Get the output type of this function specification.
+    pub fn output_type(&self) -> AstType {
+        self.out.ast_type()
+    }
+
+    /// Check if this function specification corresponds to a Boolean function.
+    pub fn is_boolean(&self) -> bool {
+        let signature = self.signature();
+        signature_is_boolean(&signature)
+    }
+
     /// Create a monotone function space specification from this specification and
     /// the given argument monotonicity.
     pub fn extend_with_monotonicity_boolean(
@@ -136,7 +155,7 @@ impl FnSpec {
 /// `original` keeps the declared specification unchanged. `up` and `down` contain
 /// argument-space variants where monotone argument bounds are replaced with constants
 /// according to their monotonicity.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MonotoneFnSpec {
     pub original: FnSpec,
     pub up: FnSpec,
@@ -146,12 +165,15 @@ pub struct MonotoneFnSpec {
 impl MonotoneFnSpec {
     /// Create a new monotone function space specification for a Boolean function.
     ///
-    /// The function is assumed to be Boolean, meaning it returns a Bool and all of its
-    /// arguments are Bools. This can be lifted in the future to handle non-Boolean functions.
+    /// TODO: Currently, this only supports Boolean function specifications.
+    ///       This can be lifted in the future to handle non-Boolean functions but we
+    ///       would need to provide min-max int bounds for the arguments and output.
     pub fn new_boolean(
         original: &FnSpec,
         argument_monotonicity: &BTreeMap<usize, Monotonicity>,
     ) -> Self {
+        assert!(original.is_boolean());
+
         let mut up_args = original.args.clone();
         let mut down_args = original.args.clone();
 
@@ -187,6 +209,21 @@ impl MonotoneFnSpec {
             up: FnSpec::new(&up_args, &up_out),
             down: FnSpec::new(&down_args, &down_out),
         }
+    }
+
+    /// All function space variants: original, up, and down.
+    pub fn all_specs(&self) -> [&FnSpec; 3] {
+        [&self.original, &self.up, &self.down]
+    }
+
+    /// Get the argument and output types of this function specification.
+    pub fn signature(&self) -> (Vec<AstType>, AstType) {
+        self.original.signature()
+    }
+
+    /// Get the output type of this function specification.
+    pub fn output_type(&self) -> AstType {
+        self.original.output_type()
     }
 
     /// Build the two symmetric non-conflicting lemmas for monotone specifications.

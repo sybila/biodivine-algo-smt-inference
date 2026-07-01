@@ -329,7 +329,7 @@ impl<'a, I: Iterator<Item = &'a Int>> MapDynAst<'a, &'a Int> for I {
 }
 
 /// A low/high interval over typed SMT AST values.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TypedAstInterval {
     pub low: TypedAst,
     pub high: TypedAst,

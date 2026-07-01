@@ -1,6 +1,12 @@
-use crate::smt_solver::typed_ast::TypedAst;
-use crate::smt_solver::{AbstractSolver, IntFunction};
+use std::collections::BTreeMap;
+
+use crate::smt_solver::typed_ast::{AstType, TypedAst};
+use crate::smt_solver::{
+    AbstractSolver, FnSpec, IntAtom, IntFunction, MonotoneFnSpec, extract_function_type_signature,
+    model_eval_fn_spec_args, model_eval_fn_spec_output, signature_is_boolean,
+};
 use auto_impl::auto_impl;
+use linked_hash_set::LinkedHashSet;
 use z3::{FuncDecl, Model};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -48,28 +54,97 @@ pub trait AbstractMonotoneSolver: AbstractSolver {
         out_high: &TypedAst,
     ) -> Result<(), anyhow::Error>;
 
+    /// Get the function space specifications for the given function enriched with monotonicity.
+    /// Returns an empty vector if the function has no declared function space specifications.
+    fn get_fn_specifications(&self, f: &FuncDecl) -> LinkedHashSet<MonotoneFnSpec>;
+
     /// Return `Some(true)` or `Some(false)` if the given function is declared as positively
     /// or negatively monotone, `None` otherwise.
     fn is_monotone(&self, f: &FuncDecl, i: usize) -> Option<Monotonicity>;
 
     /// Extract an [`IntFunction`] which describes all input points that are uniquely determined
-    /// by the current Z3 model and query and all points that are transitively enforced by current
-    /// monotonicity constraints.
+    /// by the current Z3 model and function space specifications and all points that are transitively
+    /// enforced by current monotonicity constraints.
+    ///
+    /// TODO: Currently, this only supports Boolean function specifications.
+    fn extract_fn_specification_points(
+        &self,
+        f: &FuncDecl,
+        model: &Model,
+    ) -> Result<IntFunction, anyhow::Error> {
+        let signature = extract_function_type_signature(f)?;
+        assert!(signature_is_boolean(&signature));
+
+        // Extract all function space specifications for the given function, both original and monotonized.
+        let fn_specs: Vec<FnSpec> = self
+            .get_fn_specifications(f)
+            .iter()
+            .flat_map(|spec| spec.all_specs().into_iter().cloned())
+            .collect();
+
+        // Evaluate the function space specifications for the given model and collect them.
+        let mut terms: BTreeMap<u32, Vec<Vec<IntAtom>>> = BTreeMap::new();
+        for fn_spec in fn_specs {
+            assert!(fn_spec.is_boolean());
+
+            let out_bounds = model_eval_fn_spec_output(&fn_spec, model);
+            if out_bounds == (0, 1) && fn_spec.output_type() == AstType::Bool {
+                continue; // Ignore the trivially satisfied Boolean specifications
+            }
+
+            let args = model_eval_fn_spec_args(&fn_spec, model);
+            let args = args
+                .into_iter()
+                .enumerate()
+                .map(|(i, (low, high))| {
+                    if low == high {
+                        IntAtom::eq(i, low)
+                    } else {
+                        assert!(low == 0 && high == 1);
+                        IntAtom::ge(i, 0) // Trivially satisfied atom 
+                    }
+                })
+                .collect::<Vec<_>>();
+
+            assert_eq!(out_bounds.0, out_bounds.1);
+            terms.entry(out_bounds.0).or_default().push(args);
+        }
+
+        let mut function = IntFunction { signature, terms };
+        function.remove_duplicates();
+        Ok(function)
+    }
+
+    /// Extract an [`IntFunction`] which describes all input points that are uniquely determined
+    /// by the current Z3 model and combination of the query and function specifications, including
+    /// all points that are transitively enforced by current monotonicity constraints.
+    ///
+    /// TODO: Currently, this only supports Boolean function specifications.
     fn extract_monotone_function_points(
         &self,
         f: &FuncDecl,
         model: &Model,
     ) -> Result<IntFunction, anyhow::Error> {
-        // TODO: Integrate function specifications into the resulting function.
-        //       This can be done similar to `extract_function_points` but not evaluating the terms
-        //       in assertions but rather evaluating low and high states of the specifications.
+        // Note that since `relax_monotone_argument` assumes all atoms of the `IntFunction` must be equalities,
+        // we need to relax the function points extracted from assertions before integrating the specifications
+        // into the `IntFunction` (since they may contain inequalities).
 
+        // 1) Extract the function points determined by function applications from the assertions and
+        // relax them according to the monotonicity constraints.
         let mut point_function = self.extract_function_points(f, model)?;
         for arg_index in 0..f.arity() {
             if let Some(monotone) = self.is_monotone(f, arg_index) {
                 point_function.relax_monotone_argument(arg_index, monotone);
             }
         }
+
+        // 2) Extract the function space specifications for the given function (already relaxed according
+        // to the monotonicity constraints).
+        let fn_spec_points = self.extract_fn_specification_points(f, model)?;
+
+        // 3) Integrate function specifications into the function points extracted from assertions.
+        point_function.extend_fn_points(fn_spec_points);
+
         Ok(point_function)
     }
 }

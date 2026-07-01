@@ -41,6 +41,15 @@ impl IntFunction {
         }
     }
 
+    /// Merge another IntFunction's points into this function.
+    pub fn extend_fn_points(&mut self, other: IntFunction) {
+        assert_eq!(self.signature, other.signature);
+        for (output, clauses) in other.terms {
+            self.terms.entry(output).or_default().extend(clauses);
+        }
+        self.remove_duplicates();
+    }
+
     /// Eliminate all atoms that are universally true assuming the specified argument
     /// only falls within the given range of values.
     ///
@@ -86,6 +95,23 @@ impl IntFunction {
                 }
             }
         }
+    }
+
+    /// Remove clauses that are strict supersets of another clause in the same list.
+    fn remove_subsumed_clauses(clauses: &mut Vec<Vec<IntAtom>>) {
+        let mut minimal: Vec<Vec<IntAtom>> = Vec::new();
+        for clause in clauses.iter() {
+            if minimal.iter().any(|other| {
+                other.len() < clause.len() && other.iter().all(|atom| clause.contains(atom))
+            }) {
+                continue;
+            }
+            minimal.retain(|other| {
+                !(clause.len() < other.len() && clause.iter().all(|atom| other.contains(atom)))
+            });
+            minimal.push(clause.clone());
+        }
+        *clauses = minimal;
     }
 
     /// Convert this [`IntFunction`] to [`FnUpdate`] assuming all arguments and output of this
@@ -166,7 +192,8 @@ impl IntFunction {
 
         // Build the BDD from the current DNF representation:
         let mut dnf = Vec::new();
-        if let Some(terms) = self.terms.get(&1) {
+        if let Some(mut terms) = self.terms.get(&1).cloned() {
+            Self::remove_subsumed_clauses(&mut terms);
             'terms: for term in terms {
                 let mut clause = BddPartialValuation::empty();
                 for atom in term.iter() {

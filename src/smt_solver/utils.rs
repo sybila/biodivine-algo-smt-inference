@@ -84,6 +84,10 @@ pub fn extract_function_type_signature(
     Ok((args, out))
 }
 
+pub fn signature_is_boolean(signature: &(Vec<AstType>, AstType)) -> bool {
+    signature.1 == AstType::Bool && signature.0.iter().all(|it| *it == AstType::Bool)
+}
+
 /// Assume the given expression is a function application with `Int`/`Bool` arguments.
 /// Evaluate the arguments of this function application and the function itself.
 ///
@@ -115,7 +119,7 @@ pub fn model_eval_int_function(expr: &TypedAst, model: &Model) -> (Vec<u32>, u32
 /// # Panics
 /// Fails if the argument or output bounds are not correctly typed or if they do not evaluate to
 /// constant values.
-pub fn _model_eval_fn_spec_args(fn_spec: &FnSpec, model: &Model) -> Vec<(u32, u32)> {
+pub fn model_eval_fn_spec_args(fn_spec: &FnSpec, model: &Model) -> Vec<(u32, u32)> {
     fn_spec
         .args
         .iter()
@@ -134,7 +138,7 @@ pub fn _model_eval_fn_spec_args(fn_spec: &FnSpec, model: &Model) -> Vec<(u32, u3
 ///
 /// # Panics
 /// Fails if the output bounds are not correctly typed or if they do not evaluate to constant values.
-pub fn _model_eval_fn_spec_output(fn_spec: &FnSpec, model: &Model) -> (u32, u32) {
+pub fn model_eval_fn_spec_output(fn_spec: &FnSpec, model: &Model) -> (u32, u32) {
     fn_spec
         .out
         .eval_in(model)
@@ -150,7 +154,7 @@ pub fn _model_eval_fn_spec_output(fn_spec: &FnSpec, model: &Model) -> (u32, u32)
 /// Fails if the argument or output bounds are not correctly typed or if they do not evaluate to
 /// constant values.
 pub fn _model_eval_fn_spec(fn_spec: &FnSpec, model: &Model) -> (Vec<(u32, u32)>, (u32, u32)) {
-    let args = _model_eval_fn_spec_args(fn_spec, model);
-    let output = _model_eval_fn_spec_output(fn_spec, model);
+    let args = model_eval_fn_spec_args(fn_spec, model);
+    let output = model_eval_fn_spec_output(fn_spec, model);
     (args, output)
 }

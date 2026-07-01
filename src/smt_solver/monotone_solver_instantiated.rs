@@ -29,7 +29,7 @@ pub struct InstantiatedMonotoneSolver<INNER: AbstractSolver> {
     function_info: BTreeMap<FunctionName, FunctionMonotonicityData>,
     /// Function specifications for each update function (each specification specifies input space
     /// and corresponding function output bounds). Includes precomputed variants for monotone relaxations.
-    fn_space_specifications: BTreeMap<FunctionName, Vec<MonotoneFnSpec>>,
+    fn_space_specifications: BTreeMap<FunctionName, LinkedHashSet<MonotoneFnSpec>>,
 }
 
 /// Stores internal info about monotonicity properties related to one of the uninterpreted
@@ -304,6 +304,16 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
             .unwrap_or(&empty_monotonicity);
         let monotone_fn_spec = fn_spec.extend_with_monotonicity_boolean(arg_monotonicity);
 
+        if self
+            .fn_space_specifications
+            .get(&name)
+            .is_some_and(|specs| specs.contains(&monotone_fn_spec))
+        {
+            // If this function space specification already exists, we can skip the rest of the logic.
+            // TODO: Return even earlier..
+            return Ok(());
+        }
+
         // Assert the non-conflicting lemmas for the monotone function space specifications.
         if let Some(other_specs) = self.fn_space_specifications.get(&name) {
             for other_spec in other_specs {
@@ -318,7 +328,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
         self.fn_space_specifications
             .entry(f.name())
             .or_default()
-            .push(monotone_fn_spec);
+            .insert(monotone_fn_spec);
 
         Ok(())
     }
@@ -427,6 +437,13 @@ impl<INNER: AbstractSolver> AbstractMonotoneSolver for InstantiatedMonotoneSolve
     ) -> Result<(), anyhow::Error> {
         let fn_spec = FnSpec::from_bounds(args_low, args_high, out_low, out_high);
         self.set_fn_space_spec(f, fn_spec)
+    }
+
+    fn get_fn_specifications(&self, f: &FuncDecl) -> LinkedHashSet<MonotoneFnSpec> {
+        self.fn_space_specifications
+            .get(&f.name())
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
