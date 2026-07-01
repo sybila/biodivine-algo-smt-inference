@@ -284,6 +284,9 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
 
     /// Set the function space specification for the given function.
     /// The monotonicity must be already fully declared for the function.
+    ///
+    /// TODO: This method only handles Boolean cases for now, but it can be extended to handle
+    /// non-Boolean functions in the future.
     fn set_fn_space_spec(&mut self, f: &FuncDecl, fn_spec: FnSpec) -> Result<(), anyhow::Error> {
         let name = f.name();
         if self.has_asserted.contains(&name) {
@@ -299,7 +302,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
             .get(&f.name())
             .map(|info| &info.arguments)
             .unwrap_or(&empty_monotonicity);
-        let monotone_fn_spec = fn_spec.extend_with_monotonicity(arg_monotonicity);
+        let monotone_fn_spec = fn_spec.extend_with_monotonicity_boolean(arg_monotonicity);
 
         // Assert the non-conflicting lemmas for the monotone function space specifications.
         if let Some(other_specs) = self.fn_space_specifications.get(&name) {

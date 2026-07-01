@@ -109,15 +109,14 @@ pub fn model_eval_int_function(expr: &TypedAst, model: &Model) -> (Vec<u32>, u32
     (args, output)
 }
 
-/// Evaluate the low and high bounds of the given function space specification.
-/// Returns a vector of evaluated argument bound pairs and the evaluated output bound pair.
+/// Evaluate the low and high bounds of the input space of the given function specification.
+/// Returns a vector of evaluated argument bound pairs.
 ///
 /// # Panics
-/// 
 /// Fails if the argument or output bounds are not correctly typed or if they do not evaluate to
 /// constant values.
-pub fn _model_eval_fn_spec(fn_spec: &FnSpec, model: &Model) -> (Vec<(u32, u32)>, (u32, u32)) {
-    let args = fn_spec
+pub fn _model_eval_fn_spec_args(fn_spec: &FnSpec, model: &Model) -> Vec<(u32, u32)> {
+    fn_spec
         .args
         .iter()
         .map(|arg_interval| {
@@ -125,15 +124,33 @@ pub fn _model_eval_fn_spec(fn_spec: &FnSpec, model: &Model) -> (Vec<(u32, u32)>,
                 .eval_in(model)
                 .expect("Precondition violation: Argument cannot be evaluated.")
                 .as_value_bounds()
-                .unwrap()
+                .expect("Precondition violation: Argument bounds cannot be evaluated.")
         })
-        .collect::<Vec<_>>();
+        .collect::<Vec<_>>()
+}
 
-    let output = fn_spec
+/// Evaluate the low and high bounds of the output interval of the given function specification.
+/// Returns the evaluated output bound pair.
+///
+/// # Panics
+/// Fails if the output bounds are not correctly typed or if they do not evaluate to constant values.
+pub fn _model_eval_fn_spec_output(fn_spec: &FnSpec, model: &Model) -> (u32, u32) {
+    fn_spec
         .out
         .eval_in(model)
         .expect("Precondition violation: Output cannot be evaluated.")
         .as_value_bounds()
-        .unwrap();
+        .expect("Precondition violation: Output bounds cannot be evaluated.")
+}
+
+/// Evaluate the low and high bounds of the given function space specification.
+/// Returns a vector of evaluated argument bound pairs and the evaluated output bound pair.
+///
+/// # Panics
+/// Fails if the argument or output bounds are not correctly typed or if they do not evaluate to
+/// constant values.
+pub fn _model_eval_fn_spec(fn_spec: &FnSpec, model: &Model) -> (Vec<(u32, u32)>, (u32, u32)) {
+    let args = _model_eval_fn_spec_args(fn_spec, model);
+    let output = _model_eval_fn_spec_output(fn_spec, model);
     (args, output)
 }

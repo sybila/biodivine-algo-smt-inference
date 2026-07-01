@@ -123,11 +123,11 @@ impl FnSpec {
 
     /// Create a monotone function space specification from this specification and
     /// the given argument monotonicity.
-    pub fn extend_with_monotonicity(
+    pub fn extend_with_monotonicity_boolean(
         self,
         arg_monotonicity: &BTreeMap<usize, Monotonicity>,
     ) -> MonotoneFnSpec {
-        MonotoneFnSpec::new(&self, arg_monotonicity)
+        MonotoneFnSpec::new_boolean(&self, arg_monotonicity)
     }
 }
 
@@ -144,7 +144,14 @@ pub struct MonotoneFnSpec {
 }
 
 impl MonotoneFnSpec {
-    pub fn new(original: &FnSpec, argument_monotonicity: &BTreeMap<usize, Monotonicity>) -> Self {
+    /// Create a new monotone function space specification for a Boolean function.
+    ///
+    /// The function is assumed to be Boolean, meaning it returns a Bool and all of its
+    /// arguments are Bools. This can be lifted in the future to handle non-Boolean functions.
+    pub fn new_boolean(
+        original: &FnSpec,
+        argument_monotonicity: &BTreeMap<usize, Monotonicity>,
+    ) -> Self {
         let mut up_args = original.args.clone();
         let mut down_args = original.args.clone();
 
