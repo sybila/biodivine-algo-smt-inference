@@ -14,7 +14,8 @@ cargo run --release --bin inference_problem_solver_weighted -- [OPTIONS] <INPUT_
 
 Use `--help` to list the available options. The input file is an `.aeon` model file containing desired regulations of the influence graph, with the constraint language described below.
 
-By default, the solver only prints `0/1/?` to indicate that the query is SAT/UNSAT/UNKNOWN. If the model is Boolean, you can print it to a file using `--output-path`. For Boolean and multivalued models, you can also print the update rules directly using a proprietary format with `--print-update-rules`. Use option `--solver` to choose a strategy, which can be one of `instantiated-eager` (default), `instantiated-lazy`, `quantified-individual`, `quantified-merge`. In the weighted solver, you can specify `--print-intermediate-results` to print a result whenever the solver discovers a better incremental solution.
+By default, the solver only prints `0/1/?` to indicate that the query is SAT/UNSAT/UNKNOWN. If the model is Boolean, you can print it to a file using `--output-path`. For Boolean and multivalued models, you can also print the update rules directly using a proprietary format with `--print-update-rules`. You can also print the inferred state valuations with `--print-state-valuations` or export them to a CSV file using `--states-output-path`. 
+Use option `--solver` to choose a strategy, which can be one of `instantiated-eager` (default), `instantiated-lazy`, `quantified-individual`, `quantified-merge`. In the weighted solver, you can specify `--print-intermediate-results` to print a result whenever the solver discovers a better incremental solution.
 
 ### Input format
 

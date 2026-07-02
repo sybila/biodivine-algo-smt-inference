@@ -385,20 +385,14 @@ impl<INNER: AbstractSolver> AbstractMonotoneSolver for QuantifiedMonotoneSolver<
     }
 
     fn get_fn_specifications(&self, f: &FuncDecl) -> LinkedHashSet<MonotoneFnSpec> {
-        self.fn_space_specifications
-            .get(&f.name())
-            .map(|specs| {
-                specs
-                    .iter()
-                    .map(|spec| {
-                        MonotoneFnSpec::new_boolean(
-                            spec,
-                            self.function_info.get(&f.name()).unwrap(),
-                        )
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+        let Some(specs) = self.fn_space_specifications.get(&f.name()) else {
+            return LinkedHashSet::default();
+        };
+        let function_info = self.function_info.get(&f.name()).unwrap();
+        specs
+            .iter()
+            .map(|spec| MonotoneFnSpec::new_boolean(spec, function_info))
+            .collect()
     }
 }
 
