@@ -9,10 +9,14 @@ Simplest parsing and "won't panic" tests:
 Satisfiable:
 - `fully-spec-fp.aeon`
     - Simple 3-variable fully specified BN with two fixed points as trap spaces.
-- `fully-spec-trap-hierarchy.aeon`
+- `fully-spec-3v-trap-hierarchy.aeon`
     - Simple 3-variable fully specified BN with a trap space hierarchy (6 trap spaces).
-- `trap-hierarchy.aeon`
+- `3v-trap-hierarchy.aeon`
     - Simple 3-variable PSBN with a with a trap space hierarchy (6 trap spaces) forcing one sat solution.
+- `fully-spec-4v-trap-hierarchy.aeon`
+    - Simple 4-variable fully specified BN with an essential trap space hierarchy (6 trap spaces).
+- `4v-trap-hierarchy.aeon`
+    - Simple 4-variable PSBN with a with an essential trap space hierarchy (6 trap spaces) forcing one sat solution.
 - `fully-spec-constraint-combination.aeon`
     - Simple 3-variable PSBN with a with a trap space specification and additional fixed-point contraints declared using value comparisons.
 

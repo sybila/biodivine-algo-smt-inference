@@ -96,6 +96,30 @@ The compared values need to be enclosed in backticks (i.e, \`). In general, all 
 
 Note that for the whole states, the only supported comparisons are `equal` and `not-equal`, as there are multiple partial orders that we could consider to implement the remaining comparisons.
 
+**Trap space constraints (experimental)** A trap space is a sub-cube of the state space that is closed under all update functions. You can require that the inferred model admits trap space(s) with specific variable restrictions. We currently only support trap space contstraints for Boolean models (integer support will be added later).
+
+Each trap space is declared using a JSON-encoded specification. The JSON object maps network variable names to their allowed configuration within the trap space:
+- `0` / `"0"`: variable fixed to `0`;
+- `1` / `"1"`: variable fixed to `1`;
+- `"*"`: variable is free;
+- `[literal, ...]`: disjunction of the listed literals (e.g. `[0, "*"]` means fixed to `0` or free).
+
+Unspecified variables in a trap spaces (no specified restrictions) are handled the same way as if specified `[0, 1, "*"]`.
+
+Some example annotations:
+```
+# Assume a network with Boolean variables "a", "b", "c".
+# A partially specified trap space "ts1" where "a" is fixed to 0 and the rest has more options,
+# a 4-state trap space "ts2" where "a" is fixed to 1 and the rest is free,
+# and a singleton trap space "ts3" (a fixed point) where everything is fixed to 1.
+
+#! trap : ts1 : {"a": 0, "b": [0, "*"], "c": [0, 1]}
+#! trap : ts2 : {"a": 1, "b": "*", "c": "*"}
+#! trap : ts3 : {"a": 1, "b": 1, "c": 1}
+```
+
+More examples are available in `data/example_trap_space/`.
+
 ### Enumeration of solutions
 
 > WARNING: Enumeration of multiple solutions in the weighted solver is not supported, but is technically feasible

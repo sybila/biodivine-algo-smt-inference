@@ -79,17 +79,31 @@ fn run_trap_inference_fully_spec_fp() {
 }
 
 #[test]
-fn run_trap_inference_fully_spec_trap_hierarchy() {
+fn run_trap_inference_fully_spec_3v_trap_hierarchy() {
     assert_enumerated_solutions(
-        "data/example_trap_space/fully-spec-trap-hierarchy.aeon",
+        "data/example_trap_space/fully-spec-3v-trap-hierarchy.aeon",
         1,
         100,
     );
 }
 
 #[test]
-fn run_trap_inference_trap_hierarchy() {
-    assert_enumerated_solutions("data/example_trap_space/trap-hierarchy.aeon", 1, 100);
+fn run_trap_inference_3v_trap_hierarchy() {
+    assert_enumerated_solutions("data/example_trap_space/3v-trap-hierarchy.aeon", 1, 100);
+}
+
+#[test]
+fn run_trap_inference_fully_spec_4v_trap_hierarchy() {
+    assert_enumerated_solutions(
+        "data/example_trap_space/fully-spec-4v-trap-hierarchy.aeon",
+        1,
+        100,
+    );
+}
+
+#[test]
+fn run_trap_inference_4v_trap_hierarchy() {
+    assert_sat("data/example_trap_space/4v-trap-hierarchy.aeon");
 }
 
 #[test]
