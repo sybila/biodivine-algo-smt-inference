@@ -300,7 +300,7 @@ impl<SOLVER: AbstractMonotoneSolver + 'static> InferenceProblemEncoder<SOLVER> {
     ) -> Result<IntFunction, anyhow::Error> {
         let mut function = match self.update_function(variable) {
             UpdateFunctionDefinition::Uninterpreted(declaration) => {
-                solver.extract_monotone_function_points(declaration, model)?
+                solver.extract_combined_monotone_fn_points(declaration, model)?
             }
             UpdateFunctionDefinition::FullySpecified(expression) => {
                 let var_data = &self.problem[variable];

@@ -19,8 +19,9 @@ pub trait AbstractSolver {
     fn reinitialize(&mut self);
 
     /// Identify all points (input combinations) that are exactly determined by the current
-    /// solver query in the provided model and place them into an [`IntFunction`].
-    fn extract_function_points(
+    /// solver query (collection of asserted constraints) in the provided model and place them
+    /// into an [`IntFunction`].
+    fn extract_asserted_fn_points(
         &self,
         f: &FuncDecl,
         model: &Model,
