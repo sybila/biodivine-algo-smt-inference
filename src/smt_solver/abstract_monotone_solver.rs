@@ -135,6 +135,30 @@ pub trait AbstractMonotoneSolver: AbstractSolver {
         Ok(point_function)
     }
 
+    /// Like [`Self::extract_asserted_monotone_fn_points`], but extracts points for all requested
+    /// functions in a single pass over solver assertions.
+    fn extract_asserted_monotone_fn_points_batch(
+        &self,
+        functions: &[&FuncDecl],
+        model: &Model,
+    ) -> Result<BTreeMap<String, IntFunction>, anyhow::Error> {
+        let mut point_functions = self.extract_asserted_fn_points_batch(functions, model)?;
+        for f in functions {
+            let point_function = point_functions
+                .get_mut(&f.name())
+                .expect("Function must exist in the batch result.");
+
+            // Relax the function points according to the monotonicity constraints.
+            for arg_index in 0..f.arity() {
+                if let Some(monotone) = self.is_monotone(f, arg_index) {
+                    point_function.relax_monotone_argument(arg_index, monotone);
+                }
+            }
+        }
+
+        Ok(point_functions)
+    }
+
     /// Extract an [`IntFunction`] which describes all input points that are uniquely determined
     /// by the current Z3 model and a combination of the query and function specifications, including
     /// all points that are transitively enforced by current monotonicity constraints.
@@ -154,5 +178,25 @@ pub trait AbstractMonotoneSolver: AbstractSolver {
         point_function.extend_fn_points(fn_spec_points);
 
         Ok(point_function)
+    }
+
+    /// Like [`Self::extract_combined_monotone_fn_points`], but extracts points for all requested
+    /// functions in a single pass over solver assertions.
+    fn extract_combined_monotone_fn_points_batch(
+        &self,
+        functions: &[&FuncDecl],
+        model: &Model,
+    ) -> Result<BTreeMap<String, IntFunction>, anyhow::Error> {
+        let mut point_functions =
+            self.extract_asserted_monotone_fn_points_batch(functions, model)?;
+        for f in functions {
+            let fn_spec_points = self.extract_spec_monotone_fn_points(f, model)?;
+            let point_function = point_functions
+                .get_mut(&f.name())
+                .expect("Function must exist in the batch result.");
+            point_function.extend_fn_points(fn_spec_points);
+        }
+
+        Ok(point_functions)
     }
 }

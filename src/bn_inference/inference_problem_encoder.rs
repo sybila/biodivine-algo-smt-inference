@@ -287,11 +287,65 @@ impl<SOLVER: AbstractSolver + 'static> InferenceProblemEncoder<SOLVER> {
 }
 
 impl<SOLVER: AbstractMonotoneSolver + 'static> InferenceProblemEncoder<SOLVER> {
-    /// Extract the update function inferred for the given [`VariableId`]. This is similar
-    /// to using [`AbstractMonotoneSolver::extract_monotone_function_points`],
-    /// but it also clamps the arguments of the function to their respective intervals,
-    /// eliminating unnecessary atoms. Furthermore, it should also support fully specified
-    /// update functions.
+    /// Apply the shared post-processing for decoded [`IntFunction`] values.
+    ///
+    /// This clamps arguments to their variable domains, removes the default output level,
+    /// and deduplicates clauses.
+    fn finalize_int_function(&self, variable: VariableId, function: &mut IntFunction) {
+        for (i, reg) in self.problem[variable].regulators.iter().enumerate() {
+            function.clamp_argument(i, self.problem[*reg].domain);
+        }
+        function.drop_default_output_level();
+        function.remove_duplicates();
+    }
+
+    /// Decode all requested uninterpreted update functions into [`IntFunction`] values.
+    ///
+    /// The function applications are extracted in one batched pass over solver assertions.
+    /// All `variables` must correspond to uninterpreted update functions.
+    pub fn decode_uninterpreted_functions(
+        &self,
+        variables: &[VariableId],
+        solver: &SOLVER,
+        model: &Model,
+    ) -> Result<BTreeMap<VariableId, IntFunction>, anyhow::Error> {
+        let declarations = variables
+            .iter()
+            .map(|var| match self.update_function(*var) {
+                UpdateFunctionDefinition::Uninterpreted(declaration) => Ok((*var, declaration)),
+                UpdateFunctionDefinition::FullySpecified(_) => {
+                    anyhow::bail!("Variable `{var:?}` does not have an uninterpreted function.")
+                }
+            })
+            .collect::<Result<Vec<_>, anyhow::Error>>()?;
+        let declaration_refs = declarations
+            .iter()
+            .map(|(_, declaration)| *declaration)
+            .collect::<Vec<_>>();
+        let decoded_uninterpreted =
+            solver.extract_combined_monotone_fn_points_batch(&declaration_refs, model)?;
+
+        let mut decoded = BTreeMap::new();
+        for (variable, declaration) in declarations {
+            let mut function = decoded_uninterpreted
+                .get(&declaration.name())
+                .cloned()
+                .expect("Uninterpreted function must exist in the batch result.");
+            self.finalize_int_function(variable, &mut function);
+            decoded.insert(variable, function);
+        }
+
+        Ok(decoded)
+    }
+
+    /// Decode one update function into an [`IntFunction`].
+    ///
+    /// Uninterpreted functions are extracted from the solver/model. Fully specified functions
+    /// are converted from their existing [`FnUpdate`] expression.
+    ///
+    /// TODO: Using this method in a loop over all variables is significantly slower than decoding
+    ///       all functions in a single batch. This single-pass is already implemented in [Self::decode_uninterpreted_functions]
+    ///       and something similar should be used instead of this method whenever possible.
     pub fn decode_update_function(
         &self,
         variable: VariableId,
@@ -311,15 +365,14 @@ impl<SOLVER: AbstractMonotoneSolver + 'static> InferenceProblemEncoder<SOLVER> {
                 IntFunction::from_update_function(expression, &arg_signatures)
             }
         };
-
-        for (i, reg) in self.problem[variable].regulators.iter().enumerate() {
-            function.clamp_argument(i, self.problem[*reg].domain);
-        }
-        function.drop_default_output_level();
-        function.remove_duplicates();
+        self.finalize_int_function(variable, &mut function);
         Ok(function)
     }
 
+    /// Decode the full Boolean network represented by this inference problem and model.
+    ///
+    /// Uninterpreted update functions are decoded in a batch. Fully specified update functions
+    /// are copied directly without converting through [`IntFunction`].
     pub fn decode_boolean_network(
         &self,
         solver: &SOLVER,
@@ -347,12 +400,31 @@ impl<SOLVER: AbstractMonotoneSolver + 'static> InferenceProblemEncoder<SOLVER> {
             }
         }
 
+        // Decode all uninterpreted update functions from the model
+        // Decoding them all at once allows to do a single pass over the solver assertions.
+        let uninterpreted_variables = self
+            .problem
+            .variables()
+            .filter(|var| self.update_function(*var).as_uninterpreted().is_some())
+            .collect::<Vec<_>>();
+        let decoded_uninterpreted =
+            self.decode_uninterpreted_functions(&uninterpreted_variables, solver, model)?;
+
         let mut bn = BooleanNetwork::new(rg);
         for var in self.problem.variables() {
             let var_data = &self.problem[var];
-            let function = self.decode_update_function(var, solver, model)?;
-            let regulators = Vec::from_iter(var_data.regulators.iter().cloned());
-            let function = function.as_update_function(&regulators)?;
+            let function = match self.update_function(var) {
+                UpdateFunctionDefinition::Uninterpreted(_) => {
+                    let function = decoded_uninterpreted
+                        .get(&var)
+                        .expect("Uninterpreted function must exist in the batch result.");
+                    let regulators = Vec::from_iter(var_data.regulators.iter().cloned());
+                    function.as_update_function(&regulators)?
+                }
+                // Directly copy the fully specified update function from the expression,
+                // so that it does not change from its original form.
+                UpdateFunctionDefinition::FullySpecified(expression) => expression.clone(),
+            };
             bn.set_update_function(var, Some(function))
                 .map_err(|e| anyhow!(e))?;
         }

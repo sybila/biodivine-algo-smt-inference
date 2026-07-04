@@ -5,7 +5,7 @@ use crate::smt_solver::{
 };
 use auto_impl::auto_impl;
 use log::trace;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use z3::ast::{Ast, Bool};
 use z3::{FuncDecl, Model, SatResult};
 
@@ -28,10 +28,14 @@ pub trait AbstractSolver {
     ) -> Result<IntFunction, anyhow::Error> {
         let signature = extract_function_type_signature(f)?;
         let mut terms: BTreeMap<u32, Vec<Vec<IntAtom>>> = BTreeMap::new();
+        let mut seen_calls = HashSet::new();
 
         for assertion in self.get_assertions() {
             for func_call in extract_function_applications(&assertion) {
                 if func_call.decl().name() != f.name() {
+                    continue;
+                }
+                if !seen_calls.insert(func_call.clone()) {
                     continue;
                 }
                 let func_call = TypedAst::try_from(func_call)?;
@@ -49,6 +53,62 @@ pub trait AbstractSolver {
         let mut function = IntFunction { signature, terms };
         function.remove_duplicates();
         Ok(function)
+    }
+
+    /// Like [`Self::extract_asserted_fn_points`], but extracts points for all requested functions
+    /// in a single pass over solver assertions.
+    fn extract_asserted_fn_points_batch(
+        &self,
+        functions: &[&FuncDecl],
+        model: &Model,
+    ) -> Result<BTreeMap<String, IntFunction>, anyhow::Error> {
+        // Prepare output buckets and remember signatures for all requested functions.
+        let mut signatures = BTreeMap::new();
+        let mut terms = BTreeMap::<String, BTreeMap<u32, Vec<Vec<IntAtom>>>>::new();
+        for f in functions {
+            let name = f.name();
+            signatures.insert(name.clone(), extract_function_type_signature(f)?);
+            terms.entry(name).or_default();
+        }
+
+        // Scan all assertions once and group unique function applications by function name.
+        let mut seen_calls = HashSet::new();
+        for assertion in self.get_assertions() {
+            for func_call in extract_function_applications(&assertion) {
+                let name = func_call.decl().name();
+                if !signatures.contains_key(&name) {
+                    continue;
+                }
+                if !seen_calls.insert(func_call.clone()) {
+                    continue;
+                }
+
+                let func_call = TypedAst::try_from(func_call)?;
+                let (args, output) = model_eval_int_function(&func_call, model);
+                let args = args
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, val)| IntAtom::eq(i, val))
+                    .collect::<Vec<_>>();
+
+                terms
+                    .entry(name)
+                    .or_default()
+                    .entry(output)
+                    .or_default()
+                    .push(args);
+            }
+        }
+
+        // Build canonical IntFunction objects for each function.
+        let mut functions = BTreeMap::new();
+        for (name, signature) in signatures {
+            let terms = terms.remove(&name).unwrap_or_default();
+            let mut function = IntFunction { signature, terms };
+            function.remove_duplicates();
+            functions.insert(name, function);
+        }
+        Ok(functions)
     }
 }
 

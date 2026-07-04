@@ -189,10 +189,12 @@ fn print_solution_details<S: AbstractMonotoneSolver + 'static>(
     }
     if let Some(output_path) = &args.output_path {
         let output_path = indexed_output_path(output_path, solution_index, ".aeon");
+        info!("Exporting inferred Boolean network to {output_path}...");
 
         match encoder.decode_boolean_network(solver, model, true) {
             Ok(bn) => {
-                std::fs::write(output_path, bn.to_string())?;
+                std::fs::write(&output_path, bn.to_string())?;
+                info!("Inferred Boolean network exported to {output_path}.");
             }
             Err(err) => {
                 error!("Unable to decode Boolean network. {err}",);
@@ -202,7 +204,9 @@ fn print_solution_details<S: AbstractMonotoneSolver + 'static>(
 
     if let Some(output_path) = &args.states_output_path {
         let output_path = indexed_output_path(output_path, solution_index, ".csv");
+        info!("Exporting inferred state valuations to {output_path}...");
         write_states_csv(encoder, model, psbn, &output_path)?;
+        info!("Inferred state valuations exported to {output_path}.");
     }
 
     if args.print_state_valuations {
