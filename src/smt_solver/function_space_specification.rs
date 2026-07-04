@@ -140,6 +140,18 @@ impl FnSpec {
         signature_is_boolean(&signature)
     }
 
+    /// Check if this function specification has Boolean arguments.
+    pub fn has_boolean_arguments(&self) -> bool {
+        let (args, _) = self.signature();
+        args.iter().any(|arg| arg == &AstType::Bool)
+    }
+
+    /// Check if this function specification has Boolean output.
+    pub fn has_boolean_output(&self) -> bool {
+        let (_, output) = self.signature();
+        output == AstType::Bool
+    }
+
     /// Create a monotone function space specification from this specification and
     /// the given argument monotonicity.
     pub fn extend_with_monotonicity_boolean(
