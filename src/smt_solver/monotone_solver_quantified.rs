@@ -20,12 +20,12 @@ pub struct QuantifiedMonotoneSolver<INNER: AbstractSolver> {
     /// The solver uses this set to identify functions that already have their monotonicity
     /// asserted and thus do not need new assertions.
     merged_monotonicity_constraints: Option<BTreeSet<String>>,
-    /// Indicates which functions already appeared in ordinary assertions, i.e. outside
-    /// monotonicity or space registration. Monotonicity must be declared before any space specification
-    /// and both must be declared before the function is first used in ordinary assertions.
+    /// Known update-function declarations. The bool is `true` once "registration phase" is closed,
+    /// i.e. the function has appeared in an ordinary assertion (and therefore no new monotonicity or
+    /// space specification constraints can be added for it anymore).
     /// We are saving the whole declaration, not just the name, because we have to take the declaration from
     /// somewhere before creating the merged constraint.
-    has_asserted: BTreeMap<String, FuncDecl>,
+    known_functions: BTreeMap<String, (FuncDecl, bool)>,
     function_info: BTreeMap<String, BTreeMap<usize, Monotonicity>>,
     /// Function space specifications for each update function (each specification is a tuple of input space
     /// bounds and function output bounds).
@@ -43,7 +43,7 @@ impl<INNER: AbstractSolver> QuantifiedMonotoneSolver<INNER> {
             inner,
             optimize_boolean_quantifiers,
             merged_monotonicity_constraints: None,
-            has_asserted: BTreeMap::new(),
+            known_functions: BTreeMap::new(),
             function_info: BTreeMap::new(),
             fn_space_specifications: BTreeMap::new(),
         }
@@ -56,7 +56,7 @@ impl<INNER: AbstractSolver> QuantifiedMonotoneSolver<INNER> {
             inner,
             optimize_boolean_quantifiers,
             merged_monotonicity_constraints: Some(BTreeSet::new()),
-            has_asserted: BTreeMap::new(),
+            known_functions: BTreeMap::new(),
             function_info: BTreeMap::new(),
             fn_space_specifications: BTreeMap::new(),
         }
@@ -204,6 +204,57 @@ impl<INNER: AbstractSolver> QuantifiedMonotoneSolver<INNER> {
         ))
     }
 
+    /// Check if the function has appeared in an ordinary assertion (and therefore no new monotonicity
+    /// or space specification constraints can be added for it anymore).
+    fn is_ordinarily_asserted(&self, name: &str) -> bool {
+        self.known_functions
+            .get(name)
+            .is_some_and(|(_, is_asserted)| *is_asserted)
+    }
+
+    /// Record a function in `known_functions` (with a value of `is_ordinarily_asserted`).
+    ///
+    /// `is_ordinarily_asserted` distinguishes between "ordinary" assertions and "registration-phase"
+    /// constraints (space specification or monotonicity).
+    fn note_function(&mut self, decl: FuncDecl, is_ordinarily_asserted: bool) {
+        let name = decl.name();
+        match self.known_functions.get_mut(&name) {
+            Some((_, closed)) => {
+                if is_ordinarily_asserted {
+                    *closed = true;
+                }
+            }
+            None => {
+                self.known_functions
+                    .insert(name, (decl, is_ordinarily_asserted));
+            }
+        }
+    }
+
+    /// Assert a registration-phase constraint (space specification or monotonicity) and record
+    /// the function (but do not mark it as ordinarily asserted yet).
+    fn assert_registration(
+        &mut self,
+        formula: &Bool,
+        function: &FuncDecl,
+    ) -> Result<(), anyhow::Error> {
+        self.inner.assert(formula);
+
+        if self.known_functions.contains_key(&function.name()) {
+            return Ok(());
+        }
+
+        // `FuncDecl` is not `Clone`; obtain an owned declaration via a dummy application.
+        let (domain, _) = extract_function_type_signature(function)?;
+        let args: Vec<TypedAst> = domain
+            .iter()
+            .enumerate()
+            .map(|(i, ty)| ty.new_const(format!("_registered_fn_{}", i)))
+            .collect();
+        self.note_function(function.apply(&args.iter().dyn_vec()).decl(), false);
+        Ok(())
+    }
+
     fn set_monotonicity(
         &mut self,
         f: &FuncDecl,
@@ -211,7 +262,7 @@ impl<INNER: AbstractSolver> QuantifiedMonotoneSolver<INNER> {
         monotonicity: Monotonicity,
     ) -> Result<(), anyhow::Error> {
         let name = f.name();
-        if self.has_asserted.contains_key(name.as_str()) {
+        if self.is_ordinarily_asserted(name.as_str()) {
             anyhow::bail!(
                 "Monotonicity of `{name}` must be declared before all assertions using `{name}`."
             );
@@ -231,11 +282,12 @@ impl<INNER: AbstractSolver> QuantifiedMonotoneSolver<INNER> {
 
         if !self.should_merge_monotonicity_constraints() {
             // If constraint merging is turned off, immediately assert the monotonicity
-            // for this specific function input. Use `inner.assert` so this registration
-            // phase does not count as an ordinary function usage.
+            // for this specific function input.
             let is_positive = monotonicity == Monotonicity::Positive;
-            self.inner
-                .assert(&self.mk_single_monotonicity_constraint(f, i, is_positive)?);
+            self.assert_registration(
+                &self.mk_single_monotonicity_constraint(f, i, is_positive)?,
+                f,
+            )?;
         }
 
         Ok(())
@@ -299,10 +351,11 @@ impl<INNER: AbstractSolver> QuantifiedMonotoneSolver<INNER> {
             return;
         };
 
-        // Functions that don't appear in any assertions are ignored.
+        // Functions that don't appear in any ordinary or registration-phase constraints are ignored.
 
         let mut handled = Vec::new();
-        for (fn_name, declaration) in &self.has_asserted {
+
+        for (fn_name, (declaration, _)) in &self.known_functions {
             if already_asserted.contains(fn_name) {
                 // This function was already handled in previous checks.
                 continue;
@@ -355,7 +408,7 @@ impl<INNER: AbstractSolver> AbstractMonotoneSolver for QuantifiedMonotoneSolver<
         out_high: &TypedAst,
     ) -> Result<(), anyhow::Error> {
         let name = f.name();
-        if self.has_asserted.contains_key(&name) {
+        if self.is_ordinarily_asserted(&name) {
             anyhow::bail!(
                 "Function space specification of `{name}` must be declared before all ordinary assertions using `{name}`."
             );
@@ -370,11 +423,10 @@ impl<INNER: AbstractSolver> AbstractMonotoneSolver for QuantifiedMonotoneSolver<
             );
         }
 
-        // Assert the space specification constraint for this function. Use `inner.assert` so this
-        // registration phase does not count as an ordinary function usage.
-        self.inner.assert(&Self::mk_function_space_constraint(
-            f, args_low, args_high, out_low, out_high,
-        )?);
+        self.assert_registration(
+            &Self::mk_function_space_constraint(f, args_low, args_high, out_low, out_high)?,
+            f,
+        )?;
 
         let fn_spec = FnSpec::from_bounds(args_low, args_high, out_low, out_high);
         self.fn_space_specifications
@@ -403,7 +455,7 @@ impl Default for QuantifiedMonotoneSolver<z3::Solver> {
             optimize_boolean_quantifiers: true,
             merged_monotonicity_constraints: None,
             function_info: BTreeMap::new(),
-            has_asserted: BTreeMap::new(),
+            known_functions: BTreeMap::new(),
             fn_space_specifications: BTreeMap::new(),
         }
     }
@@ -415,8 +467,7 @@ impl<INNER: AbstractSolver> AbstractSolver for QuantifiedMonotoneSolver<INNER> {
 
         // Remember functions that already appeared in an (ordinary) assertion:
         for app in extract_function_applications(formula) {
-            let decl = app.decl();
-            self.has_asserted.insert(decl.name(), decl);
+            self.note_function(app.decl(), true);
         }
     }
 
@@ -449,8 +500,7 @@ impl<INNER: AbstractOptimizeSolver> AbstractOptimizeSolver for QuantifiedMonoton
 
         // Remember functions that already appeared in an assertion:
         for app in extract_function_applications(formula) {
-            let decl = app.decl();
-            self.has_asserted.insert(decl.name(), decl);
+            self.note_function(app.decl(), true);
         }
     }
 
