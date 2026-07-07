@@ -279,7 +279,7 @@ impl<SOLVER: 'static> InferenceProblem<SOLVER> {
     ///
     /// Each space is internally represented by a pair of abstract states (low and high).
     pub fn declare_space(&mut self, name: &str) -> bool {
-        if self.declared_abstract_states.contains(name) {
+        if self.has_space(name) {
             return false;
         }
         let space = Space::new(name);
