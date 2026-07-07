@@ -48,6 +48,8 @@ struct FunctionMonotonicityData {
     occurrences: LinkedHashSet<TypedAst>,
     // Remembers all monotonicity lemmas already asserted for a given function.
     monotonicity_lemmas: Vec<Bool>,
+    // Remembers all specification lemmas already asserted for a given function.
+    specification_lemmas: Vec<Bool>,
 }
 
 impl FunctionMonotonicityData {
@@ -219,6 +221,27 @@ impl FunctionMonotonicityData {
 
         created_lemmas
     }
+
+    /// Immediately generate and assert all lemmas that relate the `new_app` function application
+    /// to all function space specifications for this function.
+    pub fn eagerly_assert_specification_lemmas(
+        &mut self,
+        solver: &mut impl AbstractSolver,
+        fn_specs: &LinkedHashSet<MonotoneFnSpec>,
+        new_app: &TypedAst,
+    ) {
+        for fn_spec in fn_specs {
+            debug!(
+                "Asserting: Specification lemmas for {} and {fn_spec:?}.",
+                new_app
+            );
+            let (lemma1, lemma2) = fn_spec.mk_application_in_space_lemmas(new_app);
+            solver.assert(&lemma1);
+            solver.assert(&lemma2);
+            self.specification_lemmas.push(lemma1);
+            self.specification_lemmas.push(lemma2);
+        }
+    }
 }
 
 impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
@@ -251,6 +274,14 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
         let mut total = 0;
         for v in self.function_info.values() {
             total += v.monotonicity_lemmas.len();
+        }
+        total
+    }
+
+    pub fn count_used_specification_lemmas(&self) -> usize {
+        let mut total = 0;
+        for v in self.function_info.values() {
+            total += v.specification_lemmas.len();
         }
         total
     }
@@ -329,6 +360,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
         }
 
         // Store the new monotone function space specification for later lemma creation.
+        self.ensure_function_info(f)?;
         self.fn_space_specifications
             .entry(f.name())
             .or_default()
@@ -352,66 +384,55 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
                 arguments: BTreeMap::new(),
                 occurrences: LinkedHashSet::new(),
                 monotonicity_lemmas: Vec::new(),
+                specification_lemmas: Vec::new(),
             }))
     }
 
     /// This method:
-    ///  - In eager mode: Adds all monotonicity lemmas relevant to the given function application,
-    ///    assuming these lemmas have not been already added before.
+    ///  - In eager mode: Adds all monotonicity and specification lemmas relevant to the given
+    ///    function application, assuming these lemmas have not been already added before.
     ///  - Saves the function application for later lemma creation.
-    fn handle_application_monotonicity(&mut self, app: Dynamic) {
-        assert!(app.is_app());
-
-        if let Some(info) = self.function_info.get_mut(&app.decl().name()) {
-            let app = TypedAst::try_from(app).expect(
-                "Correctness violation: `function_info` admits function with invalid type.",
-            );
-
-            if info.occurrences.contains(&app) {
-                // Don't add new lemmas if this is a known function application.
-                return;
-            }
-
-            if !self.lazy_lemma_creation {
-                info.eagerly_assert_monotonicity_lemmas(&mut self.inner, &app);
-            }
-
-            // Save a function application for later lemma creation.
-            info.occurrences.insert(app);
-        }
-    }
-
-    /// Adds all lemmas relating the given function application to all function space
-    /// specifications for this function, assuming these lemmas have not been already added before.
-    fn relate_app_to_fn_specifications(&mut self, app: Dynamic) {
+    fn handle_function_application(&mut self, app: Dynamic) {
         assert!(app.is_app());
         let fn_name = app.decl().name();
-        let app = TypedAst::try_from(app)
-            .expect("Correctness violation: Function application has invalid type.");
+        let has_specs = self.fn_space_specifications.contains_key(&fn_name);
+        let has_mono = self
+            .function_info
+            .get(&fn_name)
+            .is_some_and(|info| !info.arguments.is_empty());
 
-        if let Some(info) = self.function_info.get_mut(&fn_name)
-            && info.occurrences.contains(&app)
-        {
-            // Don't add new lemmas if this is a known function application.
+        if !has_specs && !has_mono {
             return;
         }
 
-        if let Some(fn_specs) = self.fn_space_specifications.get(&fn_name) {
-            for fn_spec in fn_specs {
-                let (lemma1, lemma2) = fn_spec.mk_application_in_space_lemmas(&app);
-                self.inner.assert(&lemma1);
-                self.inner.assert(&lemma2);
+        let app = TypedAst::try_from(app)
+            .expect("Correctness violation: Function application has invalid type.");
+
+        let info = self
+            .function_info
+            .get_mut(&fn_name)
+            .expect("Function info must exist when specifications or monotonicity are declared.");
+
+        if info.occurrences.contains(&app) {
+            return;
+        }
+
+        if !self.lazy_lemma_creation {
+            if has_specs && let Some(fn_specs) = self.fn_space_specifications.get(&fn_name) {
+                info.eagerly_assert_specification_lemmas(&mut self.inner, fn_specs, &app);
+            }
+            if has_mono {
+                info.eagerly_assert_monotonicity_lemmas(&mut self.inner, &app);
             }
         }
+
+        info.occurrences.insert(app);
     }
 
     fn handle_assert(&mut self, formula: &Bool) {
         for app in extract_function_applications(formula) {
             self.has_asserted.insert(app.decl().name());
-            // First, relate the function application to the function space specifications.
-            self.relate_app_to_fn_specifications(app.clone());
-            // Then, handle the application monotonicity (and insert the app to the occurrences set).
-            self.handle_application_monotonicity(app);
+            self.handle_function_application(app);
         }
     }
 }
