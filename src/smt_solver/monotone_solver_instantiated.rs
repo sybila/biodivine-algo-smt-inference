@@ -15,7 +15,7 @@ type FunctionName = String;
 
 pub struct InstantiatedMonotoneSolver<INNER: AbstractSolver> {
     inner: INNER,
-    /// Indicates that the solver should add monotonicity lemmas lazily during solving.
+    /// Indicates that the solver should add monotonicity and specification lemmas lazily during solving.
     lazy_lemma_creation: bool,
     /// Indicate that when doing lazy lemma creation, the solver should re-initialize itself
     /// after each iteration to clean up the stale solver state.
@@ -255,6 +255,37 @@ impl FunctionMonotonicityData {
             self.specification_lemmas.push(lemma1);
             self.specification_lemmas.push(lemma2);
         }
+    }
+
+    /// Check usages of this function in the given `model`. If the usages violate any function
+    /// space specification, lazily generate the specification lemmas necessary to prevent these
+    /// breaking cases in future models.
+    pub fn lazily_assert_specification_lemmas(
+        &mut self,
+        solver: &mut impl AbstractSolver,
+        model: &Model,
+    ) -> usize {
+        if !self.has_space_specifications() {
+            return 0;
+        }
+
+        let mut created_lemmas = 0;
+
+        for app in self.occurrences.iter() {
+            for fn_spec in &self.space_specifications {
+                for lemma in fn_spec.violated_application_in_space_lemmas(app, model) {
+                    debug!(
+                        "Asserting: Lazy specification lemma for {} and {fn_spec:?}.",
+                        app
+                    );
+                    solver.assert(&lemma);
+                    self.specification_lemmas.push(lemma);
+                    created_lemmas += 1;
+                }
+            }
+        }
+
+        created_lemmas
     }
 }
 
@@ -519,14 +550,16 @@ impl<INNER: AbstractSolver> AbstractSolver for InstantiatedMonotoneSolver<INNER>
                 // If the result is not SAT, the result is always final.
                 // If the lazy lemma creation is turned off, the result is also always final.
                 info!(
-                    "Found exact solution using {} lemmas.",
-                    self.count_used_monotonicity_lemmas()
+                    "Found exact solution using {} monotonicity lemmas and {} specification lemmas.",
+                    self.count_used_monotonicity_lemmas(),
+                    self.count_used_specification_lemmas()
                 );
                 return result;
             }
 
             // If the lazy lemma creation is turned on, we have to check that the resulting
-            // model does not violate monotonicity, and if it does, add new lemmas to prevent it.
+            // model does not violate monotonicity or function space specifications, and if it
+            // does, add new lemmas to prevent it.
 
             let model = self
                 .inner
@@ -534,22 +567,28 @@ impl<INNER: AbstractSolver> AbstractSolver for InstantiatedMonotoneSolver<INNER>
                 .expect("Unreachable: Result is SAT but model does not exist.");
 
             let mut created_mono_lemmas = 0usize;
+            let mut created_spec_lemmas = 0usize;
             for fun_data in self.function_info.values_mut() {
                 created_mono_lemmas +=
                     fun_data.lazily_assert_monotonicity_lemmas(&mut self.inner, &model);
+                created_spec_lemmas +=
+                    fun_data.lazily_assert_specification_lemmas(&mut self.inner, &model);
             }
 
-            if created_mono_lemmas == 0 {
-                // All monotonicity lemmas are satisfied. We can actually report the SAT result.
+            let created_lemmas = created_mono_lemmas + created_spec_lemmas;
+            if created_lemmas == 0 {
+                // All lazy lemmas are satisfied. We can actually report the SAT result.
                 info!(
-                    "Lazy monotonicity lemma creation converged with {} lemmas.",
-                    self.count_used_monotonicity_lemmas()
+                    "Lazy lemma creation converged with {} monotonicity lemmas and {} specification lemmas.",
+                    self.count_used_monotonicity_lemmas(),
+                    self.count_used_specification_lemmas()
                 );
                 return result;
             } else {
                 info!(
-                    "Result is spurious. Generated {created_mono_lemmas} additional monotonicity lemmas. Total lemmas: {}.",
-                    self.count_used_monotonicity_lemmas()
+                    "Result is spurious. Generated {created_mono_lemmas} additional monotonicity lemmas and {created_spec_lemmas} additional specification lemmas. Total lemmas: {} monotonicity, {} specification.",
+                    self.count_used_monotonicity_lemmas(),
+                    self.count_used_specification_lemmas()
                 );
 
                 if self.force_lazy_reinitialization {

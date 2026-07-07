@@ -1,6 +1,10 @@
 use crate::smt_solver::typed_ast::{AstType, TypedAst, TypedAstInterval};
-use crate::smt_solver::{Monotonicity, signature_is_boolean};
+use crate::smt_solver::{
+    Monotonicity, model_eval_fn_spec_args, model_eval_fn_spec_output, model_eval_int_function,
+    signature_is_boolean,
+};
 use std::collections::BTreeMap;
+use z3::Model;
 use z3::ast::Bool;
 
 /// A single input-space and output-value specification for an update function.
@@ -63,6 +67,23 @@ impl FnSpec {
         } else {
             Bool::and(&assumptions).implies(&consequent)
         }
+    }
+
+    /// Returns true if the given function application violates this specification in the given
+    /// model, i.e. the arguments are within the input space bounds but the output is outside
+    /// the output bounds.
+    pub fn application_violates_in_model(&self, app: &TypedAst, model: &Model) -> bool {
+        let (args, output) = model_eval_int_function(app, model);
+        let arg_bounds = model_eval_fn_spec_args(self, model);
+        let out_bounds = model_eval_fn_spec_output(self, model);
+
+        let args_in_space = args
+            .iter()
+            .zip(arg_bounds)
+            .all(|(arg, (low, high))| low <= *arg && *arg <= high);
+        let output_in_bounds = out_bounds.0 <= output && output <= out_bounds.1;
+
+        args_in_space && !output_in_bounds
     }
 
     /// Build a lemma which states that if the given function application's arguments are within the input space
@@ -259,5 +280,23 @@ impl MonotoneFnSpec {
         let in_down_space = self.down.mk_application_in_space_lemma(app);
         let in_up_space = self.up.mk_application_in_space_lemma(app);
         (in_down_space, in_up_space)
+    }
+
+    /// Build the application-in-space lemmas for the monotone `down` and `up` variants that the
+    /// given function application violates in the given model.
+    ///
+    /// A variant is violated when the application's evaluated arguments are within the variant's
+    /// input space bounds, but its evaluated output is outside the variant's output bounds.
+    ///
+    /// An empty vector is returned if the application does not violate any of the variants.
+    pub fn violated_application_in_space_lemmas(&self, app: &TypedAst, model: &Model) -> Vec<Bool> {
+        let mut lemmas = Vec::new();
+        if self.down.application_violates_in_model(app, model) {
+            lemmas.push(self.down.mk_application_in_space_lemma(app));
+        }
+        if self.up.application_violates_in_model(app, model) {
+            lemmas.push(self.up.mk_application_in_space_lemma(app));
+        }
+        lemmas
     }
 }
