@@ -47,7 +47,7 @@ struct FunctionMonotonicityData {
     // Stores all unique usages of every function (should all be the same type).
     occurrences: LinkedHashSet<TypedAst>,
     // Remembers all monotonicity lemmas already asserted for a given function.
-    lemmas: Vec<Bool>,
+    monotonicity_lemmas: Vec<Bool>,
 }
 
 impl FunctionMonotonicityData {
@@ -137,7 +137,11 @@ impl FunctionMonotonicityData {
 
     /// Immediately generate and assert all lemmas that are required to ensure the `new_app`
     /// function application is monotonic in terms of the existing function applications.
-    pub fn eagerly_assert_lemmas(&mut self, solver: &mut impl AbstractSolver, new_app: &TypedAst) {
+    pub fn eagerly_assert_monotonicity_lemmas(
+        &mut self,
+        solver: &mut impl AbstractSolver,
+        new_app: &TypedAst,
+    ) {
         // Assuming we are not in lazy mode, immediately add all monotonicity lemmas
         // for this function application.
         for other_app in self.occurrences.iter() {
@@ -147,11 +151,11 @@ impl FunctionMonotonicityData {
             );
             if let Some(lemma) = self.mk_monotonicity_lemma(new_app, other_app) {
                 solver.assert(&lemma);
-                self.lemmas.push(lemma);
+                self.monotonicity_lemmas.push(lemma);
             }
             if let Some(lemma) = self.mk_monotonicity_lemma(other_app, new_app) {
                 solver.assert(&lemma);
-                self.lemmas.push(lemma);
+                self.monotonicity_lemmas.push(lemma);
             }
         }
     }
@@ -159,7 +163,7 @@ impl FunctionMonotonicityData {
     /// Check usages of this function in the given `model`. If the usages are not monotonic,
     /// lazily generate the monotonicity lemmas necessary to prevent these breaking cases
     /// in future models.
-    pub fn lazily_assert_lemmas(
+    pub fn lazily_assert_monotonicity_lemmas(
         &mut self,
         solver: &mut impl AbstractSolver,
         model: &Model,
@@ -203,7 +207,7 @@ impl FunctionMonotonicityData {
                                             "Unreachable: The lemma must exist if it is violated.",
                                         );
                                     solver.assert(&lemma);
-                                    self.lemmas.push(lemma);
+                                    self.monotonicity_lemmas.push(lemma);
                                     created_lemmas += 1;
                                 }
                             }
@@ -243,10 +247,10 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
         }
     }
 
-    pub fn count_used_lemmas(&self) -> usize {
+    pub fn count_used_monotonicity_lemmas(&self) -> usize {
         let mut total = 0;
         for v in self.function_info.values() {
-            total += v.lemmas.len();
+            total += v.monotonicity_lemmas.len();
         }
         total
     }
@@ -347,7 +351,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
                 signature: (domain, range),
                 arguments: BTreeMap::new(),
                 occurrences: LinkedHashSet::new(),
-                lemmas: Vec::new(),
+                monotonicity_lemmas: Vec::new(),
             }))
     }
 
@@ -369,7 +373,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
             }
 
             if !self.lazy_lemma_creation {
-                info.eagerly_assert_lemmas(&mut self.inner, &app);
+                info.eagerly_assert_monotonicity_lemmas(&mut self.inner, &app);
             }
 
             // Save a function application for later lemma creation.
@@ -475,7 +479,7 @@ impl<INNER: AbstractSolver> AbstractSolver for InstantiatedMonotoneSolver<INNER>
                 // If the lazy lemma creation is turned off, the result is also always final.
                 info!(
                     "Found exact solution using {} lemmas.",
-                    self.count_used_lemmas()
+                    self.count_used_monotonicity_lemmas()
                 );
                 return result;
             }
@@ -488,22 +492,23 @@ impl<INNER: AbstractSolver> AbstractSolver for InstantiatedMonotoneSolver<INNER>
                 .get_model()
                 .expect("Unreachable: Result is SAT but model does not exist.");
 
-            let mut created_lemmas = 0usize;
+            let mut created_mono_lemmas = 0usize;
             for fun_data in self.function_info.values_mut() {
-                created_lemmas += fun_data.lazily_assert_lemmas(&mut self.inner, &model);
+                created_mono_lemmas +=
+                    fun_data.lazily_assert_monotonicity_lemmas(&mut self.inner, &model);
             }
 
-            if created_lemmas == 0 {
+            if created_mono_lemmas == 0 {
                 // All monotonicity lemmas are satisfied. We can actually report the SAT result.
                 info!(
                     "Lazy monotonicity lemma creation converged with {} lemmas.",
-                    self.count_used_lemmas()
+                    self.count_used_monotonicity_lemmas()
                 );
                 return result;
             } else {
                 info!(
-                    "Result is spurious. Generated {created_lemmas} additional monotonicity lemmas. Total lemmas: {}.",
-                    self.count_used_lemmas()
+                    "Result is spurious. Generated {created_mono_lemmas} additional monotonicity lemmas. Total lemmas: {}.",
+                    self.count_used_monotonicity_lemmas()
                 );
 
                 if self.force_lazy_reinitialization {
