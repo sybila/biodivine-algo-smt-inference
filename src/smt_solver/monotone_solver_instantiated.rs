@@ -32,18 +32,18 @@ pub struct InstantiatedMonotoneSolver<INNER: AbstractSolver> {
     fn_space_specifications: BTreeMap<FunctionName, LinkedHashSet<MonotoneFnSpec>>,
 }
 
-/// Stores internal info about monotonicity properties related to one of the uninterpreted
-/// functions.
+/// Stores internal info about function applications and lemmas related to one of the
+/// uninterpreted functions.
 ///
-/// Currently, this object is only created for functions with at least one monotonic argument,
-/// meaning you can generally assume that `arguments` is not empty.
+/// An entry is created when monotonicity and/or function space specifications are declared.
+/// `arguments` is only non-empty for functions with at least one declared monotone argument.
 #[derive(Clone)]
 struct FunctionMonotonicityData {
     name: FunctionName,
     // Type signature of the function.
     signature: (Vec<AstType>, AstType),
     // Stores function arguments that are declared as monotone.
-    arguments: BTreeMap<usize, Monotonicity>,
+    monotone_arguments: BTreeMap<usize, Monotonicity>,
     // Stores all unique usages of every function (should all be the same type).
     occurrences: LinkedHashSet<TypedAst>,
     // Remembers all monotonicity lemmas already asserted for a given function.
@@ -53,6 +53,10 @@ struct FunctionMonotonicityData {
 }
 
 impl FunctionMonotonicityData {
+    fn has_monotonicity(&self) -> bool {
+        !self.monotone_arguments.is_empty()
+    }
+
     /// Make a lemma which states that for the two applications of this function,
     /// the argument monotonicity properties stored in this [`FunctionMonotonicityData`] must hold.
     pub fn mk_monotonicity_lemma(&self, app1: &TypedAst, app2: &TypedAst) -> Option<Bool> {
@@ -77,7 +81,7 @@ impl FunctionMonotonicityData {
             .enumerate()
             .filter(|(_, (arg1, arg2))| *arg1 != *arg2)
             .map(|(i, (arg1, arg2))| {
-                match self.arguments.get(&i) {
+                match self.monotone_arguments.get(&i) {
                     Some(Monotonicity::Positive) => arg1.le(&arg2), // arg1 <= arg2
                     Some(Monotonicity::Negative) => arg2.le(&arg1), // arg1 >= arg2
                     None => arg1.eq(&arg2),                         // arg1 == arg2
@@ -111,7 +115,7 @@ impl FunctionMonotonicityData {
                 continue;
             }
 
-            match self.arguments.get(&i) {
+            match self.monotone_arguments.get(&i) {
                 None => {
                     // If the input vectors differ in a non-monotonic input, they are
                     // incomparable, therefore, left is not "greater".
@@ -170,6 +174,10 @@ impl FunctionMonotonicityData {
         solver: &mut impl AbstractSolver,
         model: &Model,
     ) -> usize {
+        if !self.has_monotonicity() {
+            return 0;
+        }
+
         // First, build a table which holds the evaluated arguments and their output for each
         // known function application.
         let mut table: BTreeMap<u32, BTreeMap<Vec<u32>, Vec<TypedAst>>> = BTreeMap::new();
@@ -312,14 +320,16 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
         }
 
         self.ensure_function_info(f)?
-            .arguments
+            .monotone_arguments
             .insert(i, monotonicity);
         Ok(())
     }
 
     /// Set the function space specification for the given function.
-    /// The monotonicity must be already fully declared for the function.
     ///
+    /// If the function is supposed to be monotone, it must be declared beforehand.
+    /// If it is declared monotone, the specification is extended accordingly. 
+    /// 
     /// TODO: This method only handles Boolean cases for now, but it can be extended to handle
     /// non-Boolean functions in the future.
     fn set_fn_space_spec(&mut self, f: &FuncDecl, fn_spec: FnSpec) -> Result<(), anyhow::Error> {
@@ -335,7 +345,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
         let arg_monotonicity = self
             .function_info
             .get(&f.name())
-            .map(|info| &info.arguments)
+            .map(|info| &info.monotone_arguments)
             .unwrap_or(&empty_monotonicity);
         let monotone_fn_spec = fn_spec.extend_with_monotonicity_boolean(arg_monotonicity);
 
@@ -381,7 +391,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
             .or_insert_with_key(|name| FunctionMonotonicityData {
                 name: name.clone(),
                 signature: (domain, range),
-                arguments: BTreeMap::new(),
+                monotone_arguments: BTreeMap::new(),
                 occurrences: LinkedHashSet::new(),
                 monotonicity_lemmas: Vec::new(),
                 specification_lemmas: Vec::new(),
@@ -399,7 +409,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
         let has_mono = self
             .function_info
             .get(&fn_name)
-            .is_some_and(|info| !info.arguments.is_empty());
+            .is_some_and(|info| info.has_monotonicity());
 
         if !has_specs && !has_mono {
             return;
@@ -449,7 +459,7 @@ impl<INNER: AbstractSolver> AbstractMonotoneSolver for InstantiatedMonotoneSolve
     fn is_monotone(&self, f: &FuncDecl, i: usize) -> Option<Monotonicity> {
         self.function_info
             .get(&f.name())
-            .and_then(|info| info.arguments.get(&i).copied())
+            .and_then(|info| info.monotone_arguments.get(&i).copied())
     }
 
     fn set_fn_space_specification(
