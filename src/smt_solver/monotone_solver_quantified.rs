@@ -440,7 +440,11 @@ impl<INNER: AbstractSolver> AbstractMonotoneSolver for QuantifiedMonotoneSolver<
         let Some(specs) = self.fn_space_specifications.get(&f.name()) else {
             return LinkedHashSet::default();
         };
-        let function_info = self.function_info.get(&f.name()).unwrap();
+        let default_monotonicity = BTreeMap::new();
+        let function_info = self
+            .function_info
+            .get(&f.name())
+            .unwrap_or(&default_monotonicity);
         specs
             .iter()
             .map(|spec| MonotoneFnSpec::new_boolean(spec, function_info))
