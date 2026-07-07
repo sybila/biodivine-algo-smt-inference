@@ -26,10 +26,10 @@ pub struct InstantiatedMonotoneSolver<INNER: AbstractSolver> {
     /// Indicates which functions appeared in existing assertions (monotonicity must be declared
     /// before the function is first used).
     has_asserted: BTreeSet<FunctionName>,
+    /// Stores internal info about function applications, monotonicity, and function space specifications
+    /// related to each function. This includes all lemmas that have been asserted for a given function.
+    /// An entry is created when monotonicity and/or function space specifications are declared.
     function_info: BTreeMap<FunctionName, FunctionMonotonicityData>,
-    /// Function specifications for each update function (each specification specifies input space
-    /// and corresponding function output bounds). Includes precomputed variants for monotone relaxations.
-    fn_space_specifications: BTreeMap<FunctionName, LinkedHashSet<MonotoneFnSpec>>,
 }
 
 /// Stores internal info about function applications and lemmas related to one of the
@@ -50,11 +50,18 @@ struct FunctionMonotonicityData {
     monotonicity_lemmas: Vec<Bool>,
     // Remembers all specification lemmas already asserted for a given function.
     specification_lemmas: Vec<Bool>,
+    /// Function space specifications for this function, including precomputed variants for
+    /// monotone relaxations.
+    space_specifications: LinkedHashSet<MonotoneFnSpec>,
 }
 
 impl FunctionMonotonicityData {
     fn has_monotonicity(&self) -> bool {
         !self.monotone_arguments.is_empty()
+    }
+
+    fn has_space_specifications(&self) -> bool {
+        !self.space_specifications.is_empty()
     }
 
     /// Make a lemma which states that for the two applications of this function,
@@ -235,10 +242,9 @@ impl FunctionMonotonicityData {
     pub fn eagerly_assert_specification_lemmas(
         &mut self,
         solver: &mut impl AbstractSolver,
-        fn_specs: &LinkedHashSet<MonotoneFnSpec>,
         new_app: &TypedAst,
     ) {
-        for fn_spec in fn_specs {
+        for fn_spec in &self.space_specifications {
             debug!(
                 "Asserting: Specification lemmas for {} and {fn_spec:?}.",
                 new_app
@@ -260,7 +266,6 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
             lazy_lemma_creation: false,
             function_info: BTreeMap::new(),
             force_lazy_reinitialization: false,
-            fn_space_specifications: BTreeMap::new(),
         }
     }
 
@@ -274,7 +279,6 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
             lazy_lemma_creation: true,
             function_info: BTreeMap::new(),
             force_lazy_reinitialization: force_reinitialization,
-            fn_space_specifications: BTreeMap::new(),
         }
     }
 
@@ -301,7 +305,11 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
         monotonicity: Monotonicity,
     ) -> Result<(), anyhow::Error> {
         let name = f.name();
-        if self.fn_space_specifications.contains_key(&name) {
+        if self
+            .function_info
+            .get(&name)
+            .is_some_and(|info| info.has_space_specifications())
+        {
             anyhow::bail!(
                 "Monotonicity of `{name}` must be declared before all function space specifications for `{name}`."
             );
@@ -328,8 +336,8 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
     /// Set the function space specification for the given function.
     ///
     /// If the function is supposed to be monotone, it must be declared beforehand.
-    /// If it is declared monotone, the specification is extended accordingly. 
-    /// 
+    /// If it is declared monotone, the specification is extended accordingly.
+    ///
     /// TODO: This method only handles Boolean cases for now, but it can be extended to handle
     /// non-Boolean functions in the future.
     fn set_fn_space_spec(&mut self, f: &FuncDecl, fn_spec: FnSpec) -> Result<(), anyhow::Error> {
@@ -350,9 +358,9 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
         let monotone_fn_spec = fn_spec.extend_with_monotonicity_boolean(arg_monotonicity);
 
         if self
-            .fn_space_specifications
+            .function_info
             .get(&name)
-            .is_some_and(|specs| specs.contains(&monotone_fn_spec))
+            .is_some_and(|info| info.space_specifications.contains(&monotone_fn_spec))
         {
             // If this function space specification already exists, we can skip the rest of the logic.
             // TODO: Return even earlier..
@@ -360,8 +368,8 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
         }
 
         // Assert the non-conflicting lemmas for the monotone function space specifications.
-        if let Some(other_specs) = self.fn_space_specifications.get(&name) {
-            for other_spec in other_specs {
+        if let Some(info) = self.function_info.get(&name) {
+            for other_spec in &info.space_specifications {
                 let (lemma1, lemma2) = monotone_fn_spec.mk_non_conflicting_lemmas(other_spec);
                 // No need to call `handle_assert` here, as these lemmas do not contain any function applications.
                 self.inner.assert(&lemma1);
@@ -370,10 +378,8 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
         }
 
         // Store the new monotone function space specification for later lemma creation.
-        self.ensure_function_info(f)?;
-        self.fn_space_specifications
-            .entry(f.name())
-            .or_default()
+        self.ensure_function_info(f)?
+            .space_specifications
             .insert(monotone_fn_spec);
 
         Ok(())
@@ -395,6 +401,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
                 occurrences: LinkedHashSet::new(),
                 monotonicity_lemmas: Vec::new(),
                 specification_lemmas: Vec::new(),
+                space_specifications: LinkedHashSet::new(),
             }))
     }
 
@@ -405,7 +412,10 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
     fn handle_function_application(&mut self, app: Dynamic) {
         assert!(app.is_app());
         let fn_name = app.decl().name();
-        let has_specs = self.fn_space_specifications.contains_key(&fn_name);
+        let has_specs = self
+            .function_info
+            .get(&fn_name)
+            .is_some_and(|info| info.has_space_specifications());
         let has_mono = self
             .function_info
             .get(&fn_name)
@@ -428,8 +438,8 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
         }
 
         if !self.lazy_lemma_creation {
-            if has_specs && let Some(fn_specs) = self.fn_space_specifications.get(&fn_name) {
-                info.eagerly_assert_specification_lemmas(&mut self.inner, fn_specs, &app);
+            if has_specs {
+                info.eagerly_assert_specification_lemmas(&mut self.inner, &app);
             }
             if has_mono {
                 info.eagerly_assert_monotonicity_lemmas(&mut self.inner, &app);
@@ -487,9 +497,9 @@ impl<INNER: AbstractSolver> AbstractMonotoneSolver for InstantiatedMonotoneSolve
     }
 
     fn get_fn_specifications(&self, f: &FuncDecl) -> LinkedHashSet<MonotoneFnSpec> {
-        self.fn_space_specifications
+        self.function_info
             .get(&f.name())
-            .cloned()
+            .map(|info| info.space_specifications.clone())
             .unwrap_or_default()
     }
 }
