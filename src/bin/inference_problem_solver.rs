@@ -357,6 +357,13 @@ fn main() -> Result<(), anyhow::Error> {
                 .as_graph()
                 .find_variable(var_name)
                 .unwrap_or_else(|| panic!("Unknown variable: `{}`", var_name));
+
+            // TODO: This works on Boolean variables where we already asserted SpaceIsNonEmpty which
+            // makes sure that low <= high. Therefore if all three literals [0, 1, *] are possible,
+            // we can skip the constraint.
+            if space_value.len() == 3 {
+                continue;
+            }
             inference_problem.assert_constraint(SpaceVariableBinding::new(
                 space_name,
                 var_id,
