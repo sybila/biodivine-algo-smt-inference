@@ -423,6 +423,15 @@ impl<INNER: AbstractSolver> AbstractMonotoneSolver for QuantifiedMonotoneSolver<
             );
         }
 
+        // If the specification has constant boolean output covering whole [0,1] interval (i.e.,
+        // `low=0` and `high=1`), then it is trivially satisfied and we can skip it.
+        if out_high.ast_type() == AstType::Bool
+            && out_low.as_value() == Some(0)
+            && out_high.as_value() == Some(1)
+        {
+            return Ok(());
+        }
+
         self.assert_registration(
             &Self::mk_function_space_constraint(f, args_low, args_high, out_low, out_high)?,
             f,
