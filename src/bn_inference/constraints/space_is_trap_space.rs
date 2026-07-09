@@ -52,14 +52,15 @@ impl<SOLVER: AbstractMonotoneSolver + 'static> InferenceConstraint<SOLVER> for S
             let output_high = encoder.state_atom(space.high(), var).clone();
 
             // Argument bounds: trap space projected onto this variable's regulators.
-            let argument_low = encoder.problem[var]
+            let (argument_low, argument_high): (Vec<_>, Vec<_>) = encoder.problem[var]
                 .regulators_iter()
-                .map(|regulator| encoder.state_atom(space.low(), regulator).clone())
-                .collect::<Vec<_>>();
-            let argument_high = encoder.problem[var]
-                .regulators_iter()
-                .map(|regulator| encoder.state_atom(space.high(), regulator).clone())
-                .collect::<Vec<_>>();
+                .map(|regulator| {
+                    (
+                        encoder.state_atom(space.low(), regulator).clone(),
+                        encoder.state_atom(space.high(), regulator).clone(),
+                    )
+                })
+                .unzip();
 
             match encoder.update_function(var) {
                 // For uninterpreted update functions, just declare the space specification.

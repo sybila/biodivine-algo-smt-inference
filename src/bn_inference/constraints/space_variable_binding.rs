@@ -1,5 +1,5 @@
 use crate::bn_inference::constraints::{
-    CmpOp, ComparedValue, ValueComparison, check_state_exists, check_variable_exists,
+    ValueComparison, check_state_exists, check_variable_exists,
 };
 use crate::bn_inference::inference_problem::SpaceLiteral;
 use crate::bn_inference::{InferenceProblem, InferenceProblemEncoder, SimpleInferenceConstraint};
@@ -11,9 +11,12 @@ use z3::ast::Bool;
 /// Constrains one variable within a [`crate::bn_inference::inference_problem::Space`] according to
 /// one or more allowed literals. Multiple literals are combined with disjunction.
 ///
+/// Currently, this option only supports boolean options:
 /// - `0` fixes both bounds to zero (`low = high = 0`).
 /// - `1` fixes both bounds to one (`low = high = 1`).
-/// - `*` requires the bounds to differ (`low != high`).
+/// - `*` fixes the bounds to span both values (`low = 0`, `high = 1`).
+///
+/// This implementation also implicitly enforces that `low <= high` in the SMT encoding.
 #[derive(InferenceConstraint, Debug, PartialEq, Eq, Clone, Hash)]
 pub struct SpaceVariableBinding {
     space: String,
@@ -86,12 +89,16 @@ impl SpaceVariableBinding {
                     high_is_one.mk_assertion(encoder)?,
                 ]))
             }
-            SpaceLiteral::Any => ValueComparison::new(
-                ComparedValue::VariableInState(space.low().to_string(), self.variable),
-                CmpOp::NotEqual,
-                ComparedValue::VariableInState(space.high().to_string(), self.variable),
-            )
-            .mk_assertion(encoder),
+            SpaceLiteral::Any => {
+                let low_is_zero =
+                    ValueComparison::variable_assignment(space.low(), self.variable, 0);
+                let high_is_one =
+                    ValueComparison::variable_assignment(space.high(), self.variable, 1);
+                Ok(Bool::and(&[
+                    low_is_zero.mk_assertion(encoder)?,
+                    high_is_one.mk_assertion(encoder)?,
+                ]))
+            }
         }
     }
 }
