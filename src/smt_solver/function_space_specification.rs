@@ -270,6 +270,21 @@ impl MonotoneFnSpec {
         (up1_down2, up2_down1)
     }
 
+    /// Return true if this pair of monotone specifications can require non-conflicting lemmas.
+    ///
+    /// If both specifications have the same constant boolean output (i.e., `low=high`), then they
+    /// cannot conflict with each other.
+    pub fn needs_non_conflicting_lemmas(&self, other: &MonotoneFnSpec) -> bool {
+        !matches!(
+            (
+                self.original.out.as_value_bounds(),
+                other.original.out.as_value_bounds(),
+            ),
+            (Some((self_low, self_high)), Some((other_low, other_high)))
+                if self_low == self_high && other_low == other_high && self_low == other_low
+        )
+    }
+
     /// Build two lemmas relating the given function application to the monotone variants of this
     /// specification.
     ///

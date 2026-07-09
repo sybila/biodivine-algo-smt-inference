@@ -401,6 +401,11 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
         // Assert the non-conflicting lemmas for the monotone function space specifications.
         if let Some(info) = self.function_info.get(&name) {
             for other_spec in &info.space_specifications {
+                // Only assert non-conflicting lemmas if the specifications do not have the same
+                // constant boolean output.
+                if !monotone_fn_spec.needs_non_conflicting_lemmas(other_spec) {
+                    continue;
+                }
                 let (lemma1, lemma2) = monotone_fn_spec.mk_non_conflicting_lemmas(other_spec);
                 // No need to call `handle_assert` here, as these lemmas do not contain any function applications.
                 self.inner.assert(&lemma1);
