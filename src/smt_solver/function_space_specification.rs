@@ -274,6 +274,8 @@ impl MonotoneFnSpec {
     ///
     /// If both specifications have the same constant boolean output (i.e., `low=high`), then they
     /// cannot conflict with each other.
+    ///
+    /// Note that specifications with [0,1] output are dropped automatically so we dont consider them.
     pub fn needs_non_conflicting_lemmas(&self, other: &MonotoneFnSpec) -> bool {
         !matches!(
             (

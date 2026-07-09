@@ -1,5 +1,5 @@
 use biodivine_algo_smt_inference::bn_inference::constraints::{
-    SpaceIsNonEmpty, SpaceIsTrapSpace, SpaceVariableBinding, StateIsFixedPoint, ValueComparison,
+    SpaceBinding, SpaceIsNonEmpty, SpaceIsTrapSpace, StateIsFixedPoint, ValueComparison,
 };
 use biodivine_algo_smt_inference::bn_inference::{
     BlockingAtom, InferenceProblem, InferenceProblemEncoder, InferenceProblemIterator, SpaceLiteral,
@@ -351,6 +351,8 @@ fn main() -> Result<(), anyhow::Error> {
             .clone();
         inference_problem.assert_constraint(SpaceIsNonEmpty::new(space))?;
 
+        let mut space_bindings = BTreeMap::new();
+
         // Here, we ignore observation weights (if any) and just assert them all as hard constraints:
         for (var_name, space_value) in space_values {
             let var_id = psbn
@@ -364,11 +366,11 @@ fn main() -> Result<(), anyhow::Error> {
             if space_value.len() == 3 {
                 continue;
             }
-            inference_problem.assert_constraint(SpaceVariableBinding::new(
-                space_name,
-                var_id,
-                space_value.clone(),
-            ))?;
+            space_bindings.insert(var_id, space_value.clone());
+        }
+
+        if !space_bindings.is_empty() {
+            inference_problem.assert_constraint(SpaceBinding::new(space_name, space_bindings))?;
         }
     }
 

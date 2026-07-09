@@ -6,7 +6,23 @@ use crate::bn_inference::{InferenceProblem, InferenceProblemEncoder, SimpleInfer
 use crate::smt_solver::AbstractSolver;
 use biodivine_lib_param_bn::VariableId;
 use macros::InferenceConstraint;
+use std::collections::BTreeMap;
+use std::fmt;
 use z3::ast::Bool;
+
+/// Print formatting utility for a list of allowed literals.
+fn format_literals_list(literals: &[SpaceLiteral]) -> String {
+    let items = literals
+        .iter()
+        .map(|literal| match literal {
+            SpaceLiteral::Zero => "0",
+            SpaceLiteral::One => "1",
+            SpaceLiteral::Any => "*",
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("[{items}]")
+}
 
 /// Constrains one variable within a [`crate::bn_inference::inference_problem::Space`] according to
 /// one or more allowed literals. Multiple literals are combined with disjunction.
@@ -17,7 +33,7 @@ use z3::ast::Bool;
 /// - `*` fixes the bounds to span both values (`low = 0`, `high = 1`).
 ///
 /// This implementation also implicitly enforces that `low <= high` in the SMT encoding.
-#[derive(InferenceConstraint, Debug, PartialEq, Eq, Clone, Hash)]
+#[derive(InferenceConstraint, PartialEq, Eq, Clone, Hash)]
 pub struct SpaceVariableBinding {
     space: String,
     variable: VariableId,
@@ -103,6 +119,18 @@ impl SpaceVariableBinding {
     }
 }
 
+impl fmt::Debug for SpaceVariableBinding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "SpaceVariableBinding {{ space: {:?}, variable({}) -> {} }}",
+            self.space,
+            self.variable.to_index(),
+            format_literals_list(&self.allowed_values)
+        )
+    }
+}
+
 impl<SOLVER: AbstractSolver + 'static> SimpleInferenceConstraint<SOLVER> for SpaceVariableBinding {
     fn validate(&self, problem: &InferenceProblem<SOLVER>) -> Result<(), anyhow::Error> {
         if self.allowed_values.is_empty() {
@@ -134,6 +162,93 @@ impl<SOLVER: AbstractSolver + 'static> SimpleInferenceConstraint<SOLVER> for Spa
             Ok(alternatives[0].clone())
         } else {
             Ok(Bool::or(&alternatives))
+        }
+    }
+}
+
+/// Constrains one declared space according to variable-wise allowed literals.
+#[derive(InferenceConstraint, PartialEq, Eq, Clone, Hash)]
+pub struct SpaceBinding {
+    space: String,
+    variable_bindings: Vec<SpaceVariableBinding>,
+}
+
+impl SpaceBinding {
+    pub fn new(space: &str, variable_bindings: BTreeMap<VariableId, Vec<SpaceLiteral>>) -> Self {
+        let variable_bindings = variable_bindings
+            .into_iter()
+            .map(|(variable, allowed_values)| {
+                SpaceVariableBinding::new(space, variable, allowed_values)
+            })
+            .collect();
+
+        SpaceBinding {
+            space: space.to_string(),
+            variable_bindings,
+        }
+    }
+
+    pub fn space(&self) -> &str {
+        &self.space
+    }
+
+    pub fn variable_bindings(&self) -> impl Iterator<Item = &SpaceVariableBinding> {
+        self.variable_bindings.iter()
+    }
+}
+
+impl fmt::Debug for SpaceBinding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SpaceBinding {{ space: {:?}, bindings: [", self.space)?;
+        for (index, binding) in self.variable_bindings.iter().enumerate() {
+            if index > 0 {
+                write!(f, ", ")?;
+            }
+            write!(
+                f,
+                "variable({}) -> {}",
+                binding.variable.to_index(),
+                format_literals_list(&binding.allowed_values)
+            )?;
+        }
+        write!(f, "] }}")
+    }
+}
+
+impl<SOLVER: AbstractSolver + 'static> SimpleInferenceConstraint<SOLVER> for SpaceBinding {
+    fn validate(&self, problem: &InferenceProblem<SOLVER>) -> Result<(), anyhow::Error> {
+        if self.variable_bindings.is_empty() {
+            anyhow::bail!("Space binding must contain at least one variable binding.");
+        }
+
+        let space = problem
+            .get_space(&self.space)
+            .ok_or_else(|| anyhow::anyhow!("Space `{}` not found.", self.space))?;
+        check_state_exists(problem, space.low())?;
+        check_state_exists(problem, space.high())?;
+
+        for variable_binding in &self.variable_bindings {
+            variable_binding.validate(problem)?;
+        }
+
+        Ok(())
+    }
+
+    /// Create an assertion for all variable bindings in this space.
+    fn mk_assertion(
+        &self,
+        encoder: &InferenceProblemEncoder<SOLVER>,
+    ) -> Result<Bool, anyhow::Error> {
+        let variable_assertions = self
+            .variable_bindings
+            .iter()
+            .map(|binding| binding.mk_assertion(encoder))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        if variable_assertions.len() == 1 {
+            Ok(variable_assertions[0].clone())
+        } else {
+            Ok(Bool::and(&variable_assertions))
         }
     }
 }

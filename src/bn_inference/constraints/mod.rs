@@ -25,6 +25,7 @@ mod space_is_trap_space;
 pub use space_is_trap_space::SpaceIsTrapSpace;
 
 mod space_variable_binding;
+pub use space_variable_binding::SpaceBinding;
 pub use space_variable_binding::SpaceVariableBinding;
 
 mod raw_constraint;
