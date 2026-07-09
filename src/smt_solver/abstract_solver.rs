@@ -114,8 +114,13 @@ pub trait AbstractSolver {
 
 impl AbstractSolver for z3::Solver {
     fn assert(&mut self, formula: &Bool) {
-        trace!("[assert] {}", formula);
-        z3::Solver::assert(self, formula);
+        let simplified = formula.simplify();
+        if simplified.ast_eq(Bool::from_bool(true)) {
+            trace!("[ignoring tautology assert] {}", formula);
+            return;
+        }
+        trace!("[assert] simplified: {}\noriginal: {}", simplified, formula);
+        z3::Solver::assert(self, &simplified);
     }
 
     fn check(&mut self) -> SatResult {
@@ -129,6 +134,7 @@ impl AbstractSolver for z3::Solver {
     fn get_assertions(&self) -> Vec<Bool> {
         z3::Solver::get_assertions(self)
     }
+
     fn reinitialize(&mut self) {
         let new_solver = z3::Solver::new();
         for assertion in self.get_assertions() {
