@@ -17,6 +17,8 @@ type FunctionName = String;
 // Maps evaluated output values to the corresponding evaluated input vectors and
 // function applications that produce that input-output combination.
 type EvaluatedAppTable = BTreeMap<u32, BTreeMap<Vec<u32>, Vec<TypedAst>>>;
+// Maps evaluated output bounds to the corresponding function-space specifications.
+type EvaluatedSpecTable<'a> = BTreeMap<(u32, u32), Vec<&'a FnSpec>>;
 
 pub struct InstantiatedMonotoneSolver<INNER: AbstractSolver> {
     inner: INNER,
@@ -198,7 +200,7 @@ impl FunctionMonotonicityData {
     }
 
     /// Lazily generate all monotonicity, specification, and consistency lemmas violated in
-    /// `model`, building the application lookup table only once.
+    /// `model`, building lookup tables only once.
     pub fn lazily_assert_lemmas(
         &mut self,
         solver: &mut impl AbstractSolver,
@@ -214,12 +216,33 @@ impl FunctionMonotonicityData {
             .map(|table| self.lazily_assert_monotonicity_lemmas(solver, table))
             .unwrap_or(0);
 
-        let created_spec_lemmas = app_table
-            .as_ref()
-            .map(|table| self.lazily_assert_specification_lemmas(solver, model, table))
-            .unwrap_or(0);
+        let spec_table = self
+            .has_space_specifications()
+            .then(|| build_spec_table(&self.space_specifications, model));
 
-        let created_consistency_lemmas = self.lazily_assert_consistency_lemmas(solver, model);
+        let created_spec_lemmas = match (app_table.as_ref(), spec_table.as_ref()) {
+            (Some(app_table), Some(spec_table)) => lazily_assert_specification_lemmas(
+                solver,
+                &mut self.specification_lemmas,
+                model,
+                app_table,
+                spec_table,
+            ),
+            _ => 0,
+        };
+
+        let created_consistency_lemmas = spec_table
+            .as_ref()
+            .map(|table| {
+                lazily_assert_consistency_lemmas(
+                    solver,
+                    &mut self.consistency_lemmas,
+                    model,
+                    self.space_specifications.len(),
+                    table,
+                )
+            })
+            .unwrap_or(0);
 
         (
             created_mono_lemmas,
@@ -300,67 +323,6 @@ impl FunctionMonotonicityData {
         }
     }
 
-    /// Check usages of this function in the given `model`. If the usages violate any function
-    /// space specification, lazily generate the specification lemmas necessary to prevent these
-    /// breaking cases in future models.
-    ///
-    /// Currently, this method only can handle Boolean functions.
-    fn lazily_assert_specification_lemmas(
-        &mut self,
-        solver: &mut impl AbstractSolver,
-        model: &Model,
-        app_table: &EvaluatedAppTable,
-    ) -> usize {
-        if !self.has_space_specifications() {
-            return 0;
-        }
-
-        // Build a table which maps evaluated output bounds to the corresponding specification
-        // variants. Full-range outputs [0,1] cannot be violated and are ignored.
-        let mut spec_table: BTreeMap<(u32, u32), Vec<&FnSpec>> = BTreeMap::new();
-
-        for spec in &self.space_specifications {
-            for fn_spec in [&spec.up, &spec.down] {
-                let output = model_eval_fn_spec_output(fn_spec, model);
-                if output == (0, 1) {
-                    continue;
-                }
-                spec_table.entry(output).or_default().push(fn_spec);
-            }
-        }
-
-        // Only check pairs where the application output falls outside the specification
-        // bounds: specs requiring 0 vs applications producing 1, and specs requiring 1 vs
-        // applications producing 0.
-        let mut created_lemmas = 0;
-
-        if let Some(zero_specs) = spec_table.get(&(0, 0))
-            && let Some(one_apps) = app_table.get(&1)
-        {
-            created_lemmas += lazily_assert_application_in_space_lemmas_if_violated(
-                solver,
-                &mut self.specification_lemmas,
-                zero_specs,
-                one_apps,
-                model,
-            );
-        }
-
-        if let Some(one_specs) = spec_table.get(&(1, 1))
-            && let Some(zero_apps) = app_table.get(&0)
-        {
-            created_lemmas += lazily_assert_application_in_space_lemmas_if_violated(
-                solver,
-                &mut self.specification_lemmas,
-                one_specs,
-                zero_apps,
-                model,
-            );
-        }
-
-        created_lemmas
-    }
-
     /// Immediately generate and assert all consistency lemmas that relate the `new_spec`
     /// function space specification to all existing specifications for this function.
     pub fn eagerly_assert_consistency_lemmas(
@@ -382,55 +344,107 @@ impl FunctionMonotonicityData {
             self.consistency_lemmas.push(lemma2);
         }
     }
+}
 
-    /// Check all pairs of function space specifications for this function in the given `model`.
-    /// If a pair violates any consistency lemma, lazily generate the lemmas necessary to prevent
-    /// these breaking cases in future models.
-    ///
-    /// Currently, this method only can handle Boolean functions.
-    fn lazily_assert_consistency_lemmas(
-        &mut self,
-        solver: &mut impl AbstractSolver,
-        model: &Model,
-    ) -> usize {
-        if self.space_specifications.len() < 2 {
-            return 0;
-        }
+/// Build a table which maps evaluated output bounds to the corresponding specification variants.
+/// Full-range outputs [0,1] cannot be violated or conflict and are ignored.
+fn build_spec_table<'a>(
+    space_specifications: &'a LinkedHashSet<MonotoneFnSpec>,
+    model: &Model,
+) -> EvaluatedSpecTable<'a> {
+    let mut table = EvaluatedSpecTable::new();
 
-        // Build a table which maps evaluated output bounds to the corresponding specification
-        // variants. Full-range outputs [0,1] cannot conflict and are ignored.
-        let mut spec_table: BTreeMap<(u32, u32), Vec<&FnSpec>> = BTreeMap::new();
-
-        for spec in &self.space_specifications {
-            for fn_spec in [&spec.up, &spec.down] {
-                let output = model_eval_fn_spec_output(fn_spec, model);
-                if output == (0, 1) {
-                    continue;
-                }
-                spec_table.entry(output).or_default().push(fn_spec);
+    for spec in space_specifications {
+        for fn_spec in [&spec.up, &spec.down] {
+            let output = model_eval_fn_spec_output(fn_spec, model);
+            if output == (0, 1) {
+                continue;
             }
+            table.entry(output).or_default().push(fn_spec);
         }
-
-        // Only compare variants with disjoint singleton outputs: (1,1) vs (0,0).
-        let mut created_lemmas = 0;
-        if let (Some(zero_specs), Some(one_specs)) =
-            (spec_table.get(&(0, 0)), spec_table.get(&(1, 1)))
-        {
-            for one_spec in one_specs {
-                for zero_spec in zero_specs {
-                    created_lemmas += lazily_assert_non_conflicting_lemma_if_violated(
-                        solver,
-                        &mut self.consistency_lemmas,
-                        one_spec,
-                        zero_spec,
-                        model,
-                    );
-                }
-            }
-        }
-
-        created_lemmas
     }
+
+    table
+}
+
+/// Check usages of this function in the given `model`. If the usages violate any function
+/// space specification, lazily generate the specification lemmas necessary to prevent these
+/// breaking cases in future models.
+///
+/// Currently, this method only can handle Boolean functions.
+fn lazily_assert_specification_lemmas(
+    solver: &mut impl AbstractSolver,
+    specification_lemmas: &mut Vec<Bool>,
+    model: &Model,
+    app_table: &EvaluatedAppTable,
+    spec_table: &EvaluatedSpecTable,
+) -> usize {
+    // Only check pairs where the application output falls outside the specification
+    // bounds: specs requiring 0 vs applications producing 1, and specs requiring 1 vs
+    // applications producing 0.
+    let mut created_lemmas = 0;
+
+    if let Some(zero_specs) = spec_table.get(&(0, 0))
+        && let Some(one_apps) = app_table.get(&1)
+    {
+        created_lemmas += lazily_assert_application_in_space_lemmas_if_violated(
+            solver,
+            specification_lemmas,
+            zero_specs,
+            one_apps,
+            model,
+        );
+    }
+
+    if let Some(one_specs) = spec_table.get(&(1, 1))
+        && let Some(zero_apps) = app_table.get(&0)
+    {
+        created_lemmas += lazily_assert_application_in_space_lemmas_if_violated(
+            solver,
+            specification_lemmas,
+            one_specs,
+            zero_apps,
+            model,
+        );
+    }
+
+    created_lemmas
+}
+
+/// Check all pairs of function space specifications for this function in the given `model`.
+/// If a pair violates any consistency lemma, lazily generate the lemmas necessary to prevent
+/// these breaking cases in future models.
+///
+/// Currently, this method only can handle Boolean functions.
+fn lazily_assert_consistency_lemmas(
+    solver: &mut impl AbstractSolver,
+    consistency_lemmas: &mut Vec<Bool>,
+    model: &Model,
+    spec_count: usize,
+    spec_table: &EvaluatedSpecTable,
+) -> usize {
+    if spec_count < 2 {
+        return 0;
+    }
+
+    // Only compare variants with disjoint singleton outputs: (1,1) vs (0,0).
+    let mut created_lemmas = 0;
+    if let (Some(zero_specs), Some(one_specs)) = (spec_table.get(&(0, 0)), spec_table.get(&(1, 1)))
+    {
+        for one_spec in one_specs {
+            for zero_spec in zero_specs {
+                created_lemmas += lazily_assert_non_conflicting_lemma_if_violated(
+                    solver,
+                    consistency_lemmas,
+                    one_spec,
+                    zero_spec,
+                    model,
+                );
+            }
+        }
+    }
+
+    created_lemmas
 }
 
 /// Assert application-in-space lemmas for every function application row whose evaluated
