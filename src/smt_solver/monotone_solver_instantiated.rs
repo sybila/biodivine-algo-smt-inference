@@ -1,8 +1,9 @@
+use crate::smt_solver::function_space_specification::boolean_value_bounds_intersect_in_model;
 use crate::smt_solver::typed_ast::{AstType, TypedAst};
 use crate::smt_solver::{
     AbstractBoundedIntSolver, AbstractMonotoneSolver, AbstractOptimizeSolver, AbstractSolver,
     FnSpec, MonotoneFnSpec, Monotonicity, extract_function_applications,
-    extract_function_type_signature, model_eval_int_function,
+    extract_function_type_signature, model_eval_fn_spec_output, model_eval_int_function,
 };
 use linked_hash_set::LinkedHashSet;
 use log::{debug, info};
@@ -273,11 +274,29 @@ impl FunctionMonotonicityData {
 
         let mut created_lemmas = 0;
 
-        for app in self.occurrences.iter() {
-            for fn_spec in &self.space_specifications {
-                for lemma in fn_spec.violated_application_in_space_lemmas(app, model) {
+        for fn_spec in &self.space_specifications {
+            // If both monotone variants have [0,1] output, no application can violate this spec.
+            let ignore_down = model_eval_fn_spec_output(&fn_spec.down, model) == (0, 1);
+            let ignore_up = model_eval_fn_spec_output(&fn_spec.up, model) == (0, 1);
+            if ignore_down && ignore_up {
+                continue;
+            }
+
+            for app in self.occurrences.iter() {
+                if !ignore_down && fn_spec.down.application_violates_in_model(app, model) {
+                    let lemma = fn_spec.down.mk_application_in_space_lemma(app);
                     debug!(
-                        "Asserting: Lazy specification lemma for {} and {fn_spec:?}.",
+                        "Asserting: Lazy specification lemma for {} and {fn_spec:?} (down).",
+                        app
+                    );
+                    solver.assert(&lemma);
+                    self.specification_lemmas.push(lemma);
+                    created_lemmas += 1;
+                }
+                if !ignore_up && fn_spec.up.application_violates_in_model(app, model) {
+                    let lemma = fn_spec.up.mk_application_in_space_lemma(app);
+                    debug!(
+                        "Asserting: Lazy specification lemma for {} and {fn_spec:?} (up).",
                         app
                     );
                     solver.assert(&lemma);
@@ -298,11 +317,12 @@ impl FunctionMonotonicityData {
         new_spec: &MonotoneFnSpec,
     ) {
         for other_spec in &self.space_specifications {
-            if !new_spec.needs_non_conflicting_lemmas(other_spec) {
+            if new_spec.have_same_constant_output(other_spec) {
                 continue;
             }
             debug!("Asserting: Consistency lemmas for {new_spec:?} and {other_spec:?}.");
-            let (lemma1, lemma2) = new_spec.mk_non_conflicting_lemmas(other_spec);
+            let lemma1 = new_spec.up.mk_non_conflicting_lemma(&other_spec.down);
+            let lemma2 = other_spec.up.mk_non_conflicting_lemma(&new_spec.down);
             // No need to call `handle_assert` here, as these lemmas do not contain any function applications.
             solver.assert(&lemma1);
             solver.assert(&lemma2);
@@ -327,23 +347,78 @@ impl FunctionMonotonicityData {
         let specs = self.space_specifications.iter().collect::<Vec<_>>();
 
         for i in 0..specs.len() {
-            for j in (i + 1)..specs.len() {
-                let spec1 = specs[i];
-                let spec2 = specs[j];
-                if !spec1.needs_non_conflicting_lemmas(spec2) {
-                    continue;
+            let spec1 = specs[i];
+
+            // If the output bounds are [0,1], that specification cannot conflict with any other
+            let ignore_spec1_down = model_eval_fn_spec_output(&spec1.down, model) == (0, 1);
+            let ignore_spec1_up = model_eval_fn_spec_output(&spec1.up, model) == (0, 1);
+
+            if ignore_spec1_down && ignore_spec1_up {
+                continue;
+            }
+
+            for spec2 in specs.iter().skip(i) {
+                let ignore_spec2_down = model_eval_fn_spec_output(&spec2.down, model) == (0, 1);
+                let ignore_spec2_up = model_eval_fn_spec_output(&spec2.up, model) == (0, 1);
+
+                // Direction: spec1.up vs spec2.down
+                if !ignore_spec1_up && !ignore_spec2_down {
+                    created_lemmas += lazily_assert_non_conflicting_lemma_if_violated(
+                        solver,
+                        &mut self.consistency_lemmas,
+                        &spec1.up,
+                        &spec2.down,
+                        model,
+                    );
                 }
-                for lemma in spec1.violated_non_conflicting_lemmas(spec2, model) {
-                    debug!("Asserting: Lazy consistency lemma for {spec1:?} and {spec2:?}.");
-                    solver.assert(&lemma);
-                    self.consistency_lemmas.push(lemma);
-                    created_lemmas += 1;
+
+                // Direction: spec2.up vs spec1.down
+                if !ignore_spec2_up && !ignore_spec1_down {
+                    created_lemmas += lazily_assert_non_conflicting_lemma_if_violated(
+                        solver,
+                        &mut self.consistency_lemmas,
+                        &spec2.up,
+                        &spec1.down,
+                        model,
+                    );
                 }
             }
         }
 
         created_lemmas
     }
+}
+
+/// Assert a single non-conflicting lemma between two [`FnSpec`] variants if it is violated in
+/// `model`. Returns `1` if a lemma was asserted, `0` otherwise.
+fn lazily_assert_non_conflicting_lemma_if_violated(
+    solver: &mut impl AbstractSolver,
+    consistency_lemmas: &mut Vec<Bool>,
+    left: &FnSpec,
+    right: &FnSpec,
+    model: &Model,
+) -> usize {
+    let left_output_bounds = model_eval_fn_spec_output(left, model);
+    let right_output_bounds = model_eval_fn_spec_output(right, model);
+
+    // Full-range output on either side makes the consequent trivially true.
+    if left_output_bounds == (0, 1) || right_output_bounds == (0, 1) {
+        return 0;
+    }
+    // Consequent already satisfied: no need to inspect argument intervals.
+    if boolean_value_bounds_intersect_in_model(left_output_bounds, right_output_bounds) {
+        return 0;
+    }
+    // Outputs are disjoint; violation requires every input interval to intersect.
+    if !left.argument_bounds_intersect_in_model(right, model) {
+        return 0;
+    }
+
+    let lemma = left.mk_non_conflicting_lemma(right);
+    debug!("Asserting: Lazy consistency lemma for {left:?} and {right:?}.");
+    solver.assert(&lemma);
+    consistency_lemmas.push(lemma);
+    1
 }
 
 impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {

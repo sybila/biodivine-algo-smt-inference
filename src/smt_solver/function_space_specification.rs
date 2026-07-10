@@ -46,32 +46,6 @@ impl FnSpec {
         }
     }
 
-    /// Returns true if this specification's non-conflicting lemma with `other` is violated in
-    /// `model`, i.e. all input intervals intersect position-wise but the output intervals do not.
-    pub fn non_conflicting_lemma_violated_in_model(&self, other: &FnSpec, model: &Model) -> bool {
-        let args_intersect = self.args.iter().zip(&other.args).all(|(arg, other_arg)| {
-            let arg_bounds = arg
-                .eval_in(model)
-                .expect("Precondition violation: Argument cannot be evaluated.")
-                .as_value_bounds()
-                .expect("Precondition violation: Argument bounds cannot be evaluated.");
-            let other_arg_bounds = other_arg
-                .eval_in(model)
-                .expect("Precondition violation: Argument cannot be evaluated.")
-                .as_value_bounds()
-                .expect("Precondition violation: Argument bounds cannot be evaluated.");
-            boolean_value_bounds_intersect_in_model(arg_bounds, other_arg_bounds)
-        });
-
-        if !args_intersect {
-            return false;
-        }
-
-        let output_bounds = model_eval_fn_spec_output(self, model);
-        let other_output_bounds = model_eval_fn_spec_output(other, model);
-        !boolean_value_bounds_intersect_in_model(output_bounds, other_output_bounds)
-    }
-
     /// Build a non-conflicting lemma for two function specifications.
     ///
     /// The lemma has the form: if the input intervals intersect position-wise, then the
@@ -95,21 +69,37 @@ impl FnSpec {
         }
     }
 
+    /// Returns true if every pair of argument bounds intersect in `model`.
+    pub fn argument_bounds_intersect_in_model(&self, other: &FnSpec, model: &Model) -> bool {
+        self.args.iter().zip(&other.args).all(|(arg, other_arg)| {
+            let arg_bounds = arg
+                .eval_in(model)
+                .expect("Precondition violation: Argument cannot be evaluated.")
+                .as_value_bounds()
+                .expect("Precondition violation: Argument bounds cannot be evaluated.");
+            let other_arg_bounds = other_arg
+                .eval_in(model)
+                .expect("Precondition violation: Argument cannot be evaluated.")
+                .as_value_bounds()
+                .expect("Precondition violation: Argument bounds cannot be evaluated.");
+            boolean_value_bounds_intersect_in_model(arg_bounds, other_arg_bounds)
+        })
+    }
+
     /// Returns true if the given function application violates this specification in the given
     /// model, i.e. the arguments are within the input space bounds but the output is outside
     /// the output bounds.
     pub fn application_violates_in_model(&self, app: &TypedAst, model: &Model) -> bool {
         let (args, output) = model_eval_int_function(app, model);
-        let arg_bounds = model_eval_fn_spec_args(self, model);
         let out_bounds = model_eval_fn_spec_output(self, model);
+        if out_bounds.0 <= output && output <= out_bounds.1 {
+            return false;
+        }
 
-        let args_in_space = args
-            .iter()
+        let arg_bounds = model_eval_fn_spec_args(self, model);
+        args.iter()
             .zip(arg_bounds)
-            .all(|(arg, (low, high))| low <= *arg && *arg <= high);
-        let output_in_bounds = out_bounds.0 <= output && output <= out_bounds.1;
-
-        args_in_space && !output_in_bounds
+            .all(|(arg, (low, high))| low <= *arg && *arg <= high)
     }
 
     /// Build a lemma which states that if the given function application's arguments are within the input space
@@ -285,25 +275,12 @@ impl MonotoneFnSpec {
         self.original.output_type()
     }
 
-    /// Build the two symmetric non-conflicting lemmas for monotone specifications.
+    /// Return true if both specifications have the same constant boolean output (i.e. `low=high`
+    /// with the same value). Such pairs cannot require consistency lemmas.
     ///
-    /// Each lemma is of the form: if the input intervals intersect position-wise, then the
-    /// output intervals intersect. The first compares `self.up` with `other.down`, and the
-    /// second compares `other.up` with `self.down`.
-    pub fn mk_non_conflicting_lemmas(&self, other: &MonotoneFnSpec) -> (Bool, Bool) {
-        let up1_down2 = self.up.mk_non_conflicting_lemma(&other.down);
-        let up2_down1 = other.up.mk_non_conflicting_lemma(&self.down);
-        (up1_down2, up2_down1)
-    }
-
-    /// Return true if this pair of monotone specifications can require non-conflicting lemmas.
-    ///
-    /// If both specifications have the same constant boolean output (i.e., `low=high`), then they
-    /// cannot conflict with each other.
-    ///
-    /// Note that specifications with [0,1] output are dropped automatically so we dont consider them.
-    pub fn needs_non_conflicting_lemmas(&self, other: &MonotoneFnSpec) -> bool {
-        !matches!(
+    /// Note that specifications with [0,1] output are dropped automatically so we don't consider them.
+    pub fn have_same_constant_output(&self, other: &MonotoneFnSpec) -> bool {
+        matches!(
             (
                 self.original.out.as_value_bounds(),
                 other.original.out.as_value_bounds(),
@@ -324,53 +301,10 @@ impl MonotoneFnSpec {
         let in_up_space = self.up.mk_application_in_space_lemma(app);
         (in_down_space, in_up_space)
     }
-
-    /// Build the application-in-space lemmas for the monotone `down` and `up` variants that the
-    /// given function application violates in the given model.
-    ///
-    /// A variant is violated when the application's evaluated arguments are within the variant's
-    /// input space bounds, but its evaluated output is outside the variant's output bounds.
-    ///
-    /// An empty vector is returned if the application does not violate any of the variants.
-    pub fn violated_application_in_space_lemmas(&self, app: &TypedAst, model: &Model) -> Vec<Bool> {
-        let mut lemmas = Vec::new();
-        if self.down.application_violates_in_model(app, model) {
-            lemmas.push(self.down.mk_application_in_space_lemma(app));
-        }
-        if self.up.application_violates_in_model(app, model) {
-            lemmas.push(self.up.mk_application_in_space_lemma(app));
-        }
-        lemmas
-    }
-
-    /// Build the non-conflicting lemmas between this specification and `other` that are violated
-    /// in the given `model`.
-    ///
-    /// An empty vector is returned if the specifications do not conflict in the model.
-    pub fn violated_non_conflicting_lemmas(
-        &self,
-        other: &MonotoneFnSpec,
-        model: &Model,
-    ) -> Vec<Bool> {
-        let mut lemmas = Vec::new();
-        if self
-            .up
-            .non_conflicting_lemma_violated_in_model(&other.down, model)
-        {
-            lemmas.push(self.up.mk_non_conflicting_lemma(&other.down));
-        }
-        if other
-            .up
-            .non_conflicting_lemma_violated_in_model(&self.down, model)
-        {
-            lemmas.push(other.up.mk_non_conflicting_lemma(&self.down));
-        }
-        lemmas
-    }
 }
 
 /// Returns true if two Boolean value bounds intersect in the same way as [`TypedAstInterval::intersects_bool`].
-fn boolean_value_bounds_intersect_in_model(
+pub(crate) fn boolean_value_bounds_intersect_in_model(
     (low1, high1): (u32, u32),
     (low2, high2): (u32, u32),
 ) -> bool {
