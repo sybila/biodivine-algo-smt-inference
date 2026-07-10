@@ -50,6 +50,8 @@ struct FunctionMonotonicityData {
     monotonicity_lemmas: Vec<Bool>,
     // Remembers all specification lemmas already asserted for a given function.
     specification_lemmas: Vec<Bool>,
+    // Remembers all consistency lemmas already asserted for a given function.
+    consistency_lemmas: Vec<Bool>,
     /// Function space specifications for this function, including precomputed variants for
     /// monotone relaxations.
     space_specifications: LinkedHashSet<MonotoneFnSpec>,
@@ -287,6 +289,61 @@ impl FunctionMonotonicityData {
 
         created_lemmas
     }
+
+    /// Immediately generate and assert all consistency lemmas that relate the `new_spec`
+    /// function space specification to all existing specifications for this function.
+    pub fn eagerly_assert_consistency_lemmas(
+        &mut self,
+        solver: &mut impl AbstractSolver,
+        new_spec: &MonotoneFnSpec,
+    ) {
+        for other_spec in &self.space_specifications {
+            if !new_spec.needs_non_conflicting_lemmas(other_spec) {
+                continue;
+            }
+            debug!("Asserting: Consistency lemmas for {new_spec:?} and {other_spec:?}.");
+            let (lemma1, lemma2) = new_spec.mk_non_conflicting_lemmas(other_spec);
+            // No need to call `handle_assert` here, as these lemmas do not contain any function applications.
+            solver.assert(&lemma1);
+            solver.assert(&lemma2);
+            self.consistency_lemmas.push(lemma1);
+            self.consistency_lemmas.push(lemma2);
+        }
+    }
+
+    /// Check all pairs of function space specifications for this function in the given `model`.
+    /// If a pair violates any consistency lemma, lazily generate the lemmas necessary to prevent
+    /// these breaking cases in future models.
+    pub fn lazily_assert_consistency_lemmas(
+        &mut self,
+        solver: &mut impl AbstractSolver,
+        model: &Model,
+    ) -> usize {
+        if self.space_specifications.len() < 2 {
+            return 0;
+        }
+
+        let mut created_lemmas = 0;
+        let specs = self.space_specifications.iter().collect::<Vec<_>>();
+
+        for i in 0..specs.len() {
+            for j in (i + 1)..specs.len() {
+                let spec1 = specs[i];
+                let spec2 = specs[j];
+                if !spec1.needs_non_conflicting_lemmas(spec2) {
+                    continue;
+                }
+                for lemma in spec1.violated_non_conflicting_lemmas(spec2, model) {
+                    debug!("Asserting: Lazy consistency lemma for {spec1:?} and {spec2:?}.");
+                    solver.assert(&lemma);
+                    self.consistency_lemmas.push(lemma);
+                    created_lemmas += 1;
+                }
+            }
+        }
+
+        created_lemmas
+    }
 }
 
 impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
@@ -325,6 +382,14 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
         let mut total = 0;
         for v in self.function_info.values() {
             total += v.specification_lemmas.len();
+        }
+        total
+    }
+
+    pub fn count_used_consistency_lemmas(&self) -> usize {
+        let mut total = 0;
+        for v in self.function_info.values() {
+            total += v.consistency_lemmas.len();
         }
         total
     }
@@ -398,19 +463,11 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
             return Ok(());
         }
 
-        // Assert the non-conflicting lemmas for the monotone function space specifications.
-        if let Some(info) = self.function_info.get(&name) {
-            for other_spec in &info.space_specifications {
-                // Only assert non-conflicting lemmas if the specifications do not have the same
-                // constant boolean output.
-                if !monotone_fn_spec.needs_non_conflicting_lemmas(other_spec) {
-                    continue;
-                }
-                let (lemma1, lemma2) = monotone_fn_spec.mk_non_conflicting_lemmas(other_spec);
-                // No need to call `handle_assert` here, as these lemmas do not contain any function applications.
-                self.inner.assert(&lemma1);
-                self.inner.assert(&lemma2);
-            }
+        // Assert the consistency lemmas for the monotone function space specifications.
+        if !self.lazy_lemma_creation
+            && let Some(info) = self.function_info.get_mut(&name)
+        {
+            info.eagerly_assert_consistency_lemmas(&mut self.inner, &monotone_fn_spec);
         }
 
         // Store the new monotone function space specification for later lemma creation.
@@ -437,6 +494,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
                 occurrences: LinkedHashSet::new(),
                 monotonicity_lemmas: Vec::new(),
                 specification_lemmas: Vec::new(),
+                consistency_lemmas: Vec::new(),
                 space_specifications: LinkedHashSet::new(),
             }))
     }
@@ -555,11 +613,14 @@ impl<INNER: AbstractSolver> AbstractSolver for InstantiatedMonotoneSolver<INNER>
                 // If the result is not SAT, the result is always final.
                 // If the lazy lemma creation is turned off, the result is also always final.
                 info!(
-                    "Found exact solution using {} monotonicity lemmas and {} specification lemmas.",
+                    "Found exact solution using {} monotonicity lemmas, {} specification lemmas, and {} consistency lemmas.",
                     self.count_used_monotonicity_lemmas(),
-                    self.count_used_specification_lemmas()
+                    self.count_used_specification_lemmas(),
+                    self.count_used_consistency_lemmas()
                 );
                 return result;
+            } else {
+                info!("Found a potential solution. Generating lazy lemmas...");
             }
 
             // If the lazy lemma creation is turned on, we have to check that the resulting
@@ -573,27 +634,33 @@ impl<INNER: AbstractSolver> AbstractSolver for InstantiatedMonotoneSolver<INNER>
 
             let mut created_mono_lemmas = 0usize;
             let mut created_spec_lemmas = 0usize;
+            let mut created_consistency_lemmas = 0usize;
             for fun_data in self.function_info.values_mut() {
                 created_mono_lemmas +=
                     fun_data.lazily_assert_monotonicity_lemmas(&mut self.inner, &model);
                 created_spec_lemmas +=
                     fun_data.lazily_assert_specification_lemmas(&mut self.inner, &model);
+                created_consistency_lemmas +=
+                    fun_data.lazily_assert_consistency_lemmas(&mut self.inner, &model);
             }
 
-            let created_lemmas = created_mono_lemmas + created_spec_lemmas;
+            let created_lemmas =
+                created_mono_lemmas + created_spec_lemmas + created_consistency_lemmas;
             if created_lemmas == 0 {
                 // All lazy lemmas are satisfied. We can actually report the SAT result.
                 info!(
-                    "Lazy lemma creation converged with {} monotonicity lemmas and {} specification lemmas.",
+                    "Lazy lemma creation converged with {} monotonicity lemmas, {} specification lemmas, and {} consistency lemmas.",
                     self.count_used_monotonicity_lemmas(),
-                    self.count_used_specification_lemmas()
+                    self.count_used_specification_lemmas(),
+                    self.count_used_consistency_lemmas()
                 );
                 return result;
             } else {
                 info!(
-                    "Result is spurious. Generated {created_mono_lemmas} additional monotonicity lemmas and {created_spec_lemmas} additional specification lemmas. Total lemmas: {} monotonicity, {} specification.",
+                    "Generated {created_mono_lemmas} additional monotonicity lemmas, {created_spec_lemmas} additional specification lemmas, and {created_consistency_lemmas} additional consistency lemmas. Total lemmas: {} monotonicity, {} specification, {} consistency.",
                     self.count_used_monotonicity_lemmas(),
-                    self.count_used_specification_lemmas()
+                    self.count_used_specification_lemmas(),
+                    self.count_used_consistency_lemmas()
                 );
 
                 if self.force_lazy_reinitialization {

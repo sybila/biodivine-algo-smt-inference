@@ -46,6 +46,32 @@ impl FnSpec {
         }
     }
 
+    /// Returns true if this specification's non-conflicting lemma with `other` is violated in
+    /// `model`, i.e. all input intervals intersect position-wise but the output intervals do not.
+    pub fn non_conflicting_lemma_violated_in_model(&self, other: &FnSpec, model: &Model) -> bool {
+        let args_intersect = self.args.iter().zip(&other.args).all(|(arg, other_arg)| {
+            let arg_bounds = arg
+                .eval_in(model)
+                .expect("Precondition violation: Argument cannot be evaluated.")
+                .as_value_bounds()
+                .expect("Precondition violation: Argument bounds cannot be evaluated.");
+            let other_arg_bounds = other_arg
+                .eval_in(model)
+                .expect("Precondition violation: Argument cannot be evaluated.")
+                .as_value_bounds()
+                .expect("Precondition violation: Argument bounds cannot be evaluated.");
+            boolean_value_bounds_intersect_in_model(arg_bounds, other_arg_bounds)
+        });
+
+        if !args_intersect {
+            return false;
+        }
+
+        let output_bounds = model_eval_fn_spec_output(self, model);
+        let other_output_bounds = model_eval_fn_spec_output(other, model);
+        !boolean_value_bounds_intersect_in_model(output_bounds, other_output_bounds)
+    }
+
     /// Build a non-conflicting lemma for two function specifications.
     ///
     /// The lemma has the form: if the input intervals intersect position-wise, then the
@@ -315,5 +341,44 @@ impl MonotoneFnSpec {
             lemmas.push(self.up.mk_application_in_space_lemma(app));
         }
         lemmas
+    }
+
+    /// Build the non-conflicting lemmas between this specification and `other` that are violated
+    /// in the given `model`.
+    ///
+    /// An empty vector is returned if the specifications do not conflict in the model.
+    pub fn violated_non_conflicting_lemmas(
+        &self,
+        other: &MonotoneFnSpec,
+        model: &Model,
+    ) -> Vec<Bool> {
+        let mut lemmas = Vec::new();
+        if self
+            .up
+            .non_conflicting_lemma_violated_in_model(&other.down, model)
+        {
+            lemmas.push(self.up.mk_non_conflicting_lemma(&other.down));
+        }
+        if other
+            .up
+            .non_conflicting_lemma_violated_in_model(&self.down, model)
+        {
+            lemmas.push(other.up.mk_non_conflicting_lemma(&self.down));
+        }
+        lemmas
+    }
+}
+
+/// Returns true if two Boolean value bounds intersect in the same way as [`TypedAstInterval::intersects_bool`].
+fn boolean_value_bounds_intersect_in_model(
+    (low1, high1): (u32, u32),
+    (low2, high2): (u32, u32),
+) -> bool {
+    let self_singleton = low1 == high1;
+    let other_singleton = low2 == high2;
+    if self_singleton && other_singleton {
+        high1 == low2
+    } else {
+        true
     }
 }
