@@ -53,12 +53,12 @@ struct FunctionMonotonicityData {
     monotone_arguments: BTreeMap<usize, Monotonicity>,
     // Stores all unique usages of every function (should all be the same type).
     occurrences: LinkedHashSet<TypedAst>,
-    // Remembers all monotonicity lemmas already asserted for a given function.
-    monotonicity_lemmas: Vec<Bool>,
-    // Remembers all specification lemmas already asserted for a given function.
-    specification_lemmas: Vec<Bool>,
-    // Remembers all consistency lemmas already asserted for a given function.
-    consistency_lemmas: Vec<Bool>,
+    // Count of monotonicity lemmas already asserted for this function.
+    monotonicity_lemma_count: usize,
+    // Count of specification lemmas already asserted for this function.
+    specification_lemma_count: usize,
+    // Count of consistency lemmas already asserted for this function.
+    consistency_lemma_count: usize,
     /// Function space specifications for this function, including precomputed variants for
     /// monotone relaxations.
     space_specifications: LinkedHashSet<MonotoneFnSpec>,
@@ -173,11 +173,11 @@ impl FunctionMonotonicityData {
             );
             if let Some(lemma) = self.mk_monotonicity_lemma(new_app, other_app) {
                 solver.assert(&lemma);
-                self.monotonicity_lemmas.push(lemma);
+                self.monotonicity_lemma_count += 1;
             }
             if let Some(lemma) = self.mk_monotonicity_lemma(other_app, new_app) {
                 solver.assert(&lemma);
-                self.monotonicity_lemmas.push(lemma);
+                self.monotonicity_lemma_count += 1;
             }
         }
     }
@@ -221,26 +221,26 @@ impl FunctionMonotonicityData {
             .then(|| build_spec_table(&self.space_specifications, model));
 
         let created_spec_lemmas = match (app_table.as_ref(), spec_table.as_ref()) {
-            (Some(app_table), Some(spec_table)) => lazily_assert_specification_lemmas(
-                solver,
-                &mut self.specification_lemmas,
-                model,
-                app_table,
-                spec_table,
-            ),
+            (Some(app_table), Some(spec_table)) => {
+                let count =
+                    lazily_assert_specification_lemmas(solver, model, app_table, spec_table);
+                self.specification_lemma_count += count;
+                count
+            }
             _ => 0,
         };
 
         let created_consistency_lemmas = spec_table
             .as_ref()
             .map(|table| {
-                lazily_assert_consistency_lemmas(
+                let count = lazily_assert_consistency_lemmas(
                     solver,
-                    &mut self.consistency_lemmas,
                     model,
                     self.space_specifications.len(),
                     table,
-                )
+                );
+                self.consistency_lemma_count += count;
+                count
             })
             .unwrap_or(0);
 
@@ -290,7 +290,7 @@ impl FunctionMonotonicityData {
                                             "Unreachable: The lemma must exist if it is violated.",
                                         );
                                     solver.assert(&lemma);
-                                    self.monotonicity_lemmas.push(lemma);
+                                    self.monotonicity_lemma_count += 1;
                                     created_lemmas += 1;
                                 }
                             }
@@ -318,8 +318,7 @@ impl FunctionMonotonicityData {
             let (lemma1, lemma2) = fn_spec.mk_application_in_space_lemmas(new_app);
             solver.assert(&lemma1);
             solver.assert(&lemma2);
-            self.specification_lemmas.push(lemma1);
-            self.specification_lemmas.push(lemma2);
+            self.specification_lemma_count += 2;
         }
     }
 
@@ -340,8 +339,7 @@ impl FunctionMonotonicityData {
             // No need to call `handle_assert` here, as these lemmas do not contain any function applications.
             solver.assert(&lemma1);
             solver.assert(&lemma2);
-            self.consistency_lemmas.push(lemma1);
-            self.consistency_lemmas.push(lemma2);
+            self.consistency_lemma_count += 2;
         }
     }
 }
@@ -374,7 +372,6 @@ fn build_spec_table<'a>(
 /// Currently, this method only can handle Boolean functions.
 fn lazily_assert_specification_lemmas(
     solver: &mut impl AbstractSolver,
-    specification_lemmas: &mut Vec<Bool>,
     model: &Model,
     app_table: &EvaluatedAppTable,
     spec_table: &EvaluatedSpecTable,
@@ -388,11 +385,7 @@ fn lazily_assert_specification_lemmas(
         && let Some(one_apps) = app_table.get(&1)
     {
         created_lemmas += lazily_assert_application_in_space_lemmas_if_violated(
-            solver,
-            specification_lemmas,
-            zero_specs,
-            one_apps,
-            model,
+            solver, zero_specs, one_apps, model,
         );
     }
 
@@ -400,11 +393,7 @@ fn lazily_assert_specification_lemmas(
         && let Some(zero_apps) = app_table.get(&0)
     {
         created_lemmas += lazily_assert_application_in_space_lemmas_if_violated(
-            solver,
-            specification_lemmas,
-            one_specs,
-            zero_apps,
-            model,
+            solver, one_specs, zero_apps, model,
         );
     }
 
@@ -418,7 +407,6 @@ fn lazily_assert_specification_lemmas(
 /// Currently, this method only can handle Boolean functions.
 fn lazily_assert_consistency_lemmas(
     solver: &mut impl AbstractSolver,
-    consistency_lemmas: &mut Vec<Bool>,
     model: &Model,
     spec_count: usize,
     spec_table: &EvaluatedSpecTable,
@@ -434,11 +422,7 @@ fn lazily_assert_consistency_lemmas(
         for one_spec in one_specs {
             for zero_spec in zero_specs {
                 created_lemmas += lazily_assert_non_conflicting_lemma_if_violated(
-                    solver,
-                    consistency_lemmas,
-                    one_spec,
-                    zero_spec,
-                    model,
+                    solver, one_spec, zero_spec, model,
                 );
             }
         }
@@ -452,7 +436,6 @@ fn lazily_assert_consistency_lemmas(
 /// Returns the number of lemmas asserted.
 fn lazily_assert_application_in_space_lemmas_if_violated(
     solver: &mut impl AbstractSolver,
-    specification_lemmas: &mut Vec<Bool>,
     fn_specs: &[&FnSpec],
     app_rows: &BTreeMap<Vec<u32>, Vec<TypedAst>>,
     model: &Model,
@@ -474,7 +457,6 @@ fn lazily_assert_application_in_space_lemmas_if_violated(
                 let lemma = fn_spec.mk_application_in_space_lemma(app);
                 debug!("Asserting: Lazy specification lemma for {app} and {fn_spec:?}.");
                 solver.assert(&lemma);
-                specification_lemmas.push(lemma);
                 created_lemmas += 1;
             }
         }
@@ -487,7 +469,6 @@ fn lazily_assert_application_in_space_lemmas_if_violated(
 /// `model`. Returns `1` if a lemma was asserted, `0` otherwise.
 fn lazily_assert_non_conflicting_lemma_if_violated(
     solver: &mut impl AbstractSolver,
-    consistency_lemmas: &mut Vec<Bool>,
     left: &FnSpec,
     right: &FnSpec,
     model: &Model,
@@ -511,7 +492,6 @@ fn lazily_assert_non_conflicting_lemma_if_violated(
     let lemma = left.mk_non_conflicting_lemma(right);
     debug!("Asserting: Lazy consistency lemma for {left:?} and {right:?}.");
     solver.assert(&lemma);
-    consistency_lemmas.push(lemma);
     1
 }
 
@@ -540,27 +520,24 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
     }
 
     pub fn count_used_monotonicity_lemmas(&self) -> usize {
-        let mut total = 0;
-        for v in self.function_info.values() {
-            total += v.monotonicity_lemmas.len();
-        }
-        total
+        self.function_info
+            .values()
+            .map(|v| v.monotonicity_lemma_count)
+            .sum()
     }
 
     pub fn count_used_specification_lemmas(&self) -> usize {
-        let mut total = 0;
-        for v in self.function_info.values() {
-            total += v.specification_lemmas.len();
-        }
-        total
+        self.function_info
+            .values()
+            .map(|v| v.specification_lemma_count)
+            .sum()
     }
 
     pub fn count_used_consistency_lemmas(&self) -> usize {
-        let mut total = 0;
-        for v in self.function_info.values() {
-            total += v.consistency_lemmas.len();
-        }
-        total
+        self.function_info
+            .values()
+            .map(|v| v.consistency_lemma_count)
+            .sum()
     }
 
     fn set_monotonicity(
@@ -661,9 +638,9 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
                 signature: (domain, range),
                 monotone_arguments: BTreeMap::new(),
                 occurrences: LinkedHashSet::new(),
-                monotonicity_lemmas: Vec::new(),
-                specification_lemmas: Vec::new(),
-                consistency_lemmas: Vec::new(),
+                monotonicity_lemma_count: 0,
+                specification_lemma_count: 0,
+                consistency_lemma_count: 0,
                 space_specifications: LinkedHashSet::new(),
             }))
     }
