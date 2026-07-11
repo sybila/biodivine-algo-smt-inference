@@ -8,8 +8,8 @@ use z3::Model;
 use z3::ast::Bool;
 
 /// A single input-space and output-value specification for an update function.
-/// It consists of the input space bounds (low and high vectors) and the output value
-/// bounds (low and high atoms).
+/// It consists of the input space bounds (vector of low-high intervals) and the output
+/// value bounds (low-high interval).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FnSpec {
     /// Intervals specifying the input space bounds, one for each argument.
@@ -26,6 +26,7 @@ impl FnSpec {
         }
     }
 
+    /// Build a function specification from the given low-high bounds for the arguments and output.
     pub fn from_bounds(
         args_low: &[TypedAst],
         args_high: &[TypedAst],
@@ -46,11 +47,11 @@ impl FnSpec {
         }
     }
 
-    /// Build a non-conflicting lemma for two function specifications.
+    /// Build a consistency lemma for two function specifications.
     ///
     /// The lemma has the form: if the input intervals intersect position-wise, then the
-    /// output intervals intersect.
-    pub fn mk_non_conflicting_lemma(&self, other: &FnSpec) -> Bool {
+    /// output intervals must also intersect.
+    pub fn mk_consistency_lemma(&self, other: &FnSpec) -> Bool {
         assert_eq!(self.args.len(), other.args.len());
 
         let assumptions = self
@@ -71,6 +72,7 @@ impl FnSpec {
 
     /// Returns true if every pair of argument bounds intersect in `model`.
     pub fn argument_bounds_intersect_in_model(&self, other: &FnSpec, model: &Model) -> bool {
+        // Use .all() to short-circuit as soon as any pair of argument bounds does not intersect.
         self.args.iter().zip(&other.args).all(|(arg, other_arg)| {
             let arg_bounds = arg
                 .eval_in(model)
@@ -86,12 +88,13 @@ impl FnSpec {
         })
     }
 
-    /// Returns true if the given function application violates this specification in the given
-    /// model, i.e. the arguments are within the input space bounds but the output is outside
-    /// the output bounds.
+    /// Returns true if the given function application violates this specification in the provided
+    /// model, i.e., if the arguments evaluate to values within the input space bounds but the function
+    /// output evaluates to a value outside the output bounds.
     pub fn application_violates_in_model(&self, app: &TypedAst, model: &Model) -> bool {
         let (args, output) = model_eval_int_function(app, model);
         let out_bounds = model_eval_fn_spec_output(self, model);
+        // If the output is within the output bounds, specification cannot be violated.
         if out_bounds.0 <= output && output <= out_bounds.1 {
             return false;
         }
@@ -102,8 +105,8 @@ impl FnSpec {
             .all(|(arg, (low, high))| low <= *arg && *arg <= high)
     }
 
-    /// Build a lemma which states that if the given function application's arguments are within the input space
-    /// bounds of this specification, then the function output must be within the output bounds.
+    /// Build a lemma which states that if the given function app's arguments are within the input
+    /// space bounds of this specification, then the function output must be within the output bounds.
     pub fn mk_application_in_space_lemma(&self, app: &TypedAst) -> Bool {
         assert!(app.as_dyn_ref().is_app());
         let app_args = app
@@ -137,6 +140,7 @@ impl FnSpec {
         let consequent = Bool::and(&[low_le_app, app_le_high]);
 
         if assumptions.is_empty() {
+            // If there are no assumptions, the function is nulary and must follow the output bounds.
             consequent
         } else {
             Bool::and(&assumptions).implies(&consequent)
@@ -189,8 +193,10 @@ impl FnSpec {
         output == AstType::Bool
     }
 
-    /// Create a monotone function space specification from this specification and
-    /// the given argument monotonicity.
+    /// Extend this function space specification with the given argument monotonicity to create a
+    /// monotone function space specification.
+    ///
+    /// This is currently only supported for Boolean function specifications.
     pub fn extend_with_monotonicity_boolean(
         self,
         arg_monotonicity: &BTreeMap<usize, Monotonicity>,
@@ -260,7 +266,7 @@ impl MonotoneFnSpec {
         }
     }
 
-    /// All function space variants: original, up, and down.
+    /// All three function space variants: original, up, and down.
     pub fn all_specs(&self) -> [&FnSpec; 3] {
         [&self.original, &self.up, &self.down]
     }
@@ -275,11 +281,11 @@ impl MonotoneFnSpec {
         self.original.output_type()
     }
 
-    /// Return true if both specifications have the same constant boolean output (i.e. `low=high`
-    /// with the same value). Such pairs cannot require consistency lemmas.
+    /// Return true if both specifications have the same original constant boolean output (i.e.,
+    /// `low=high` with the same value). Such pairs do not require consistency lemmas.
     ///
-    /// Note that specifications with [0,1] output are dropped automatically so we don't consider them.
-    pub fn have_same_constant_output(&self, other: &MonotoneFnSpec) -> bool {
+    /// If the original output is the same, the up and down will also be the same (not necessarily constant).
+    pub fn have_same_orig_constant_output(&self, other: &MonotoneFnSpec) -> bool {
         matches!(
             (
                 self.original.out.as_value_bounds(),
@@ -289,21 +295,10 @@ impl MonotoneFnSpec {
                 if self_low == self_high && other_low == other_high && self_low == other_low
         )
     }
-
-    /// Build two lemmas relating the given function application to the monotone variants of this
-    /// specification.
-    ///
-    /// Each lemma has the form: if the function application's arguments are within the input space
-    /// bounds of this specification, then the function output must be within the output bounds.
-    /// The first lemma is for the monotone down variant, and the second is for the monotone up variant.
-    pub fn mk_application_in_space_lemmas(&self, app: &TypedAst) -> (Bool, Bool) {
-        let in_down_space = self.down.mk_application_in_space_lemma(app);
-        let in_up_space = self.up.mk_application_in_space_lemma(app);
-        (in_down_space, in_up_space)
-    }
 }
 
-/// Returns true if two Boolean value bounds intersect in the same way as [`TypedAstInterval::intersects_bool`].
+/// Returns true if two Boolean value bounds intersect in the same way as
+/// [`TypedAstInterval::intersects_bool`].
 pub(crate) fn boolean_value_bounds_intersect_in_model(
     (low1, high1): (u32, u32),
     (low2, high2): (u32, u32),

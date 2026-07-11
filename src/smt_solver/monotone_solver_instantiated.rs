@@ -22,7 +22,8 @@ type EvaluatedSpecTable<'a> = BTreeMap<(u32, u32), Vec<&'a FnSpec>>;
 
 pub struct InstantiatedMonotoneSolver<INNER: AbstractSolver> {
     inner: INNER,
-    /// Indicates that the solver should add monotonicity and specification lemmas lazily during solving.
+    /// Indicates that the solver should add all monotonicity, specification, and consistency lemmas
+    /// lazily during solving.
     lazy_lemma_creation: bool,
     /// Indicate that when doing lazy lemma creation, the solver should re-initialize itself
     /// after each iteration to clean up the stale solver state.
@@ -30,20 +31,18 @@ pub struct InstantiatedMonotoneSolver<INNER: AbstractSolver> {
     /// Note that in most instances, this should not be necessary and should not improve
     /// performance, but there can be edge cases where reinitialization does help.
     force_lazy_reinitialization: bool,
-    /// Indicates which functions appeared in existing assertions (monotonicity must be declared
-    /// before the function is first used).
+    /// Indicates which functions already appeared in existing ordinary assertions (monotonicity and function
+    /// specifications must be declared before the function first appears in an ordinary assertion).
     has_asserted: BTreeSet<FunctionName>,
-    /// Stores internal info about function applications, monotonicity, and function space specifications
-    /// related to each function. This includes all lemmas that have been asserted for a given function.
-    /// An entry is created when monotonicity and/or function space specifications are declared.
+    /// For each function, stores internal info about function applications, monotonicity, and function
+    /// specifications. An entry is created when monotonicity and/or function space specifications are
+    /// declared.
     function_info: BTreeMap<FunctionName, FunctionMonotonicityData>,
 }
 
-/// Stores internal info about function applications and lemmas related to one of the
-/// uninterpreted functions.
-///
-/// An entry is created when monotonicity and/or function space specifications are declared.
-/// `arguments` is only non-empty for functions with at least one declared monotone argument.
+/// Stores internal info about function occurences, monotonicity, and function specifications
+/// for one of the uninterpreted functions. This data is created when monotonicity and/or function
+/// space specifications are declared.
 #[derive(Clone)]
 struct FunctionMonotonicityData {
     name: FunctionName,
@@ -51,24 +50,26 @@ struct FunctionMonotonicityData {
     signature: (Vec<AstType>, AstType),
     // Stores function arguments that are declared as monotone.
     monotone_arguments: BTreeMap<usize, Monotonicity>,
-    // Stores all unique usages of every function (should all be the same type).
+    // Stores all unique occurrences of this function (should all be the same type).
     occurrences: LinkedHashSet<TypedAst>,
+    /// Function space specifications for this function. These are already extended with
+    /// monotone argument relaxations.
+    space_specifications: LinkedHashSet<MonotoneFnSpec>,
     // Count of monotonicity lemmas already asserted for this function.
     monotonicity_lemma_count: usize,
     // Count of specification lemmas already asserted for this function.
     specification_lemma_count: usize,
     // Count of consistency lemmas already asserted for this function.
     consistency_lemma_count: usize,
-    /// Function space specifications for this function, including precomputed variants for
-    /// monotone relaxations.
-    space_specifications: LinkedHashSet<MonotoneFnSpec>,
 }
 
 impl FunctionMonotonicityData {
+    /// Returns true if this function has any declared monotone arguments.
     fn has_monotonicity(&self) -> bool {
         !self.monotone_arguments.is_empty()
     }
 
+    /// Returns true if this function has any declared function space specifications.
     fn has_space_specifications(&self) -> bool {
         !self.space_specifications.is_empty()
     }
@@ -117,6 +118,97 @@ impl FunctionMonotonicityData {
         }
     }
 
+    /// Immediately generate and assert all monotonicity lemmas that are required to ensure the
+    /// `new_app` function application is monotonic with respect to all of the existing function applications.
+    pub fn eagerly_assert_monotonicity_lemmas(
+        &mut self,
+        solver: &mut impl AbstractSolver,
+        new_app: &TypedAst,
+    ) {
+        // Assuming we are not in lazy mode, immediately add all monotonicity lemmas
+        // for this function application.
+        for other_app in self.occurrences.iter() {
+            debug!(
+                "Asserting: Monotonicity lemma for {} and {}.",
+                new_app, other_app
+            );
+            if let Some(lemma) = self.mk_monotonicity_lemma(new_app, other_app) {
+                solver.assert(&lemma);
+                self.monotonicity_lemma_count += 1;
+            }
+            if let Some(lemma) = self.mk_monotonicity_lemma(other_app, new_app) {
+                solver.assert(&lemma);
+                self.monotonicity_lemma_count += 1;
+            }
+        }
+    }
+
+    /// Immediately generate and assert all lemmas that relate the `new_app` function application
+    /// to all function space specifications for this function.
+    ///
+    /// We generate two lemmas for each application-specification pair: one for the "down" monotone
+    /// relaxation and one for the "up" monotone relaxation.
+    ///
+    /// TODO: For integers, we should generate a lemma for the original specification variant as well.
+    pub fn eagerly_assert_specification_lemmas(
+        &mut self,
+        solver: &mut impl AbstractSolver,
+        new_app: &TypedAst,
+    ) {
+        for fn_spec in &self.space_specifications {
+            debug!(
+                "Asserting: Specification lemmas for {} and {fn_spec:?}.",
+                new_app
+            );
+            let lemma1 = fn_spec.down.mk_application_in_space_lemma(new_app);
+            let lemma2 = fn_spec.up.mk_application_in_space_lemma(new_app);
+            solver.assert(&lemma1);
+            solver.assert(&lemma2);
+            self.specification_lemma_count += 2;
+        }
+    }
+
+    /// Immediately generate and assert all consistency lemmas that relate the `new_spec`
+    /// function space specification to all existing specifications for this function.
+    pub fn eagerly_assert_consistency_lemmas(
+        &mut self,
+        solver: &mut impl AbstractSolver,
+        new_spec: &MonotoneFnSpec,
+    ) {
+        for other_spec in &self.space_specifications {
+            if new_spec.have_same_orig_constant_output(other_spec) {
+                continue;
+            }
+            debug!("Asserting: Consistency lemmas for {new_spec:?} and {other_spec:?}.");
+
+            // Only generate consistency lemmas for the up-down and down-up monotone relaxations.
+            // The other combinations cannot conflict and are ignored.
+            let lemma1 = new_spec.up.mk_consistency_lemma(&other_spec.down);
+            let lemma2 = other_spec.up.mk_consistency_lemma(&new_spec.down);
+            // No need to call `handle_assert` here, as these lemmas do not contain any function applications.
+            solver.assert(&lemma1);
+            solver.assert(&lemma2);
+            self.consistency_lemma_count += 2;
+        }
+    }
+
+    /// Build a table which holds the evaluated arguments and their output for each known
+    /// function application.
+    ///
+    /// This is used as a lookup table to quickly check for violated lemmas.
+    fn build_app_table(&self, model: &Model) -> EvaluatedAppTable {
+        let mut table = EvaluatedAppTable::new();
+
+        for app in self.occurrences.iter() {
+            let (args, output) = model_eval_int_function(app, model);
+            let output_grouped_rows = table.entry(output).or_default();
+            let row_applications = output_grouped_rows.entry(args).or_default();
+            row_applications.push(app.clone());
+        }
+
+        table
+    }
+
     /// Returns true if `left` is a "greater" input vector than `right` with respect to
     /// input monotonicity. The method also returns false if the vectors are incomparable.
     ///
@@ -157,69 +249,29 @@ impl FunctionMonotonicityData {
         true
     }
 
-    /// Immediately generate and assert all lemmas that are required to ensure the `new_app`
-    /// function application is monotonic in terms of the existing function applications.
-    pub fn eagerly_assert_monotonicity_lemmas(
-        &mut self,
-        solver: &mut impl AbstractSolver,
-        new_app: &TypedAst,
-    ) {
-        // Assuming we are not in lazy mode, immediately add all monotonicity lemmas
-        // for this function application.
-        for other_app in self.occurrences.iter() {
-            debug!(
-                "Asserting: Monotonicity lemma for {} and {}.",
-                new_app, other_app
-            );
-            if let Some(lemma) = self.mk_monotonicity_lemma(new_app, other_app) {
-                solver.assert(&lemma);
-                self.monotonicity_lemma_count += 1;
-            }
-            if let Some(lemma) = self.mk_monotonicity_lemma(other_app, new_app) {
-                solver.assert(&lemma);
-                self.monotonicity_lemma_count += 1;
-            }
-        }
-    }
-
-    /// Build a table which holds the evaluated arguments and their output for each known
-    /// function application.
-    ///
-    /// This is used to quickly check for violated lemmas.
-    fn build_app_table(&self, model: &Model) -> EvaluatedAppTable {
-        let mut table = EvaluatedAppTable::new();
-
-        for app in self.occurrences.iter() {
-            let (args, output) = model_eval_int_function(app, model);
-            let output_grouped_rows = table.entry(output).or_default();
-            let row_applications = output_grouped_rows.entry(args).or_default();
-            row_applications.push(app.clone());
-        }
-
-        table
-    }
-
     /// Lazily generate all monotonicity, specification, and consistency lemmas violated in
-    /// `model`, building lookup tables only once.
+    /// `model`, building fn application and specification lookup tables only once.
     pub fn lazily_assert_lemmas(
         &mut self,
         solver: &mut impl AbstractSolver,
         model: &Model,
     ) -> (usize, usize, usize) {
-        // First, build a table which holds the evaluated arguments and their output for each
-        // known function application.
+        // Build evaluated function application lookup table if necessary.
         let app_table = (self.has_monotonicity() || self.has_space_specifications())
             .then(|| self.build_app_table(model));
 
+        // Assert violated monotonicity lemmas
         let created_mono_lemmas = app_table
             .as_ref()
             .map(|table| self.lazily_assert_monotonicity_lemmas(solver, table))
             .unwrap_or(0);
 
+        // Build evaluated function specification lookup table if necessary.
         let spec_table = self
             .has_space_specifications()
             .then(|| build_spec_table(&self.space_specifications, model));
 
+        // Assert violated specification lemmas
         let created_spec_lemmas = match (app_table.as_ref(), spec_table.as_ref()) {
             (Some(app_table), Some(spec_table)) => {
                 let count =
@@ -230,6 +282,7 @@ impl FunctionMonotonicityData {
             _ => 0,
         };
 
+        // Assert violated consistency lemmas
         let created_consistency_lemmas = spec_table
             .as_ref()
             .map(|table| {
@@ -251,9 +304,10 @@ impl FunctionMonotonicityData {
         )
     }
 
-    /// Check usages of this function in the given `model`. If the usages are not monotonic,
-    /// lazily generate the monotonicity lemmas necessary to prevent these breaking cases
-    /// in future models.
+    /// Lazily assert all monotonicity lemmas that are violated in the given `model`.
+    ///
+    /// That is, for each function application pair, if the applications violate monotonicity,
+    /// generate and assert the lemmas necessary to prevent these breaking cases in future models.
     fn lazily_assert_monotonicity_lemmas(
         &mut self,
         solver: &mut impl AbstractSolver,
@@ -302,49 +356,11 @@ impl FunctionMonotonicityData {
 
         created_lemmas
     }
-
-    /// Immediately generate and assert all lemmas that relate the `new_app` function application
-    /// to all function space specifications for this function.
-    pub fn eagerly_assert_specification_lemmas(
-        &mut self,
-        solver: &mut impl AbstractSolver,
-        new_app: &TypedAst,
-    ) {
-        for fn_spec in &self.space_specifications {
-            debug!(
-                "Asserting: Specification lemmas for {} and {fn_spec:?}.",
-                new_app
-            );
-            let (lemma1, lemma2) = fn_spec.mk_application_in_space_lemmas(new_app);
-            solver.assert(&lemma1);
-            solver.assert(&lemma2);
-            self.specification_lemma_count += 2;
-        }
-    }
-
-    /// Immediately generate and assert all consistency lemmas that relate the `new_spec`
-    /// function space specification to all existing specifications for this function.
-    pub fn eagerly_assert_consistency_lemmas(
-        &mut self,
-        solver: &mut impl AbstractSolver,
-        new_spec: &MonotoneFnSpec,
-    ) {
-        for other_spec in &self.space_specifications {
-            if new_spec.have_same_constant_output(other_spec) {
-                continue;
-            }
-            debug!("Asserting: Consistency lemmas for {new_spec:?} and {other_spec:?}.");
-            let lemma1 = new_spec.up.mk_non_conflicting_lemma(&other_spec.down);
-            let lemma2 = other_spec.up.mk_non_conflicting_lemma(&new_spec.down);
-            // No need to call `handle_assert` here, as these lemmas do not contain any function applications.
-            solver.assert(&lemma1);
-            solver.assert(&lemma2);
-            self.consistency_lemma_count += 2;
-        }
-    }
 }
 
-/// Build a table which maps evaluated output bounds to the corresponding specification variants.
+/// Build a table which maps evaluated function specification output bounds to the corresponding
+/// function specification variants.
+///
 /// Full-range outputs [0,1] cannot be violated or conflict and are ignored.
 fn build_spec_table<'a>(
     space_specifications: &'a LinkedHashSet<MonotoneFnSpec>,
@@ -384,17 +400,15 @@ fn lazily_assert_specification_lemmas(
     if let Some(zero_specs) = spec_table.get(&(0, 0))
         && let Some(one_apps) = app_table.get(&1)
     {
-        created_lemmas += lazily_assert_application_in_space_lemmas_if_violated(
-            solver, zero_specs, one_apps, model,
-        );
+        created_lemmas +=
+            assert_specification_lemmas_if_violated(solver, zero_specs, one_apps, model);
     }
 
     if let Some(one_specs) = spec_table.get(&(1, 1))
         && let Some(zero_apps) = app_table.get(&0)
     {
-        created_lemmas += lazily_assert_application_in_space_lemmas_if_violated(
-            solver, one_specs, zero_apps, model,
-        );
+        created_lemmas +=
+            assert_specification_lemmas_if_violated(solver, one_specs, zero_apps, model);
     }
 
     created_lemmas
@@ -416,14 +430,14 @@ fn lazily_assert_consistency_lemmas(
     }
 
     // Only compare variants with disjoint singleton outputs: (1,1) vs (0,0).
+    // The specs with output [0,1] cannot conflict and are ignored.
     let mut created_lemmas = 0;
     if let (Some(zero_specs), Some(one_specs)) = (spec_table.get(&(0, 0)), spec_table.get(&(1, 1)))
     {
         for one_spec in one_specs {
             for zero_spec in zero_specs {
-                created_lemmas += lazily_assert_non_conflicting_lemma_if_violated(
-                    solver, one_spec, zero_spec, model,
-                );
+                created_lemmas +=
+                    assert_consistency_lemma_if_violated(solver, one_spec, zero_spec, model);
             }
         }
     }
@@ -431,10 +445,13 @@ fn lazily_assert_consistency_lemmas(
     created_lemmas
 }
 
-/// Assert application-in-space lemmas for every function application row whose evaluated
-/// arguments fall within the input bounds of a specification with a conflicting output bound.
-/// Returns the number of lemmas asserted.
-fn lazily_assert_application_in_space_lemmas_if_violated(
+/// Assert specification lemmas for every function application row whose evaluated args
+/// fall within the input bounds of a specification, and the application output falls
+/// outside the specification bounds. Returns the number of lemmas asserted.
+///
+/// This should be only called after some filtering of trivial non-conflicting cases.
+/// See [`lazily_assert_consistency_lemmas`] for more details.
+fn assert_specification_lemmas_if_violated(
     solver: &mut impl AbstractSolver,
     fn_specs: &[&FnSpec],
     app_rows: &BTreeMap<Vec<u32>, Vec<TypedAst>>,
@@ -465,9 +482,12 @@ fn lazily_assert_application_in_space_lemmas_if_violated(
     created_lemmas
 }
 
-/// Assert a single non-conflicting lemma between two [`FnSpec`] variants if it is violated in
-/// `model`. Returns `1` if a lemma was asserted, `0` otherwise.
-fn lazily_assert_non_conflicting_lemma_if_violated(
+/// Assert a consistency lemma between two specifications of the same function, if it is
+/// violated in `model`. Returns `1` if a lemma was asserted, `0` otherwise.
+///
+/// This should be only called after some filtering of trivial non-conflicting cases.
+/// See [`lazily_assert_consistency_lemmas`] for more details.
+fn assert_consistency_lemma_if_violated(
     solver: &mut impl AbstractSolver,
     left: &FnSpec,
     right: &FnSpec,
@@ -489,13 +509,14 @@ fn lazily_assert_non_conflicting_lemma_if_violated(
         return 0;
     }
 
-    let lemma = left.mk_non_conflicting_lemma(right);
+    let lemma = left.mk_consistency_lemma(right);
     debug!("Asserting: Lazy consistency lemma for {left:?} and {right:?}.");
     solver.assert(&lemma);
     1
 }
 
 impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
+    /// Create a new solver in eager mode.
     pub fn new(inner: INNER) -> InstantiatedMonotoneSolver<INNER> {
         InstantiatedMonotoneSolver {
             inner,
@@ -506,6 +527,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
         }
     }
 
+    /// Create a new solver in lazy mode.
     pub fn new_lazy(
         inner: INNER,
         force_reinitialization: bool,
@@ -519,6 +541,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
         }
     }
 
+    /// Count the number of monotonicity lemmas that have been asserted across all functions.
     pub fn count_used_monotonicity_lemmas(&self) -> usize {
         self.function_info
             .values()
@@ -526,6 +549,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
             .sum()
     }
 
+    /// Count the number of specification lemmas that have been asserted across all functions.
     pub fn count_used_specification_lemmas(&self) -> usize {
         self.function_info
             .values()
@@ -533,6 +557,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
             .sum()
     }
 
+    /// Count the number of consistency lemmas that have been asserted across all functions.
     pub fn count_used_consistency_lemmas(&self) -> usize {
         self.function_info
             .values()
@@ -540,6 +565,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
             .sum()
     }
 
+    /// Set the monotonicity of the given function argument.
     fn set_monotonicity(
         &mut self,
         f: &FuncDecl,
@@ -578,7 +604,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
     /// Set the function space specification for the given function.
     ///
     /// If the function is supposed to be monotone, it must be declared beforehand.
-    /// If it is declared monotone, the specification is extended accordingly.
+    /// When the function is declared monotone, the given specification is extended accordingly.
     ///
     /// TODO: This method only handles Boolean cases for now, but it can be extended to handle
     /// non-Boolean functions in the future.
@@ -604,8 +630,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
             .get(&name)
             .is_some_and(|info| info.space_specifications.contains(&monotone_fn_spec))
         {
-            // If this function space specification already exists, we can skip the rest of the logic.
-            // TODO: Return even earlier..
+            // If this function specification already exists, we can skip the rest of the logic.
             return Ok(());
         }
 
@@ -648,7 +673,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
     /// This method:
     ///  - In eager mode: Adds all monotonicity and specification lemmas relevant to the given
     ///    function application, assuming these lemmas have not been already added before.
-    ///  - Saves the function application for later lemma creation.
+    ///  - Saves the function application for later model-based lemma creation.
     fn handle_function_application(&mut self, app: Dynamic) {
         assert!(app.is_app());
         let fn_name = app.decl().name();
@@ -674,6 +699,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
             .expect("Function info must exist when specifications or monotonicity are declared.");
 
         if info.occurrences.contains(&app) {
+            // If this function application has already been seen before, we can skip the rest
             return;
         }
 
@@ -689,6 +715,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
         info.occurrences.insert(app);
     }
 
+    /// Handle an ordinary assertion by extracting all function applications and handling them.
     fn handle_assert(&mut self, formula: &Bool) {
         for app in extract_function_applications(formula) {
             self.has_asserted.insert(app.decl().name());
@@ -723,15 +750,14 @@ impl<INNER: AbstractSolver> AbstractMonotoneSolver for InstantiatedMonotoneSolve
         let fn_spec = FnSpec::from_bounds(args_low, args_high, out_low, out_high);
 
         // If the specification has constant boolean output covering whole [0,1] interval (i.e.,
-        // `low=0` and `high=1`), then it is trivially satisfied and we can skip it.
+        // `low=0` and `high=1`), then it is trivially satisfied (and cannot conflict with any other
+        // specifications), so we can skip it.
         if fn_spec.has_boolean_output()
             && out_low.as_value() == Some(0)
             && out_high.as_value() == Some(1)
         {
             return Ok(());
         }
-
-        // TODO: Add some more complex checks for other trivial cases.
 
         self.set_fn_space_spec(f, fn_spec)
     }
