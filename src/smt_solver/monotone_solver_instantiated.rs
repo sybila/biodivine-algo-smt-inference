@@ -160,11 +160,19 @@ impl FunctionMonotonicityData {
                 "Asserting: Specification lemmas for {} and {fn_spec:?}.",
                 new_app
             );
-            let lemma1 = fn_spec.down.mk_application_in_space_lemma(new_app);
-            let lemma2 = fn_spec.up.mk_application_in_space_lemma(new_app);
-            solver.assert(&lemma1);
-            solver.assert(&lemma2);
-            self.specification_lemma_count += 2;
+
+            // Ignore specifications that are trivially satisfied (i.e. have constant boolean output
+            // covering whole [0,1] interval).
+            if !fn_spec.down.has_boolean_output_0_1() {
+                let lemma1 = fn_spec.down.mk_application_in_space_lemma(new_app);
+                solver.assert(&lemma1);
+                self.specification_lemma_count += 1;
+            }
+            if !fn_spec.up.has_boolean_output_0_1() {
+                let lemma2 = fn_spec.up.mk_application_in_space_lemma(new_app);
+                solver.assert(&lemma2);
+                self.specification_lemma_count += 1;
+            }
         }
     }
 
@@ -175,6 +183,14 @@ impl FunctionMonotonicityData {
         solver: &mut impl AbstractSolver,
         new_spec: &MonotoneFnSpec,
     ) {
+        // Check if the new specification has a variant with constant boolean output covering whole [0,1] interval.
+        let new_up_out_0_1 = new_spec.up.has_boolean_output_0_1();
+        let new_down_out_0_1 = new_spec.down.has_boolean_output_0_1();
+
+        if new_up_out_0_1 && new_down_out_0_1 {
+            return; // No need to generate consistency lemmas for trivially satisfied specifications.
+        }
+
         for other_spec in &self.space_specifications {
             if new_spec.have_same_orig_constant_output(other_spec) {
                 continue;
@@ -183,12 +199,19 @@ impl FunctionMonotonicityData {
 
             // Only generate consistency lemmas for the up-down and down-up monotone relaxations.
             // The other combinations cannot conflict and are ignored.
-            let lemma1 = new_spec.up.mk_consistency_lemma(&other_spec.down);
-            let lemma2 = other_spec.up.mk_consistency_lemma(&new_spec.down);
-            // No need to call `handle_assert` here, as these lemmas do not contain any function applications.
-            solver.assert(&lemma1);
-            solver.assert(&lemma2);
-            self.consistency_lemma_count += 2;
+
+            // Ignore pairs that can not conflict (i.e. one has constant boolean output covering whole [0,1] interval).
+            if !new_up_out_0_1 && !other_spec.down.has_boolean_output_0_1() {
+                let lemma1 = new_spec.up.mk_consistency_lemma(&other_spec.down);
+                // No need to call `handle_assert` here, as these lemmas do not contain any function applications.
+                solver.assert(&lemma1);
+                self.consistency_lemma_count += 1;
+            }
+            if !other_spec.up.has_boolean_output_0_1() && !new_down_out_0_1 {
+                let lemma2 = other_spec.up.mk_consistency_lemma(&new_spec.down);
+                solver.assert(&lemma2);
+                self.consistency_lemma_count += 1;
+            }
         }
     }
 

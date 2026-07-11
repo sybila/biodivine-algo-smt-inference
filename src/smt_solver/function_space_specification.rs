@@ -193,6 +193,13 @@ impl FnSpec {
         output == AstType::Bool
     }
 
+    /// Returns true if this specification has boolean output with constant bounds `[0, 1]`.
+    pub fn has_boolean_output_0_1(&self) -> bool {
+        self.has_boolean_output()
+            && self.output_bounds().low.as_value() == Some(0)
+            && self.output_bounds().high.as_value() == Some(1)
+    }
+
     /// Extend this function space specification with the given argument monotonicity to create a
     /// monotone function space specification.
     ///
