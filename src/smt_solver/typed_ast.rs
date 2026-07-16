@@ -393,10 +393,10 @@ impl TypedAstInterval {
         low.iff(high)
     }
 
-    /// Make a formula describing the intersection of two Boolean intervals.
+    /// Create a formula describing the intersection of two Boolean intervals.
     ///
     /// Boolean intervals only fail to intersect when both intervals are singletons with different values.
-    pub fn intersects_bool(&self, other: &Self) -> Bool {
+    pub fn mk_intersects_bool(&self, other: &Self) -> Bool {
         let (_, self_high) = self.as_bool_bounds().expect("Expected a Boolean interval.");
         let (other_low, _) = other
             .as_bool_bounds()
@@ -405,5 +405,45 @@ impl TypedAstInterval {
 
         Bool::and(&[self.is_singleton_bool(), other.is_singleton_bool()])
             .implies(&same_singleton_value)
+    }
+
+    /// Check syntactically whether this Boolean interval can contain `value` in some model.
+    ///
+    /// A symbolic bound is treated as compatible with either value.
+    fn can_contain_bool(&self, value: bool) -> bool {
+        let (low, high) = self.as_bool_bounds().expect("Expected a Boolean interval.");
+        let relevant_bound = if value { high } else { low };
+
+        relevant_bound
+            .as_bool()
+            .is_none_or(|constant| constant == value)
+    }
+
+    /// Check syntactically whether this Boolean interval can be the singleton `[value, value]`
+    /// in some model.
+    fn can_be_singleton_bool(&self, value: bool) -> bool {
+        let (low, high) = self.as_bool_bounds().expect("Expected a Boolean interval.");
+
+        [low, high]
+            .into_iter()
+            .all(|bound| bound.as_bool().is_none_or(|constant| constant == value))
+    }
+
+    /// Check syntactically whether two Boolean intervals can overlap in some model.
+    ///
+    /// A symbolic bound is treated as compatible with either value.
+    pub(crate) fn can_have_overlap(&self, other: &Self) -> bool {
+        [false, true]
+            .into_iter()
+            .any(|value| self.can_contain_bool(value) && other.can_contain_bool(value))
+    }
+
+    /// Check syntactically whether two Boolean intervals can be disjoint (in some model).
+    ///
+    /// Valid Boolean intervals are disjoint only if one is `[false, false]` and the other is
+    /// `[true, true]`. A symbolic bound is treated as compatible with either value.
+    pub(crate) fn can_be_disjoint(&self, other: &Self) -> bool {
+        (self.can_be_singleton_bool(false) && other.can_be_singleton_bool(true))
+            || (self.can_be_singleton_bool(true) && other.can_be_singleton_bool(false))
     }
 }

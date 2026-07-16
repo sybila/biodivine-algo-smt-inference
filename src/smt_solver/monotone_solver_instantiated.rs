@@ -193,22 +193,24 @@ impl FunctionMonotonicityData {
         }
 
         for other_spec in &self.space_specifications {
-            if new_spec.have_same_orig_constant_output(other_spec) {
-                continue;
-            }
             debug!("Asserting: Consistency lemmas for {new_spec:?} and {other_spec:?}.");
 
             // Only generate consistency lemmas for the up-down and down-up monotone relaxations.
             // The other combinations cannot conflict and are ignored.
 
-            // Ignore pairs that can not conflict (i.e. one has constant boolean output covering whole [0,1] interval).
-            if !new_up_out_0_1 && !other_spec.down.has_boolean_output_0_1() {
+            // Ignore pairs that can not conflict -- they either cannot have overlapping input spaces
+            // or cannot have disjoint output intervals.
+            if new_spec.up.can_have_overlap_inputs(&other_spec.down)
+                && new_spec.up.can_have_disjoint_output(&other_spec.down)
+            {
                 let lemma1 = new_spec.up.mk_consistency_lemma(&other_spec.down);
                 // No need to call `handle_assert` here, as these lemmas do not contain any function applications.
                 solver.assert(&lemma1);
                 self.consistency_lemma_count += 1;
             }
-            if !other_spec.up.has_boolean_output_0_1() && !new_down_out_0_1 {
+            if other_spec.up.can_have_overlap_inputs(&new_spec.down)
+                && other_spec.up.can_have_disjoint_output(&new_spec.down)
+            {
                 let lemma2 = other_spec.up.mk_consistency_lemma(&new_spec.down);
                 solver.assert(&lemma2);
                 self.consistency_lemma_count += 1;

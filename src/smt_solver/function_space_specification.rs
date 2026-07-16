@@ -58,16 +58,35 @@ impl FnSpec {
             .args
             .iter()
             .zip(&other.args)
-            .map(|(arg, other_arg)| arg.intersects_bool(other_arg))
+            .map(|(arg, other_arg)| arg.mk_intersects_bool(other_arg))
             .collect::<Vec<_>>();
 
-        let consequent = self.out.intersects_bool(&other.out);
+        let consequent = self.out.mk_intersects_bool(&other.out);
 
         if assumptions.is_empty() {
             consequent
         } else {
             Bool::and(&assumptions).implies(&consequent)
         }
+    }
+
+    /// Check syntactically whether the input spaces can overlap in any model.
+    ///
+    /// The input spaces can overlap when every corresponding pair of Boolean argument intervals
+    /// can contain a common value.
+    pub fn can_have_overlap_inputs(&self, other: &FnSpec) -> bool {
+        assert_eq!(self.args.len(), other.args.len());
+
+        self.args
+            .iter()
+            .zip(&other.args)
+            .all(|(arg, other_arg)| arg.can_have_overlap(other_arg))
+    }
+
+    /// Check syntactically whether the output intervals can be disjoint in some model.
+    ///
+    pub fn can_have_disjoint_output(&self, other: &FnSpec) -> bool {
+        self.out.can_be_disjoint(&other.out)
     }
 
     /// Returns true if every pair of argument bounds intersect in `model`.
