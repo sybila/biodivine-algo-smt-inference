@@ -10,6 +10,7 @@ use linked_hash_set::LinkedHashSet;
 use log::{debug, info};
 use num_rational::BigRational;
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 use z3::ast::{Ast, Bool, Dynamic};
 use z3::{FuncDecl, Model, SatResult, Symbol};
 
@@ -203,17 +204,19 @@ impl FunctionMonotonicityData {
             if new_spec.up.can_have_overlap_inputs(&other_spec.down)
                 && new_spec.up.can_have_disjoint_output(&other_spec.down)
             {
-                let lemma1 = new_spec.up.mk_consistency_lemma(&other_spec.down);
                 // No need to call `handle_assert` here, as these lemmas do not contain any function applications.
-                solver.assert(&lemma1);
-                self.consistency_lemma_count += 1;
+                for lemma in FnSpec::mk_assertion_cnf(&new_spec.up, &other_spec.down) {
+                    solver.assert(&lemma);
+                    self.consistency_lemma_count += 1;
+                }
             }
             if other_spec.up.can_have_overlap_inputs(&new_spec.down)
                 && other_spec.up.can_have_disjoint_output(&new_spec.down)
             {
-                let lemma2 = other_spec.up.mk_consistency_lemma(&new_spec.down);
-                solver.assert(&lemma2);
-                self.consistency_lemma_count += 1;
+                for lemma in FnSpec::mk_assertion_cnf(&other_spec.up, &new_spec.down) {
+                    solver.assert(&lemma);
+                    self.consistency_lemma_count += 1;
+                }
             }
         }
     }
@@ -483,12 +486,13 @@ fn lazily_assert_consistency_lemmas(
                 // consistency lemma (using their symbolic atoms).
                 for one_spec in one_specs {
                     for zero_spec in zero_specs {
-                        let lemma = one_spec.mk_consistency_lemma(zero_spec);
                         debug!(
                             "Asserting: Lazy consistency lemma for {one_spec:?} and {zero_spec:?}."
                         );
-                        solver.assert(&lemma);
-                        created_lemmas += 1;
+                        for lemma in FnSpec::mk_assertion_cnf(one_spec, zero_spec) {
+                            solver.assert(&lemma);
+                            created_lemmas += 1;
+                        }
                     }
                 }
             }
@@ -808,7 +812,10 @@ impl<INNER: AbstractSolver> AbstractSolver for InstantiatedMonotoneSolver<INNER>
                 self.count_used_consistency_lemmas()
             );
 
+            let start = Instant::now();
             let result = self.inner.check();
+            let elapsed = start.elapsed();
+            info!("Solving took {elapsed:?}");
             if !self.lazy_lemma_creation || result != SatResult::Sat {
                 // If the result is not SAT, the result is always final.
                 // If the lazy lemma creation is turned off, the result is also always final.

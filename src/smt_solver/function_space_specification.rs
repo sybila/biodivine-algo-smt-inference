@@ -70,6 +70,111 @@ impl FnSpec {
         }
     }
 
+    /// Recursively generates the Cartesian product for the flattened premise.
+    fn generate_premise_combinations(
+        a: &FnSpec,
+        b: &FnSpec,
+        index: usize,
+        current_clause: Vec<Bool>,
+        all_clauses: &mut Vec<Vec<Bool>>,
+    ) {
+        if index == a.args.len() {
+            all_clauses.push(current_clause);
+            return;
+        }
+
+        // Branch 1: Pick (a.low OR b.low)
+        let mut branch1 = current_clause.clone();
+        let a_low = a.args[index].low.as_bool().unwrap();
+        let b_low = b.args[index].low.as_bool().unwrap();
+        if a_low.as_bool() != Some(true) && b_low.as_bool() != Some(true) {
+            // Only generate the branch if it is not immediate tautology
+            if a_low.as_bool() != Some(false) {
+                branch1.push(a_low.clone());
+            }
+            if b_low.as_bool() != Some(false) {
+                branch1.push(b_low.clone());
+            }
+            Self::generate_premise_combinations(a, b, index + 1, branch1, all_clauses);
+        }
+
+        // Branch 2: Pick (!a.high OR !b.high)
+        let mut branch2 = current_clause;
+        let a_high = a.args[index].high.as_bool().unwrap();
+        let b_high = b.args[index].high.as_bool().unwrap();
+        if a_high.as_bool() != Some(false) && b_high.as_bool() != Some(false) {
+            if a_high.as_bool() != Some(true) {
+                branch2.push(a_high.not());
+            }
+            if b_high.as_bool() != Some(true) {
+                branch2.push(b_high.not());
+            }
+            Self::generate_premise_combinations(a, b, index + 1, branch2, all_clauses);
+        }
+    }
+
+    /// Directly asserts the mathematically flattened CNF logic.
+    pub fn mk_assertion_cnf(a: &FnSpec, b: &FnSpec) -> Vec<Bool> {
+        let mut premise_combinations = Vec::new();
+
+        // Generate the 2^N combinations for the inputs
+        Self::generate_premise_combinations(a, b, 0, Vec::new(), &mut premise_combinations);
+
+        let mut assertions = Vec::new();
+        // For every combination, construct the two final clauses
+        for combo in premise_combinations {
+            // Clause 1: [Premise Combo] OR (!out_A.low OR out_B.high)
+            let mut c1 = combo.clone();
+            let a_low = a.out.low.as_bool().unwrap();
+            let b_high = b.out.high.as_bool().unwrap();
+            if a_low.as_bool() != Some(false) && b_high.as_bool() != Some(true) {
+                let mut is_tautology = false;
+                if a_low.as_bool() != Some(true) {
+                    if c1.contains(a_low) {
+                        is_tautology = true;
+                    }
+                    c1.push(a_low.not());
+                }
+                if b_high.as_bool() != Some(false) {
+                    if c1.contains(&b_high.not()) {
+                        is_tautology = true;
+                    }
+                    c1.push(b_high.clone());
+                }
+
+                if !is_tautology {
+                    assertions.push(Bool::or(&c1));
+                }
+            }
+
+            // Clause 2: [Premise Combo] OR (!out_B.low OR out_A.high)
+            let mut c2 = combo;
+            let b_low = b.out.low.as_bool().unwrap();
+            let a_high = a.out.high.as_bool().unwrap();
+            if b_low.as_bool() != Some(false) && a_high.as_bool() != Some(true) {
+                let mut is_tautology = false;
+                if b_low.as_bool() != Some(true) {
+                    if c2.contains(b_low) {
+                        is_tautology = true;
+                    }
+                    c2.push(b_low.not());
+                }
+                if a_high.as_bool() != Some(false) {
+                    if c2.contains(&a_high.not()) {
+                        is_tautology = true;
+                    }
+                    c2.push(a_high.clone());
+                }
+
+                if !is_tautology {
+                    assertions.push(Bool::or(&c2));
+                }
+            }
+        }
+
+        assertions
+    }
+
     /// Check syntactically whether the input spaces can overlap in any model.
     ///
     /// The input spaces can overlap when every corresponding pair of Boolean argument intervals
