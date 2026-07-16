@@ -799,6 +799,12 @@ impl<INNER: AbstractSolver> AbstractSolver for InstantiatedMonotoneSolver<INNER>
     fn check(&mut self) -> SatResult {
         loop {
             // We need a loop because in lazy mode, the first result may not be final.
+            info!(
+                "Starting the search with {} monotonicity lemmas, {} specification lemmas, and {} consistency lemmas.",
+                self.count_used_monotonicity_lemmas(),
+                self.count_used_specification_lemmas(),
+                self.count_used_consistency_lemmas()
+            );
 
             let result = self.inner.check();
             if !self.lazy_lemma_creation || result != SatResult::Sat {
