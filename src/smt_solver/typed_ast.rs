@@ -397,14 +397,15 @@ impl TypedAstInterval {
     ///
     /// Boolean intervals only fail to intersect when both intervals are singletons with different values.
     pub fn mk_intersects_bool(&self, other: &Self) -> Bool {
-        let (_, self_high) = self.as_bool_bounds().expect("Expected a Boolean interval.");
-        let (other_low, _) = other
+        let (self_low, self_high) = self.as_bool_bounds().expect("Expected a Boolean interval.");
+        let (other_low, other_high) = other
             .as_bool_bounds()
             .expect("Expected a Boolean interval.");
-        let same_singleton_value = self_high.iff(other_low);
 
-        Bool::and(&[self.is_singleton_bool(), other.is_singleton_bool()])
-            .implies(&same_singleton_value)
+        Bool::or(&[
+            Bool::and(&[self_low.not(), other_low.not()]),
+            Bool::and(&[self_high, other_high]),
+        ])
     }
 
     /// Check syntactically whether this Boolean interval can contain `value` in some model.
