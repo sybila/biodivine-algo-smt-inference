@@ -567,7 +567,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
             lazy_lemma_creation: false,
             function_info: BTreeMap::new(),
             force_lazy_reinitialization: false,
-            cnf_expansion_cutoff: get_env_u64("CNF_EXPANSION_CUTOFF", 1024),
+            cnf_expansion_cutoff: get_env_u64("CNF_EXPANSION_CUTOFF", 32),
         }
     }
 
@@ -582,7 +582,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
             lazy_lemma_creation: true,
             function_info: BTreeMap::new(),
             force_lazy_reinitialization: force_reinitialization,
-            cnf_expansion_cutoff: get_env_u64("CNF_EXPANSION_CUTOFF", 1024),
+            cnf_expansion_cutoff: get_env_u64("CNF_EXPANSION_CUTOFF", 32),
         }
     }
 
