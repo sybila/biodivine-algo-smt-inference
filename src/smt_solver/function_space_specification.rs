@@ -70,6 +70,104 @@ impl FnSpec {
         }
     }
 
+    pub fn mk_assertion_hybrid(a: &FnSpec, b: &FnSpec, combinations_cutoff: u64) -> Vec<Bool> {
+        // 1. Collect all the "Failure to Intersect" conditions for the fallback
+        // AND count how many branches the pure CNF generator would create.
+        let mut failure_conditions = Vec::new();
+        let mut cnf_combinations = 1u64; // TODO: Detect overflow of this value.
+
+        for index in 0..a.args.len() {
+            let a_low = a.args[index].low.as_bool().unwrap();
+            let a_high = a.args[index].high.as_bool().unwrap();
+            let b_low = b.args[index].low.as_bool().unwrap();
+            let b_high = b.args[index].high.as_bool().unwrap();
+
+            // Calculate CNF branches for this dimension
+            let mut branches = 1;
+
+            // Failure 1: a_low is True AND b_high is False
+            if a_low.as_bool() != Some(false) && b_high.as_bool() != Some(true) {
+                branches += 1;
+                let mut fail1 = Vec::new();
+                if a_low.as_bool() != Some(true) {
+                    fail1.push(a_low.clone());
+                }
+                if b_high.as_bool() != Some(false) {
+                    fail1.push(b_high.not());
+                }
+
+                if fail1.len() == 1 {
+                    failure_conditions.push(fail1[0].clone());
+                } else if fail1.len() > 1 {
+                    failure_conditions.push(Bool::and(&fail1));
+                }
+            }
+
+            // Failure 2: b_low is True AND a_high is False
+            if b_low.as_bool() != Some(false) && a_high.as_bool() != Some(true) {
+                branches += 1;
+                let mut fail2 = Vec::new();
+                if b_low.as_bool() != Some(true) {
+                    fail2.push(b_low.clone());
+                }
+                if a_high.as_bool() != Some(false) {
+                    fail2.push(a_high.not());
+                }
+
+                if fail2.len() == 1 {
+                    failure_conditions.push(fail2[0].clone());
+                } else if fail2.len() > 1 {
+                    failure_conditions.push(Bool::and(&fail2));
+                }
+            }
+
+            cnf_combinations *= branches;
+        }
+
+        // THRESHOLD CHECK:
+        // If combinations are <= 64, pure CNF is blazing fast. Use your original CNF generator!
+        // (You can tune this number between 32 and 256 depending on your solver's sweet spot).
+        if cnf_combinations <= combinations_cutoff {
+            return Self::mk_assertion_cnf(a, b); // <--- Call your existing Cartesian function here
+        }
+
+        // --- FALLBACK STRATEGY ---
+        // The query is too big for Cartesian product.
+        // We emit the Shallow O(N) De Morgan flat structure.
+
+        let mut assertions = Vec::new();
+        let a_out_low = a.out.low.as_bool().unwrap();
+        let a_out_high = a.out.high.as_bool().unwrap();
+        let b_out_low = b.out.low.as_bool().unwrap();
+        let b_out_high = b.out.high.as_bool().unwrap();
+
+        // Clause 1: (Input Fails) OR (a_out_low <= b_out_high)
+        if a_out_low.as_bool() != Some(false) && b_out_high.as_bool() != Some(true) {
+            let mut c1 = failure_conditions.clone();
+            if a_out_low.as_bool() != Some(true) {
+                c1.push(a_out_low.not());
+            }
+            if b_out_high.as_bool() != Some(false) {
+                c1.push(b_out_high.clone());
+            }
+            assertions.push(Bool::or(&c1));
+        }
+
+        // Clause 2: (Input Fails) OR (b_out_low <= a_out_high)
+        if b_out_low.as_bool() != Some(false) && a_out_high.as_bool() != Some(true) {
+            let mut c2 = failure_conditions;
+            if b_out_low.as_bool() != Some(true) {
+                c2.push(b_out_low.not());
+            }
+            if a_out_high.as_bool() != Some(false) {
+                c2.push(a_out_high.clone());
+            }
+            assertions.push(Bool::or(&c2));
+        }
+
+        assertions
+    }
+
     /// Recursively generates the Cartesian product for the flattened premise.
     fn generate_premise_combinations(
         a: &FnSpec,

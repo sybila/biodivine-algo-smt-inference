@@ -33,6 +33,8 @@ pub struct InstantiatedMonotoneSolver<INNER: AbstractSolver> {
     /// Note that in most instances, this should not be necessary and should not improve
     /// performance, but there can be edge cases where reinitialization does help.
     force_lazy_reinitialization: bool,
+    /// When the CNF expansion exceeds this amount, just emit normal monotonicity lemma.
+    cnf_expansion_cutoff: u64,
     /// Indicates which functions already appeared in existing ordinary assertions (monotonicity and function
     /// specifications must be declared before the function first appears in an ordinary assertion).
     has_asserted: BTreeSet<FunctionName>,
@@ -184,6 +186,7 @@ impl FunctionMonotonicityData {
         &mut self,
         solver: &mut impl AbstractSolver,
         new_spec: &MonotoneFnSpec,
+        cnf_expansion_cutoff: u64,
     ) {
         // Check if the new specification has a variant with constant boolean output covering whole [0,1] interval.
         let new_up_out_0_1 = new_spec.up.has_boolean_output_0_1();
@@ -205,7 +208,11 @@ impl FunctionMonotonicityData {
                 && new_spec.up.can_have_disjoint_output(&other_spec.down)
             {
                 // No need to call `handle_assert` here, as these lemmas do not contain any function applications.
-                for lemma in FnSpec::mk_assertion_cnf(&new_spec.up, &other_spec.down) {
+                for lemma in FnSpec::mk_assertion_hybrid(
+                    &new_spec.up,
+                    &other_spec.down,
+                    cnf_expansion_cutoff,
+                ) {
                     solver.assert(&lemma);
                     self.consistency_lemma_count += 1;
                 }
@@ -213,11 +220,16 @@ impl FunctionMonotonicityData {
             if other_spec.up.can_have_overlap_inputs(&new_spec.down)
                 && other_spec.up.can_have_disjoint_output(&new_spec.down)
             {
-                for lemma in FnSpec::mk_assertion_cnf(&other_spec.up, &new_spec.down) {
+                for lemma in FnSpec::mk_assertion_hybrid(
+                    &other_spec.up,
+                    &new_spec.down,
+                    cnf_expansion_cutoff,
+                ) {
                     solver.assert(&lemma);
                     self.consistency_lemma_count += 1;
                 }
             }
+            //println!("[{}; arity={}] Lemma count: {}", self.name, self.signature.0.len(), self.consistency_lemma_count);
         }
     }
 
@@ -285,6 +297,7 @@ impl FunctionMonotonicityData {
         &mut self,
         solver: &mut impl AbstractSolver,
         model: &Model,
+        cnf_expansion_cutoff: u64,
     ) -> (usize, usize, usize) {
         // Build evaluated function application lookup table if necessary.
         let app_table = (self.has_monotonicity() || self.has_space_specifications())
@@ -319,6 +332,7 @@ impl FunctionMonotonicityData {
                     solver,
                     self.space_specifications.len(),
                     table,
+                    cnf_expansion_cutoff,
                 );
                 self.consistency_lemma_count += count;
                 count
@@ -459,6 +473,7 @@ fn lazily_assert_consistency_lemmas(
     solver: &mut impl AbstractSolver,
     spec_count: usize,
     spec_table: &EvaluatedSpecTable,
+    cnf_expansion_cutoff: u64,
 ) -> usize {
     if spec_count < 2 {
         return 0;
@@ -489,7 +504,9 @@ fn lazily_assert_consistency_lemmas(
                         debug!(
                             "Asserting: Lazy consistency lemma for {one_spec:?} and {zero_spec:?}."
                         );
-                        for lemma in FnSpec::mk_assertion_cnf(one_spec, zero_spec) {
+                        for lemma in
+                            FnSpec::mk_assertion_hybrid(one_spec, zero_spec, cnf_expansion_cutoff)
+                        {
                             solver.assert(&lemma);
                             created_lemmas += 1;
                         }
@@ -550,6 +567,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
             lazy_lemma_creation: false,
             function_info: BTreeMap::new(),
             force_lazy_reinitialization: false,
+            cnf_expansion_cutoff: get_env_u64("CNF_EXPANSION_CUTOFF", 1024),
         }
     }
 
@@ -564,6 +582,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
             lazy_lemma_creation: true,
             function_info: BTreeMap::new(),
             force_lazy_reinitialization: force_reinitialization,
+            cnf_expansion_cutoff: get_env_u64("CNF_EXPANSION_CUTOFF", 1024),
         }
     }
 
@@ -664,7 +683,11 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
         if !self.lazy_lemma_creation
             && let Some(info) = self.function_info.get_mut(&name)
         {
-            info.eagerly_assert_consistency_lemmas(&mut self.inner, &monotone_fn_spec);
+            info.eagerly_assert_consistency_lemmas(
+                &mut self.inner,
+                &monotone_fn_spec,
+                self.cnf_expansion_cutoff,
+            );
         }
 
         // Store the new monotone function space specification for later lemma creation.
@@ -843,8 +866,11 @@ impl<INNER: AbstractSolver> AbstractSolver for InstantiatedMonotoneSolver<INNER>
             let mut created_spec_lemmas = 0usize;
             let mut created_consistency_lemmas = 0usize;
             for fun_data in self.function_info.values_mut() {
-                let (mono, spec, consistency) =
-                    fun_data.lazily_assert_lemmas(&mut self.inner, &model);
+                let (mono, spec, consistency) = fun_data.lazily_assert_lemmas(
+                    &mut self.inner,
+                    &model,
+                    self.cnf_expansion_cutoff,
+                );
                 created_mono_lemmas += mono;
                 created_spec_lemmas += spec;
                 created_consistency_lemmas += consistency;
@@ -923,4 +949,11 @@ impl<INNER: AbstractBoundedIntSolver> AbstractBoundedIntSolver
     ) -> Result<(), anyhow::Error> {
         self.inner.declare_int(f, domain)
     }
+}
+
+fn get_env_u64(key: &str, default: u64) -> u64 {
+    std::env::var(key)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
 }
