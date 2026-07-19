@@ -324,20 +324,24 @@ impl FunctionMonotonicityData {
             _ => 0,
         };
 
-        // Assert violated consistency lemmas
-        let created_consistency_lemmas = spec_table
-            .as_ref()
-            .map(|table| {
-                let count = lazily_assert_consistency_lemmas(
-                    solver,
-                    self.space_specifications.len(),
-                    table,
-                    cnf_expansion_cutoff,
-                );
-                self.consistency_lemma_count += count;
-                count
-            })
-            .unwrap_or(0);
+        let created_consistency_lemmas = if created_spec_lemmas == 0 {
+            // Assert violated consistency lemmas
+            spec_table
+                .as_ref()
+                .map(|table| {
+                    let count = lazily_assert_consistency_lemmas(
+                        solver,
+                        self.space_specifications.len(),
+                        table,
+                        cnf_expansion_cutoff,
+                    );
+                    self.consistency_lemma_count += count;
+                    count
+                })
+                .unwrap_or(0)
+        } else {
+            0
+        };
 
         (
             created_mono_lemmas,
