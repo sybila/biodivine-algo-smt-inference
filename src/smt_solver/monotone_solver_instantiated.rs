@@ -12,7 +12,7 @@ use num_rational::BigRational;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 use z3::ast::{Ast, Bool, Dynamic};
-use z3::{FuncDecl, Model, SatResult, Symbol};
+use z3::{Context, FuncDecl, Model, SatResult, Solver, Symbol};
 
 type FunctionName = String;
 // Maps evaluated output values to the corresponding evaluated input vectors and
@@ -912,6 +912,14 @@ impl<INNER: AbstractSolver> AbstractSolver for InstantiatedMonotoneSolver<INNER>
 
     fn reinitialize(&mut self) {
         self.inner.reinitialize();
+    }
+
+    fn z3_ctx(&self) -> &Context {
+        self.inner.z3_ctx()
+    }
+
+    fn z3_solver(&self) -> &Solver {
+        self.inner.z3_solver()
     }
 }
 

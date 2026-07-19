@@ -8,7 +8,7 @@ use linked_hash_set::LinkedHashSet;
 use num_rational::BigRational;
 use std::collections::{BTreeMap, BTreeSet};
 use z3::ast::{Ast, Bool, Dynamic, forall_const};
-use z3::{FuncDecl, Model, SatResult, Symbol};
+use z3::{Context, FuncDecl, Model, SatResult, Solver, Symbol};
 
 pub struct QuantifiedMonotoneSolver<INNER: AbstractSolver> {
     inner: INNER,
@@ -499,6 +499,14 @@ impl<INNER: AbstractSolver> AbstractSolver for QuantifiedMonotoneSolver<INNER> {
 
     fn reinitialize(&mut self) {
         self.inner.reinitialize();
+    }
+
+    fn z3_ctx(&self) -> &Context {
+        self.inner.z3_ctx()
+    }
+
+    fn z3_solver(&self) -> &Solver {
+        self.inner.z3_solver()
     }
 }
 

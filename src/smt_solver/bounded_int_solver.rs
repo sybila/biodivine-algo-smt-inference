@@ -5,7 +5,7 @@ use anyhow::anyhow;
 use num_rational::BigRational;
 use std::collections::{BTreeMap, HashSet};
 use z3::ast::{Ast, Bool, Dynamic, Int};
-use z3::{FuncDecl, Model, SatResult, Symbol};
+use z3::{Context, FuncDecl, Model, SatResult, Solver, Symbol};
 
 /// Initial implementation of [`AbstractBoundedIntSolver`] which actually uses `Int` values
 /// and additional assertions. Eventually, we may want to extend the bounded domains to
@@ -118,6 +118,14 @@ impl<SOLVER: AbstractSolver> AbstractSolver for BoundedIntSolver<SOLVER> {
 
     fn reinitialize(&mut self) {
         self.inner.reinitialize();
+    }
+
+    fn z3_ctx(&self) -> &Context {
+        self.inner.z3_ctx()
+    }
+
+    fn z3_solver(&self) -> &Solver {
+        self.inner.z3_solver()
     }
 }
 

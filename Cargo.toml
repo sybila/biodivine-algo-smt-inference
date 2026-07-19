@@ -3,8 +3,8 @@ name = "biodivine-algo-smt-inference"
 version = "0.1.0"
 edition = "2024"
 
-[lints.rust]
-unsafe_code = "forbid"
+#[lints.rust]
+#unsafe_code = "forbid"
 
 [lints.clippy]
 # If anyone is iterating over a hash type, we want them to explicitly
@@ -30,7 +30,8 @@ biodivine-lib-param-bn = "0.7.2"
 biodivine-lib-bdd = "0.6.3"
 itertools = "0.14.0"
 #z3 = "0.19.2"
-z3 = { git = "https://github.com/sybila/z3.rs.git", rev = "3dc14105d4589c61d68f1fe6ce85b503e31ce290" }
+z3 = { git = "https://github.com/sybila/z3.rs.git", rev = "587f807722e094a2aa94ba68243b666a2ea67fc8" }
+z3-sys = { git = "https://github.com/sybila/z3.rs.git", rev = "587f807722e094a2aa94ba68243b666a2ea67fc8" }
 num-rational = "0.4.2"
 num-traits = "0.2.19"
 csv = "1.4"

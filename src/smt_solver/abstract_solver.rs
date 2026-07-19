@@ -7,7 +7,7 @@ use auto_impl::auto_impl;
 use log::trace;
 use std::collections::{BTreeMap, HashSet};
 use z3::ast::{Ast, Bool};
-use z3::{FuncDecl, Model, SatResult};
+use z3::{Context, FuncDecl, Model, SatResult, Solver};
 
 /// The most basic trait implemented by all solvers.
 #[auto_impl(Box)]
@@ -17,6 +17,9 @@ pub trait AbstractSolver {
     fn get_model(&self) -> Option<Model>;
     fn get_assertions(&self) -> Vec<Bool>;
     fn reinitialize(&mut self);
+
+    fn z3_ctx(&self) -> &z3::Context;
+    fn z3_solver(&self) -> &z3::Solver;
 
     /// Identify all points (input combinations) that are exactly determined by the current
     /// solver query (collection of asserted constraints) in the provided model and place them
@@ -142,6 +145,14 @@ impl AbstractSolver for z3::Solver {
         }
         *self = new_solver;
     }
+
+    fn z3_ctx(&self) -> &Context {
+        self.get_context()
+    }
+
+    fn z3_solver(&self) -> &Solver {
+        self
+    }
 }
 
 impl AbstractSolver for z3::Optimize {
@@ -170,5 +181,13 @@ impl AbstractSolver for z3::Optimize {
         // Another alternative would be to make a wrapper around Optimize
         // that will track the weights manually and re-initialize itself based on that.
         unimplemented!();
+    }
+
+    fn z3_ctx(&self) -> &Context {
+        self.get_context()
+    }
+
+    fn z3_solver(&self) -> &Solver {
+        todo!()
     }
 }
