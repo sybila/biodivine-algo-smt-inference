@@ -41,6 +41,12 @@ struct Arguments {
     #[clap(long, default_value = "false")]
     force_lazy_reinitialization: Option<bool>,
 
+    /// When lazy instantiation is enabled, this option enforces that specification consistency
+    /// lemmas are only applied once monotonicity and specification search converged.
+    /// Currently enabled by default.
+    #[clap(long, default_value = "true")]
+    defer_lazy_consistency_lemmas: Option<bool>,
+
     /// Automatically propagates exact state observations, simplifying the SMT query
     #[clap(long, default_value = "true")]
     propagate_observations: Option<bool>,
@@ -128,6 +134,7 @@ fn main() -> Result<(), anyhow::Error> {
         "instantiated-lazy" => Box::new(InstantiatedMonotoneSolver::new_lazy(
             base_solver,
             args.force_lazy_reinitialization.unwrap_or(false),
+            args.defer_lazy_consistency_lemmas.unwrap_or(true),
         )),
         _ => panic!("Unknown solver: {}", args.solver),
     };

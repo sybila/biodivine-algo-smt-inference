@@ -33,6 +33,11 @@ pub struct InstantiatedMonotoneSolver<INNER: AbstractSolver> {
     /// Note that in most instances, this should not be necessary and should not improve
     /// performance, but there can be edge cases where reinitialization does help.
     force_lazy_reinitialization: bool,
+    /// If `true`, the solver should defer creation of consistency lemmas until existing
+    /// monotonicity and specification lemmas are already satisfied. Has no effect when
+    /// `lazy_lemma_creation` is `false`. Recommended default setting when lazy lemma
+    /// creation is enabled is `true`.
+    defer_lazy_consistency_lemmas: bool,
     /// When the CNF expansion exceeds this amount, just emit normal monotonicity lemma.
     cnf_expansion_cutoff: u64,
     /// Indicates which functions already appeared in existing ordinary assertions (monotonicity and function
@@ -298,6 +303,7 @@ impl FunctionMonotonicityData {
         solver: &mut impl AbstractSolver,
         model: &Model,
         cnf_expansion_cutoff: u64,
+        defer_consistency_lemmas: bool,
     ) -> (usize, usize, usize) {
         // Build evaluated function application lookup table if necessary.
         let app_table = (self.has_monotonicity() || self.has_space_specifications())
@@ -324,7 +330,7 @@ impl FunctionMonotonicityData {
             _ => 0,
         };
 
-        let created_consistency_lemmas = if created_spec_lemmas == 0 {
+        let created_consistency_lemmas = if created_spec_lemmas == 0 || !defer_consistency_lemmas {
             // Assert violated consistency lemmas
             spec_table
                 .as_ref()
@@ -571,6 +577,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
             lazy_lemma_creation: false,
             function_info: BTreeMap::new(),
             force_lazy_reinitialization: false,
+            defer_lazy_consistency_lemmas: false,
             cnf_expansion_cutoff: get_env_u64("CNF_EXPANSION_CUTOFF", 32),
         }
     }
@@ -579,6 +586,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
     pub fn new_lazy(
         inner: INNER,
         force_reinitialization: bool,
+        defer_consistency_lemmas: bool,
     ) -> InstantiatedMonotoneSolver<INNER> {
         InstantiatedMonotoneSolver {
             inner,
@@ -586,6 +594,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
             lazy_lemma_creation: true,
             function_info: BTreeMap::new(),
             force_lazy_reinitialization: force_reinitialization,
+            defer_lazy_consistency_lemmas: defer_consistency_lemmas,
             cnf_expansion_cutoff: get_env_u64("CNF_EXPANSION_CUTOFF", 32),
         }
     }
@@ -874,6 +883,7 @@ impl<INNER: AbstractSolver> AbstractSolver for InstantiatedMonotoneSolver<INNER>
                     &mut self.inner,
                     &model,
                     self.cnf_expansion_cutoff,
+                    self.defer_lazy_consistency_lemmas,
                 );
                 created_mono_lemmas += mono;
                 created_spec_lemmas += spec;
