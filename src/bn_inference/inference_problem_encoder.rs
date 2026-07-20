@@ -9,10 +9,8 @@ use anyhow::anyhow;
 use biodivine_lib_param_bn::{BooleanNetwork, Regulation, RegulatoryGraph, VariableId};
 use log::info;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ffi::{c_uint, c_void};
-use z3::ast::{Ast, Bool, Int};
+use z3::ast::{Bool, Int};
 use z3::{AstKind, Model};
-use z3_sys::{Z3_context, Z3_solver_callback};
 
 /// A static collection of SMT formulas and declarations that are collectively used to
 /// actually encode an [`InferenceProblem`] into a solver query. Subsequently, this object
@@ -76,10 +74,15 @@ impl<SOLVER: AbstractBoundedIntSolver + 'static> InferenceProblemEncoder<SOLVER>
     ///
     /// If `propagate_observations` is set to `true`, the encoder will try to inline known
     /// values of atoms that are fully determined by observations.
+    ///
+    /// If `bias_subspaces_to_any` is set to `true`, the encoder also informs the `solver` about
+    /// which variables encode subspaces and that these variables should "default" to the least
+    /// restrictive interpretation (usually meaning `Any`).
     pub fn new(
         problem: InferenceProblem<SOLVER>,
         solver: &mut SOLVER,
         propagate_observations: bool,
+        bias_subspaces_to_any: bool,
     ) -> Result<Self, anyhow::Error> {
         let mut encoder = InferenceProblemEncoder {
             update_functions: problem
@@ -143,74 +146,41 @@ impl<SOLVER: AbstractBoundedIntSolver + 'static> InferenceProblemEncoder<SOLVER>
             }
         }
 
-        // Build a bias map that says each subspace that is not fully fixed should
-        // primarily default to a `*` value.
-        let mut variable_bias = BTreeMap::new();
-        for space_name in encoder.problem.spaces() {
-            // TODO: For now, this only works with Boolean variables
-            let space = encoder.problem.get_space(&space_name).unwrap();
-            let low_state = &encoder.state_atoms[space.low()];
-            let high_state = &encoder.state_atoms[space.high()];
-            for val in low_state.values() {
-                if let Some(val) = val.as_bool()
-                    && val.as_bool().is_none()
-                {
-                    // `val` is Boolean, and it is not a constant
-                    variable_bias.insert(val.get_z3_ast(), false);
+        if bias_subspaces_to_any {
+            // Build a bias map that says each subspace that is not fully fixed should
+            // primarily default to a `*` value. Note that it is important to make sure the
+            // order of bias variables is deterministic.
+            let mut variable_bias = Vec::new();
+            for space_name in encoder.problem.spaces() {
+                let space = encoder
+                    .problem
+                    .get_space(&space_name)
+                    .expect("Unreachable: Space must exist.");
+
+                let low_state = &encoder.state_atoms[space.low()];
+                let high_state = &encoder.state_atoms[space.high()];
+                for val in low_state.values() {
+                    if let Some(val) = val.as_bool()
+                        && val.as_bool().is_none()
+                    {
+                        // `val` is Boolean, and it is not a constant
+                        variable_bias.push((val.clone(), false));
+                    }
+                }
+                for val in high_state.values() {
+                    if let Some(val) = val.as_bool()
+                        && val.as_bool().is_none()
+                    {
+                        variable_bias.push((val.clone(), true));
+                    }
                 }
             }
-            for val in high_state.values() {
-                if let Some(val) = val.as_bool()
-                    && val.as_bool().is_none()
-                {
-                    variable_bias.insert(val.get_z3_ast(), true);
-                }
-            }
-        }
 
-        let propagator = Box::new(BiasPropagator {
-            ctx: solver.z3_ctx().clone(),
-            bias_map: variable_bias.clone(),
-        });
-
-        unsafe {
             info!(
                 "Building user propagator with {} biases.",
                 variable_bias.len()
             );
-
-            // Convert the context into a raw pointer so we can hand it to Z3
-            // without Rust dropping it prematurely.
-            let user_context = Box::into_raw(propagator) as *mut c_void;
-
-            let ctx = solver.z3_ctx().get_z3_context();
-            let solver = solver.z3_solver().get_z3_solver();
-
-            // Initialize User Propagator
-            z3_sys::Z3_solver_propagate_init(
-                ctx,
-                solver,
-                user_context,
-                Some(push_cb),
-                Some(pop_cb),
-                Some(fresh_cb),
-            );
-
-            let val_false = z3_sys::Z3_mk_false(ctx).unwrap();
-            let val_true = z3_sys::Z3_mk_true(ctx).unwrap();
-
-            for (var, val) in &variable_bias {
-                z3_sys::Z3_solver_set_initial_value(
-                    ctx,
-                    solver,
-                    *var,
-                    if *val { val_true } else { val_false },
-                );
-                z3_sys::Z3_solver_propagate_register(ctx, solver, *var);
-            }
-
-            // Register the `decide` callback itself
-            z3_sys::Z3_solver_propagate_decide(ctx, solver, Some(decide_cb));
+            solver.assign_atom_bias(&variable_bias);
         }
 
         // Declare domains for `Int` update functions as long as they are uninterpreted:
@@ -522,60 +492,5 @@ impl<SOLVER: AbstractMonotoneSolver + 'static> InferenceProblemEncoder<SOLVER> {
             bn = bn.infer_valid_graph().map_err(|e| anyhow!(e))?;
         }
         Ok(bn)
-    }
-}
-
-// Implements "biased" user propagator that tells the solver to prefer "*" values in subspaces
-// instead of 1/0.
-
-// 1. Define the user context that we will pass back and forth to Z3.
-// It holds our Z3 context and the bias map for the variables.
-struct BiasPropagator {
-    ctx: z3::Context,
-    // Maps the variable ASTs to the target phase we want to bias
-    bias_map: BTreeMap<z3_sys::Z3_ast, bool>,
-}
-
-// 2. We must provide minimal stubs for the base propagator callbacks.
-unsafe extern "C" fn push_cb(_user_context: *mut c_void, _callback: Z3_solver_callback) {}
-
-unsafe extern "C" fn pop_cb(
-    _user_context: *mut c_void,
-    _callback: Z3_solver_callback,
-    _num_scopes: c_uint,
-) {
-}
-
-unsafe extern "C" fn fresh_cb(user_context: *mut c_void, _ctx: Z3_context) -> *mut c_void {
-    // When Z3 forks a sub-solver, we can reuse the same user context.
-    user_context
-}
-
-// 3. Define the actual decide callback where the magic happens.
-unsafe extern "C" fn decide_cb(
-    user_context: *mut c_void,
-    cb: z3_sys::Z3_solver_callback,
-    app: z3_sys::Z3_ast,
-    bit: c_uint,
-    phase: bool, // Z3's default chosen phase for this split
-) {
-    // Reconstruct our state from the void pointer
-    let state = unsafe { &*(user_context as *mut BiasPropagator) };
-
-    // Look up if we registered a bias for this specific variable
-    if let Some(&desired_phase) = state.bias_map.get(&app) {
-        // If Z3's current plan is different from our bias, override it!
-        if phase != desired_phase {
-            // Tell Z3 to queue our desired phase instead
-            unsafe {
-                z3_sys::Z3_solver_next_split(
-                    state.ctx.get_z3_context(),
-                    cb,
-                    app,
-                    bit,
-                    i32::from(desired_phase),
-                );
-            }
-        }
     }
 }

@@ -30,8 +30,8 @@ biodivine-lib-param-bn = "0.7.2"
 biodivine-lib-bdd = "0.6.3"
 itertools = "0.14.0"
 #z3 = "0.19.2"
-z3 = { git = "https://github.com/sybila/z3.rs.git", rev = "587f807722e094a2aa94ba68243b666a2ea67fc8" }
-z3-sys = { git = "https://github.com/sybila/z3.rs.git", rev = "587f807722e094a2aa94ba68243b666a2ea67fc8" }
+z3 = { git = "https://github.com/sybila/z3.rs.git", rev = "96f9f504ddd5a4ac194b177e6cf063c792128ff4" }
+z3-sys = { git = "https://github.com/sybila/z3.rs.git", rev = "96f9f504ddd5a4ac194b177e6cf063c792128ff4" }
 num-rational = "0.4.2"
 num-traits = "0.2.19"
 csv = "1.4"

@@ -55,6 +55,12 @@ struct Arguments {
     #[clap(long, default_value = "true")]
     propagate_observations: Option<bool>,
 
+    /// If set, the solver is informed which variables correspond to subspace encodings and is
+    /// told to prefer "any" (i.e. "*") values for these variables. This is purely a heuristic
+    /// and does not guarantee any additional properties of the solutions.
+    #[clap(long, default_value = "true")]
+    bias_subspaces_to_any: Option<bool>,
+
     /// If set to `true`, the solver will print the inferred update functions for all variables.
     #[clap(long, default_value = "false")]
     print_update_rules: bool,
@@ -400,6 +406,7 @@ fn main() -> Result<(), anyhow::Error> {
         inference_problem,
         &mut solver,
         args.propagate_observations.unwrap_or(true),
+        args.bias_subspaces_to_any.unwrap_or(true),
     )?;
 
     info!("Checking for solution...");

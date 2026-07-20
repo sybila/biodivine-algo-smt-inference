@@ -47,7 +47,7 @@ fn one_fixed_point_both_possible() -> Result<(), anyhow::Error> {
     "#,
     );
     problem.initialize_constraints(&bn, &properties)?;
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true)?;
+    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true, true)?;
 
     assert_eq!(solver.check(), SatResult::Sat);
 
@@ -73,7 +73,7 @@ fn one_fixed_point_both_possible() -> Result<(), anyhow::Error> {
     "#,
     );
     problem.initialize_constraints(&bn, &properties)?;
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true)?;
+    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true, true)?;
 
     assert_eq!(solver.check(), SatResult::Sat);
 
@@ -109,7 +109,7 @@ fn one_fixed_point_optimize() -> Result<(), anyhow::Error> {
     "#,
     );
     problem.initialize_constraints_and_weights(&bn, &properties)?;
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true)?;
+    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true, true)?;
 
     assert_eq!(solver.check(), SatResult::Sat);
 
@@ -138,7 +138,7 @@ fn one_fixed_point_optimize() -> Result<(), anyhow::Error> {
     "#,
     );
     problem.initialize_constraints_and_weights(&bn, &properties)?;
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true)?;
+    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true, true)?;
 
     assert_eq!(solver.check(), SatResult::Sat);
 

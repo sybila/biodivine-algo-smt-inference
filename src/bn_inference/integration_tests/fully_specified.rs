@@ -23,7 +23,7 @@ fn fully_specified_positive() {
     let mut solver = build_test_solver();
 
     let problem = InferenceProblem::from_partially_specified_network(&psbn).unwrap();
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true).unwrap();
+    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true, true).unwrap();
 
     assert_eq!(solver.check(), SatResult::Sat);
 
@@ -69,7 +69,7 @@ fn fully_specified_with_fix() {
         .assert_constraint(ValueComparison::variable_assignment("test_state", out, 1))
         .unwrap();
 
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true).unwrap();
+    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true, true).unwrap();
 
     assert_eq!(solver.check(), SatResult::Sat);
 
@@ -102,7 +102,7 @@ fn fully_specified_breaks_monotonicity() {
     let mut solver = build_test_solver();
 
     let problem = InferenceProblem::from_partially_specified_network(&psbn).unwrap();
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true);
+    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true, true);
     assert!(
         encoder
             .err()
@@ -128,7 +128,7 @@ fn fully_specified_breaks_essentiality() {
     let mut solver = build_test_solver();
 
     let problem = InferenceProblem::from_partially_specified_network(&psbn).unwrap();
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true);
+    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true, true);
 
     assert!(
         encoder
@@ -156,7 +156,7 @@ fn int_domain_encoding_basic() {
         .unwrap();
 
     let mut solver = build_test_solver();
-    let _encoder = InferenceProblemEncoder::new(problem, &mut solver, false).unwrap();
+    let _encoder = InferenceProblemEncoder::new(problem, &mut solver, false, false).unwrap();
 
     assert_eq!(solver.check(), SatResult::Sat);
 }

@@ -1,13 +1,14 @@
+use crate::smt_solver::biased_value_propagator::register_value_propagator;
 use crate::smt_solver::typed_ast::TypedAst;
 use crate::smt_solver::{
     IntAtom, IntFunction, extract_function_applications, extract_function_type_signature,
     model_eval_int_function,
 };
 use auto_impl::auto_impl;
-use log::trace;
+use log::{info, trace};
 use std::collections::{BTreeMap, HashSet};
 use z3::ast::{Ast, Bool};
-use z3::{Context, FuncDecl, Model, SatResult, Solver};
+use z3::{FuncDecl, Model, SatResult};
 
 /// The most basic trait implemented by all solvers.
 #[auto_impl(Box)]
@@ -18,8 +19,15 @@ pub trait AbstractSolver {
     fn get_assertions(&self) -> Vec<Bool>;
     fn reinitialize(&mut self);
 
-    fn z3_ctx(&self) -> &z3::Context;
-    fn z3_solver(&self) -> &z3::Solver;
+    /// This method can be called *at most once* to provide a list of "biases": suggestions
+    /// saying which value the solver should check first for the specified variable. The solver
+    /// is free to ignore this suggestion, and the suggestion can be overridden by other
+    /// constraints in the SMT query, but providing good initial "hints" can speed up the
+    /// search in some instances.
+    ///
+    /// WARNING: Note that the order of biased variables can influence solver time. Make sure
+    /// that for a fixed input, the biases are always given in the same order.
+    fn assign_atom_bias(&mut self, biases: &[(Bool, bool)]);
 
     /// Identify all points (input combinations) that are exactly determined by the current
     /// solver query (collection of asserted constraints) in the provided model and place them
@@ -146,12 +154,18 @@ impl AbstractSolver for z3::Solver {
         *self = new_solver;
     }
 
-    fn z3_ctx(&self) -> &Context {
-        self.get_context()
-    }
-
-    fn z3_solver(&self) -> &Solver {
-        self
+    fn assign_atom_bias(&mut self, biases: &[(Bool, bool)]) {
+        let biases = biases
+            .iter()
+            .map(|(a, b)| (a.get_z3_ast(), *b))
+            .collect::<Vec<(_, _)>>();
+        unsafe {
+            register_value_propagator(
+                self.get_context().get_z3_context(),
+                self.get_z3_solver(),
+                &biases,
+            )
+        }
     }
 }
 
@@ -183,11 +197,7 @@ impl AbstractSolver for z3::Optimize {
         unimplemented!();
     }
 
-    fn z3_ctx(&self) -> &Context {
-        self.get_context()
-    }
-
-    fn z3_solver(&self) -> &Solver {
-        todo!()
+    fn assign_atom_bias(&mut self, _biases: &[(Bool, bool)]) {
+        info!("Atom bias is not implemented for the optimize solver (yet).");
     }
 }

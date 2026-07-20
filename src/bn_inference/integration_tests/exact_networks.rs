@@ -66,7 +66,7 @@ fn one_fixed_point_must_positive() -> Result<(), anyhow::Error> {
     "#,
     );
     problem.initialize_constraints(&bn, &properties)?;
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true)?;
+    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true, true)?;
 
     assert_eq!(solver.check(), SatResult::Sat);
 
@@ -94,7 +94,7 @@ fn one_fixed_point_must_negative() -> Result<(), anyhow::Error> {
     "#,
     );
     problem.initialize_constraints(&bn, &properties)?;
-    let _encoder = InferenceProblemEncoder::new(problem, &mut solver, true)?;
+    let _encoder = InferenceProblemEncoder::new(problem, &mut solver, true, true)?;
 
     assert_eq!(solver.check(), SatResult::Unsat);
 
@@ -119,7 +119,7 @@ fn one_fixed_point_may() -> Result<(), anyhow::Error> {
     "#,
     );
     problem.initialize_constraints_and_weights(&bn, &properties)?;
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true)?;
+    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true, true)?;
 
     assert_eq!(solver.check(), SatResult::Sat);
 
@@ -153,7 +153,7 @@ fn two_fixed_point_must_positive() -> Result<(), anyhow::Error> {
     "#,
     );
     problem.initialize_constraints(&bn, &properties)?;
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true)?;
+    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true, true)?;
 
     assert_eq!(solver.check(), SatResult::Sat);
 
@@ -194,7 +194,7 @@ fn two_fixed_point_may() -> Result<(), anyhow::Error> {
     "#,
     );
     problem.initialize_constraints_and_weights(&bn, &properties)?;
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true)?;
+    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true, true)?;
 
     assert_eq!(solver.check(), SatResult::Sat);
 
@@ -231,7 +231,7 @@ fn one_in_two_fixed_point_optimize() -> Result<(), anyhow::Error> {
     "#,
     );
     problem.initialize_constraints_and_weights(&bn, &properties)?;
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true)?;
+    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true, true)?;
 
     assert_eq!(solver.check(), SatResult::Sat);
 
@@ -256,7 +256,7 @@ fn one_in_two_fixed_point_optimize() -> Result<(), anyhow::Error> {
     "#,
     );
     problem.initialize_constraints_and_weights(&bn, &properties)?;
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true)?;
+    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true, true)?;
 
     assert_eq!(solver.check(), SatResult::Sat);
 
@@ -278,7 +278,7 @@ fn essentiality_positive() -> Result<(), anyhow::Error> {
 
     let mut solver = build_test_solver();
     let problem = InferenceProblem::from_partially_specified_network(&bn)?;
-    InferenceProblemEncoder::new(problem, &mut solver, true)?;
+    InferenceProblemEncoder::new(problem, &mut solver, true, true)?;
     assert_eq!(solver.check(), SatResult::Sat);
 
     Ok(())
@@ -295,7 +295,7 @@ fn essentiality_negative() -> Result<(), anyhow::Error> {
 
     let mut solver = build_test_solver();
     let problem = InferenceProblem::from_partially_specified_network(&bn)?;
-    let result = InferenceProblemEncoder::new(problem, &mut solver, true);
+    let result = InferenceProblemEncoder::new(problem, &mut solver, true, true);
     assert!(result.err().unwrap().to_string().contains("Essentiality"));
     Ok(())
 }
@@ -309,7 +309,7 @@ fn monotonicity_positive() -> Result<(), anyhow::Error> {
 
     let mut solver = build_test_solver();
     let problem = InferenceProblem::from_partially_specified_network(&bn)?;
-    InferenceProblemEncoder::new(problem, &mut solver, true)?;
+    InferenceProblemEncoder::new(problem, &mut solver, true, true)?;
     assert_eq!(solver.check(), SatResult::Sat);
 
     // Now make the update function negative in `a` and check that the solver is not sat.
@@ -318,7 +318,7 @@ fn monotonicity_positive() -> Result<(), anyhow::Error> {
 
     let mut solver = build_test_solver();
     let problem = InferenceProblem::from_partially_specified_network(&bn)?;
-    let result = InferenceProblemEncoder::new(problem, &mut solver, true);
+    let result = InferenceProblemEncoder::new(problem, &mut solver, true, true);
     assert!(result.err().unwrap().to_string().contains("Monotonicity"));
     Ok(())
 }
@@ -332,7 +332,7 @@ fn monotonicity_negative() -> Result<(), anyhow::Error> {
 
     let mut solver = build_test_solver();
     let problem = InferenceProblem::from_partially_specified_network(&bn)?;
-    let result = InferenceProblemEncoder::new(problem, &mut solver, true);
+    let result = InferenceProblemEncoder::new(problem, &mut solver, true, true);
     assert!(result.err().unwrap().to_string().contains("Monotonicity"));
 
     // Now make the update function negative in `a` and check that the solver is sat.
@@ -341,7 +341,7 @@ fn monotonicity_negative() -> Result<(), anyhow::Error> {
 
     let mut solver = build_test_solver();
     let problem = InferenceProblem::from_partially_specified_network(&bn)?;
-    InferenceProblemEncoder::new(problem, &mut solver, true)?;
+    InferenceProblemEncoder::new(problem, &mut solver, true, true)?;
     assert_eq!(solver.check(), SatResult::Sat);
 
     Ok(())

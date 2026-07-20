@@ -154,7 +154,8 @@ fn main() -> Result<(), anyhow::Error> {
         Box::new(InstantiatedMonotoneSolver::new(inner_solver))
     };
 
-    let _encoder = InferenceProblemEncoder::new(inference_problem, &mut solver, true)?;
+    // Subspace bias is not supported for `Optimize` yet, no need to use it.
+    let _encoder = InferenceProblemEncoder::new(inference_problem, &mut solver, true, false)?;
 
     //let states_copy = states.clone();
     //let observations_copy = observations.clone();

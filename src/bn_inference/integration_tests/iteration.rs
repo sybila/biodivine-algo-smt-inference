@@ -31,7 +31,7 @@ fn iterate_all_naive_fixed_points() -> Result<(), anyhow::Error> {
     problem.declare_state("fix");
     problem.assert_constraint(StateIsFixedPoint::new("fix"))?;
 
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true)?;
+    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true, true)?;
     let iterator = InferenceProblemIterator::new(&encoder, solver, &[BlockingAtom::AllStates])?;
 
     let mut states = HashSet::new();
@@ -65,7 +65,7 @@ fn iterate_unconstrainted_function() -> Result<(), anyhow::Error> {
 
     let problem = InferenceProblem::from_partially_specified_network(&psbn)?;
 
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true)?;
+    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true, true)?;
     let mut iterator = InferenceProblemIterator::new(
         &encoder,
         solver,
@@ -110,7 +110,7 @@ fn iterate_monotone_function_and_inputs() -> Result<(), anyhow::Error> {
     problem.assert_constraint(StateIsFixedPoint::new("fix"))?;
     problem.assert_constraint(ValueComparison::variable_assignment("fix", out, 1))?;
 
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true)?;
+    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true, true)?;
     let mut iterator = InferenceProblemIterator::new(
         &encoder,
         solver,
@@ -178,7 +178,7 @@ fn iterate_partially_specified_function() -> Result<(), anyhow::Error> {
         ComparedValue::Constant(1),
     ))?;
 
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true)?;
+    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true, true)?;
     let mut iterator = InferenceProblemIterator::new(
         &encoder,
         solver,

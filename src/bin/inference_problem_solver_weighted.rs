@@ -164,10 +164,12 @@ fn main() -> Result<(), anyhow::Error> {
 
     info!("Inference problem initialized. Creating constraints.");
 
+    // Subspace bias is not supported for `Optimize` queries yet, so there is no need to use it.
     let encoder = InferenceProblemEncoder::new(
         inference_problem,
         &mut solver,
         args.propagate_observations.unwrap_or(true),
+        false,
     )?;
 
     let encoder = Rc::new(encoder);
