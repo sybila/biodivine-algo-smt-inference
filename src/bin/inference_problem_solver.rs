@@ -1,8 +1,8 @@
-use biodivine_algo_smt_inference::bn_inference::constraints::{StateIsFixedPoint, ValueComparison};
-use biodivine_algo_smt_inference::bn_inference::{
+use biodivine_algo_smt_inference::deprecated::bn_inference::constraints::{StateIsFixedPoint, ValueComparison};
+use biodivine_algo_smt_inference::deprecated::bn_inference::{
     BlockingAtom, InferenceProblem, InferenceProblemEncoder, InferenceProblemIterator,
 };
-use biodivine_algo_smt_inference::smt_solver::{
+use biodivine_algo_smt_inference::deprecated::smt_solver::{
     AbstractMonotoneSolver, AbstractSolver, BoundedIntSolver, DynMonotoneBoundedIntSolver,
     InstantiatedMonotoneSolver, QuantifiedMonotoneSolver,
 };

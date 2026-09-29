@@ -1,6 +1,6 @@
-use biodivine_algo_smt_inference::bn_inference::constraints::SoftConstraint;
-use biodivine_algo_smt_inference::bn_inference::{InferenceProblem, InferenceProblemEncoder};
-use biodivine_algo_smt_inference::smt_solver::{
+use biodivine_algo_smt_inference::deprecated::bn_inference::constraints::SoftConstraint;
+use biodivine_algo_smt_inference::deprecated::bn_inference::{InferenceProblem, InferenceProblemEncoder};
+use biodivine_algo_smt_inference::deprecated::smt_solver::{
     AbstractOptimizeSolver, AbstractSolver, BoundedIntSolver, DynMonotoneBoundedIntOptimizeSolver,
     InstantiatedMonotoneSolver, QuantifiedMonotoneSolver,
 };
