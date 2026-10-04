@@ -1,14 +1,14 @@
-use crate::deprecated::bn_inference::constraints::{check_state_exists, check_variable_exists, sorted_map};
-use crate::deprecated::smt_solver::typed_ast::AstType;
-use anyhow::anyhow;
+use crate::deprecated::bn_inference::constraints::{ConstraintStrings, check_variable_domain};
 use crate::deprecated::bn_inference::constraints::{
-    ConstraintStrings, check_variable_domain,
+    check_state_exists, check_variable_exists, sorted_map,
 };
 use crate::deprecated::bn_inference::{
     InferenceProblem, InferenceProblemEncoder, SimpleInferenceConstraint,
 };
 use crate::deprecated::smt_solver::AbstractSolver;
+use crate::deprecated::smt_solver::typed_ast::AstType;
 use crate::deprecated::smt_solver::typed_ast::TypedAst;
+use anyhow::anyhow;
 use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation, VariableId};
 use macros::InferenceConstraint;
 use std::fmt::{Debug, Display, Formatter};

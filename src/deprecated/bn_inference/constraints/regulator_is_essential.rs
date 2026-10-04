@@ -1,10 +1,12 @@
+use crate::deprecated::bn_inference::UpdateFunctionDefinition;
 use crate::deprecated::bn_inference::constraints::{check_regulator_exists, check_variable_exists};
-use crate::deprecated::bn_inference::{InferenceConstraint, InferenceProblem, InferenceProblemEncoder};
+use crate::deprecated::bn_inference::{
+    InferenceConstraint, InferenceProblem, InferenceProblemEncoder,
+};
 use crate::deprecated::smt_solver::AbstractBoundedIntSolver;
 use crate::deprecated::smt_solver::typed_ast::AstType;
-use anyhow::anyhow;
-use crate::deprecated::bn_inference::UpdateFunctionDefinition;
 use crate::deprecated::smt_solver::typed_ast::TypedAst;
+use anyhow::anyhow;
 use biodivine_lib_param_bn::{RegulatoryGraph, VariableId};
 use log::info;
 use std::collections::HashMap;

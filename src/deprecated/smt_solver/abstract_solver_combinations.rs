@@ -7,7 +7,9 @@
 // - monotone + bounded int + optimize
 // Implementation "specificity" should be `monotone < bounded int < optimize`.
 
-use crate::deprecated::smt_solver::{AbstractBoundedIntSolver, AbstractMonotoneSolver, AbstractOptimizeSolver};
+use crate::deprecated::smt_solver::{
+    AbstractBoundedIntSolver, AbstractMonotoneSolver, AbstractOptimizeSolver,
+};
 
 /// Trait that can be used as a placeholder for `AbstractOptimizeSolver + AbstractMonotoneSolver`.
 pub trait AbstractMonotoneOptimizeSolver: AbstractOptimizeSolver + AbstractMonotoneSolver {}

@@ -1,10 +1,10 @@
+use crate::deprecated::bn_inference::UpdateFunctionDefinition;
 use crate::deprecated::bn_inference::constraints::check_state_exists;
+use crate::deprecated::bn_inference::constraints::check_variable_name_exists;
 use crate::deprecated::bn_inference::{InferenceProblem, InferenceProblemEncoder};
 use crate::deprecated::smt_solver::typed_ast::TypedAst;
 use crate::deprecated::smt_solver::{AbstractSolver, extract_specific_function_applications};
 use anyhow::anyhow;
-use crate::deprecated::bn_inference::UpdateFunctionDefinition;
-use crate::deprecated::bn_inference::constraints::check_variable_name_exists;
 use biodivine_lib_param_bn::VariableId;
 use linked_hash_set::LinkedHashSet;
 use regex::Regex;

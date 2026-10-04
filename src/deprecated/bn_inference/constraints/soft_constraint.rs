@@ -1,10 +1,10 @@
 use crate::deprecated::bn_inference::SimpleInferenceConstraint;
 use crate::deprecated::bn_inference::constraints::ConstraintStrings;
-use crate::deprecated::smt_solver::AbstractOptimizeSolver;
-use anyhow::Error;
 use crate::deprecated::bn_inference::{
     InferenceConstraint, InferenceProblem, InferenceProblemEncoder,
 };
+use crate::deprecated::smt_solver::AbstractOptimizeSolver;
+use anyhow::Error;
 use biodivine_lib_param_bn::ModelAnnotation;
 use log::info;
 use num_rational::BigRational;

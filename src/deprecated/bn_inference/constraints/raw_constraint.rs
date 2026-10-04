@@ -1,7 +1,7 @@
 use crate::deprecated::bn_inference::SimpleInferenceConstraint;
+use crate::deprecated::bn_inference::{InferenceProblem, InferenceProblemEncoder};
 use crate::deprecated::smt_solver::AbstractSolver;
 use anyhow::Error;
-use crate::deprecated::bn_inference::{InferenceProblem, InferenceProblemEncoder};
 use macros::InferenceConstraint;
 use z3::ast::Bool;
 
