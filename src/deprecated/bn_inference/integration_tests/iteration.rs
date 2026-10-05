@@ -1,12 +1,8 @@
 use crate::deprecated::bn_inference::InferenceProblemIterator;
 use crate::deprecated::bn_inference::constraints::StateIsFixedPoint;
-use crate::deprecated::bn_inference::constraints::{
-    CmpOp, ComparedValue, ValueComparison,
-};
+use crate::deprecated::bn_inference::constraints::{CmpOp, ComparedValue, ValueComparison};
 use crate::deprecated::bn_inference::integration_tests::build_test_solver;
-use crate::deprecated::bn_inference::{
-    BlockingAtom, InferenceProblem, InferenceProblemEncoder,
-};
+use crate::deprecated::bn_inference::{BlockingAtom, InferenceProblem, InferenceProblemEncoder};
 use biodivine_lib_param_bn::BooleanNetwork;
 use std::collections::{BTreeMap, HashSet};
 

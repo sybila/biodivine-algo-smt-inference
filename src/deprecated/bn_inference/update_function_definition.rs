@@ -1,5 +1,5 @@
-use crate::deprecated::smt_solver::AbstractSolver;
 use crate::deprecated::bn_inference::InferenceProblem;
+use crate::deprecated::smt_solver::AbstractSolver;
 use biodivine_lib_param_bn::{FnUpdate, VariableId};
 use z3::FuncDecl;
 

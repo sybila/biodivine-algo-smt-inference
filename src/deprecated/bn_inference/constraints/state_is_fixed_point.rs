@@ -1,5 +1,9 @@
-use crate::deprecated::bn_inference::constraints::{ConstraintStrings, check_state_exists, sorted_map};
-use crate::deprecated::bn_inference::{InferenceProblem, InferenceProblemEncoder, SimpleInferenceConstraint};
+use crate::deprecated::bn_inference::constraints::{
+    ConstraintStrings, check_state_exists, sorted_map,
+};
+use crate::deprecated::bn_inference::{
+    InferenceProblem, InferenceProblemEncoder, SimpleInferenceConstraint,
+};
 use crate::deprecated::smt_solver::AbstractSolver;
 use anyhow::Error;
 use biodivine_lib_param_bn::ModelAnnotation;

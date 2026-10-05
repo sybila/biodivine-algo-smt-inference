@@ -1,4 +1,6 @@
-use biodivine_algo_smt_inference::deprecated::bn_inference::constraints::{StateIsFixedPoint, ValueComparison};
+use biodivine_algo_smt_inference::deprecated::bn_inference::constraints::{
+    StateIsFixedPoint, ValueComparison,
+};
 use biodivine_algo_smt_inference::deprecated::bn_inference::{
     BlockingAtom, InferenceProblem, InferenceProblemEncoder, InferenceProblemIterator,
 };
