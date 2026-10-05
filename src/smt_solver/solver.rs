@@ -17,7 +17,7 @@ pub struct Solver {
     /// List of solver extensions. The order of extensions is important, because it changes
     /// the order in which asserts are enforced and which models are accepted/rejected.
     extensions: Vec<DynSolverExtension>,
-    /// Internal storage for remembering soft constraints (Z3 cannot give us this back).
+    /// Internal storage for remembering asserted soft constraints (Z3 cannot give us this back).
     soft_constraints: Vec<(Bool, u32, BigRational)>,
     /// Internal storage for remembering hard constraints (we can request this from Z3, but it
     /// might be useful to have a local copy).
@@ -78,7 +78,12 @@ impl Solver {
         &self.inner
     }
 
-    /// Iterate over all hard assertions that are enforced by this solver.
+    /// Iterate over all soft assertions that are enforced by this solver.
+    ///
+    /// # Note
+    ///
+    /// This includes all soft constraints that were added to the solver with [`Solver::assert_soft`],
+    /// regardless of the soft constraint strategy.
     pub fn soft_constraints(&self) -> impl Iterator<Item = &(Bool, u32, BigRational)> {
         self.soft_constraints.iter()
     }
@@ -101,6 +106,8 @@ impl Solver {
     /// "partially applied". It was seen by the inner solver and possibly some extensions,
     /// but not all of them.
     pub fn assert(&mut self, formula: &Bool) -> anyhow::Result<()> {
+        self.hard_constraints.push(formula.clone());
+
         // Phase 1: Actually apply the assertion.
         match self.inner.as_ref() {
             Either::Left(solver) => solver.assert(formula),
@@ -129,9 +136,12 @@ impl Solver {
         class: u32,
         weight: &BigRational,
     ) -> anyhow::Result<()> {
+        // Add the soft constraint to the internal storage regardless of the strategy.
+        self.soft_constraints
+            .push((formula.clone(), class, weight.clone()));
+
         // Phase 1: Depending on the soft constraint strategy, apply the assertion as
         // hard/soft/ignored.
-
         match self.soft_constraint_strategy {
             SoftConstraintStrategy::FORBIDDEN => {
                 bail!("This solver does not allow soft constraints")
