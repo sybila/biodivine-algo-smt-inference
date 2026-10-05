@@ -5,7 +5,7 @@ use std::fmt::Debug;
 use z3::Model;
 use z3::ast::Bool;
 
-/// An interface that can be used to extend the functionality of [`Solver`].
+/// An interface that can be used to extend the functionality of [`crate::smt_solver::Solver`].
 ///
 /// This is typically used to enforce additional properties, such as monotonicity, integer bounds,
 /// or cube-based specifications of uninterpreted functions. However, it can also be used to
@@ -40,7 +40,7 @@ pub trait SolverExtension: Downcast + Debug {
     }
 
     /// Called for *every* soft assertion added to the solver. Note that depending on the chosen
-    /// [`SoftConstraintStrategy`], the solver may not actually enforce the `class` and `weight`
+    /// [`crate::smt_solver::SoftConstraintStrategy`], the solver may not actually enforce the `class` and `weight`
     /// of the assertion. However, these are still recorded.
     ///
     /// See also [`SolverExtension::on_assert`].
@@ -53,7 +53,7 @@ pub trait SolverExtension: Downcast + Debug {
         Ok(())
     }
 
-    /// Called after available assertions have been added to the [`Solver`], right before next
+    /// Called after available assertions have been added to the [`crate::smt_solver::Solver`], right before next
     /// check call is supposed to be issued. Can return new assertions that need to be
     /// incorporated into the solver before check can be called.
     ///
