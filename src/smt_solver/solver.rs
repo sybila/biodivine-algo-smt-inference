@@ -146,7 +146,7 @@ impl Solver {
             SoftConstraintStrategy::FORBIDDEN => {
                 bail!("This solver does not allow soft constraints")
             }
-            SoftConstraintStrategy::IGNORED => return Ok(()),
+            SoftConstraintStrategy::IGNORED => {} // Do nothing (but do not return yet so that the extension can still react to the assertion)
             SoftConstraintStrategy::HARD => match self.inner.as_ref() {
                 Either::Left(solver) => solver.assert(formula),
                 Either::Right(solver) => solver.assert(formula),
