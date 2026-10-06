@@ -8,7 +8,7 @@ use z3::{FuncDecl, SortKind};
 
 /// Solver extension that tracks uninterpreted `Int` functions (including zero-arity constants)
 /// and eagerly asserts that each observed application stays within a declared `[min, max]` domain.
-/// 
+///
 /// TODO: No bounds for occurances under quantifiers are asserted. Is that correct?
 #[derive(Debug)]
 pub struct BoundedIntExtension {
@@ -167,7 +167,7 @@ impl SolverExtension for BoundedIntExtension {
         _weight: &num_rational::BigRational,
     ) -> anyhow::Result<()> {
         // TODO: Add conditional bound assertions for soft assertions instead?
-        //       Currently, even if the soft assertion strategy is `IGNORED`, the occurrences in 
+        //       Currently, even if the soft assertion strategy is `IGNORED`, the occurrences in
         //       the formula still gets hard bounds asserted.
         self.on_assert(formula)
     }
