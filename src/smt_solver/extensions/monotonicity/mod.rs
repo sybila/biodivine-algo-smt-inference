@@ -2,9 +2,11 @@ use crate::smt_solver::SolverExtension;
 use downcast_rs::impl_downcast;
 
 mod monotonicity_constraint;
+mod quantified_aggregated_monotonicity;
 mod quantified_individual_monotonicity;
 
 pub use monotonicity_constraint::{FunctionMonotonicity, MonotonicityConstraint};
+pub use quantified_aggregated_monotonicity::QuantifiedAggregatedMonotonicity;
 pub use quantified_individual_monotonicity::QuantifiedIndividualMonotonicity;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
