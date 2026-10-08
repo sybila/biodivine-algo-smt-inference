@@ -1,45 +1,47 @@
+use super::function_monotonicity_registry::FunctionMonotonicityRegistry;
 use crate::smt_solver::extensions::monotonicity::{
     FunctionMonotonicity, Monotonicity, MonotonicityConstraint, MonotonicityExtension,
 };
-use anyhow::bail;
 use biodivine_algo_smt_inference::deprecated::smt_solver::extract_function_type_signature;
 use biodivine_algo_smt_inference::deprecated::smt_solver::typed_ast::{
     AstType, MapDynAst, TypedAst,
 };
 use biodivine_algo_smt_inference::smt_solver::SolverExtension;
-use std::collections::BTreeMap;
 use z3::FuncDecl;
 use z3::ast::{Bool, forall_const};
 
 #[derive(Debug)]
 pub struct QuantifiedIndividualMonotonicity {
-    // List of all monotonicity constraints that should be applied.
-    constraints: BTreeMap<String, FunctionMonotonicity>,
+    // Responsible for storing and managing the function monotonicity specifications.
+    registry: FunctionMonotonicityRegistry,
     // If true, use a simplified encoding for Boolean arguments; default should be true.
     pub optimize_boolean_quantifiers: bool,
-    // Indicates that constraints have been applied and adding new ones is no longer possible.
-    applied: bool,
 }
 
 impl QuantifiedIndividualMonotonicity {
-    /// Create quantified formulas that enforce every marked argument of a constraint,
-    /// one formula per monotone function argument.
+    /// Create a list of quantified formulas that enforce monotonicity for every marked argument
+    /// of a given function, one formula per monotone function argument.
     fn mk_monotonicity_constraints_per_function(
-        &self,
-        constraint: &FunctionMonotonicity,
+        optimize_boolean_quantifiers: bool,
+        fn_monotonicity_data: &FunctionMonotonicity,
     ) -> anyhow::Result<Vec<Bool>> {
-        constraint
+        fn_monotonicity_data
             .monotone_arguments()
             .iter()
             .map(|(&arg_index, &monotonicity)| {
-                self.mk_single_argument_constraint(constraint.symbol(), arg_index, monotonicity)
+                Self::mk_single_argument_constraint(
+                    optimize_boolean_quantifiers,
+                    fn_monotonicity_data.symbol(),
+                    arg_index,
+                    monotonicity,
+                )
             })
             .collect()
     }
 
-    /// Create a quantified formula that enforces monotonicity of one argument.
+    /// Create a quantified formula that enforces monotonicity of one argument of a given function.
     fn mk_single_argument_constraint(
-        &self,
+        optimize_boolean_quantifiers: bool,
         symbol: &FuncDecl,
         arg_index: usize,
         monotonicity: Monotonicity,
@@ -55,7 +57,7 @@ impl QuantifiedIndividualMonotonicity {
             .map(|(i, it)| it.new_const(format!("arg_{}", i)))
             .collect();
 
-        if domain[arg_index] == AstType::Bool && self.optimize_boolean_quantifiers {
+        if domain[arg_index] == AstType::Bool && optimize_boolean_quantifiers {
             // If the argument is a Bool, we can build a slightly more optimized encoding:
             // Positive: `forall args: f(args[i=0]) <= f(args[i=1])`
             // Negative: `forall args: f(args[i=0]) >= f(args[i=1])`
@@ -115,48 +117,31 @@ impl QuantifiedIndividualMonotonicity {
 impl Default for QuantifiedIndividualMonotonicity {
     fn default() -> Self {
         QuantifiedIndividualMonotonicity {
-            constraints: BTreeMap::new(),
+            registry: FunctionMonotonicityRegistry::default(),
             optimize_boolean_quantifiers: true,
-            applied: false,
         }
     }
 }
 
 impl MonotonicityExtension for QuantifiedIndividualMonotonicity {
     fn register_monotonicity(&mut self, constraint: MonotonicityConstraint) -> anyhow::Result<()> {
-        if self.applied {
-            bail!("Monotonicity constraint has already been applied; Can't register new ones");
-        }
-
-        let name = constraint.name().to_string();
-        let arg_index = constraint.arg_index();
-        let monotonicity = constraint.monotonicity();
-        if !self.constraints.contains_key(&name) {
-            self.constraints.insert(
-                name.clone(),
-                FunctionMonotonicity::new_unmarked(constraint.into_symbol())?,
-            );
-        }
-        self.constraints
-            .get_mut(&name)
-            .expect("monotonicity spec must exist after insert")
-            .set_monotonicity(arg_index, monotonicity)?;
-        Ok(())
+        self.registry.register(constraint)
     }
 }
 
 impl SolverExtension for QuantifiedIndividualMonotonicity {
     fn pre_check(&mut self) -> anyhow::Result<Vec<Bool>> {
-        if self.applied {
-            // If already applied, don't do anything.
+        if !self.registry.freeze() {
             return Ok(vec![]);
-        };
+        }
 
-        self.applied = true;
-
+        let optimize_boolean_quantifiers = self.optimize_boolean_quantifiers;
         let mut formulas = Vec::new();
-        for constraint in self.constraints.values() {
-            formulas.extend(self.mk_monotonicity_constraints_per_function(constraint)?);
+        for constraint in self.registry.function_data() {
+            formulas.extend(Self::mk_monotonicity_constraints_per_function(
+                optimize_boolean_quantifiers,
+                constraint,
+            )?);
         }
         Ok(formulas)
     }
@@ -164,68 +149,16 @@ impl SolverExtension for QuantifiedIndividualMonotonicity {
 
 #[cfg(test)]
 mod test {
-    use crate::smt_solver::extensions::monotonicity::{
-        MonotonicityConstraint, MonotonicityExtension, QuantifiedIndividualMonotonicity,
-    };
-    use crate::smt_solver::{SoftConstraintStrategy, Solver};
-    use z3::ast::Bool;
-    use z3::{FuncDecl, Sort};
+    use super::QuantifiedIndividualMonotonicity;
+    use crate::smt_solver::extensions::monotonicity::test_setup;
 
     #[test]
     fn test_simple_sat() -> anyhow::Result<()> {
-        fn mk_f() -> FuncDecl {
-            let bool_sort = Sort::bool();
-            FuncDecl::new("f", &[&bool_sort, &bool_sort], &bool_sort)
-        }
-
-        let tt = Bool::from_bool(true);
-        let ff = Bool::from_bool(false);
-
-        let mut extension = QuantifiedIndividualMonotonicity::default();
-        extension.register_monotonicity(MonotonicityConstraint::new(mk_f(), 0, true)?)?;
-        extension.register_monotonicity(MonotonicityConstraint::new(mk_f(), 1, false)?)?;
-
-        let mut solver = Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![Box::new(extension)]);
-
-        let f_0_0 = mk_f().apply(&[&ff, &ff]);
-        let f_1_1 = mk_f().apply(&[&tt, &tt]);
-
-        // Monotone options: x0 & !x1, x0 | !x1, x0, !x1
-        solver.assert(&f_0_0.ne(f_1_1))?;
-
-        assert!(solver.check()?.is_some());
-        Ok(())
+        test_setup::assert_simple_sat::<QuantifiedIndividualMonotonicity>()
     }
 
     #[test]
     fn test_simple_not_sat() -> anyhow::Result<()> {
-        fn mk_f() -> FuncDecl {
-            let bool_sort = Sort::bool();
-            FuncDecl::new("f", &[&bool_sort, &bool_sort], &bool_sort)
-        }
-
-        let tt = Bool::from_bool(true);
-        let ff = Bool::from_bool(false);
-
-        let mut extension = QuantifiedIndividualMonotonicity::default();
-        extension.register_monotonicity(MonotonicityConstraint::new(mk_f(), 0, true)?)?;
-        extension.register_monotonicity(MonotonicityConstraint::new(mk_f(), 1, false)?)?;
-
-        let mut solver = Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![Box::new(extension)]);
-
-        let f_0_0 = mk_f().apply(&[&ff, &ff]);
-        let f_1_0 = mk_f().apply(&[&tt, &ff]);
-        let f_0_1 = mk_f().apply(&[&ff, &tt]);
-        let f_1_1 = mk_f().apply(&[&tt, &tt]);
-
-        // Without monotonicity, this is satisfied by, for example, |, but with monotonicity,
-        // there is no valid option.
-        solver.assert(&f_0_0.ne(f_1_1))?;
-        solver.assert(&f_0_0.ne(f_0_1))?;
-        solver.assert(&f_0_0.ne(f_1_0))?;
-
-        let model = solver.check()?;
-        assert!(model.is_none(), "Model: {model:?}");
-        Ok(())
+        test_setup::assert_simple_not_sat::<QuantifiedIndividualMonotonicity>()
     }
 }

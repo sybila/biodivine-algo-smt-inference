@@ -1,6 +1,7 @@
 use crate::smt_solver::SolverExtension;
 use downcast_rs::impl_downcast;
 
+mod function_monotonicity_registry;
 mod monotonicity_constraint;
 mod quantified_aggregated_monotonicity;
 mod quantified_individual_monotonicity;
@@ -20,13 +21,16 @@ pub enum Monotonicity {
 pub trait MonotonicityExtension: SolverExtension {
     /// Register a new [`MonotonicityConstraint`].
     ///
-    /// Duplicate registration should be ignored. Conflicting registrations (e.g., `f` is both
-    /// positively and negatively monotone) are allowed, but are typically not useful in practice.
+    /// Duplicate registration of the same polarity is ignored. Conflicting polarities on the
+    /// same argument (e.g., `f` is both positively and negatively monotone in `i`) are rejected
+    /// by the current implementations.
     ///
     /// Note that adding new constraints *after* some assertions have already been applied
     /// is not generally allowed because the extension may not be able to retroactively apply
     /// monotonicity to previous function applications. However, it is up to the extension
     /// implementation to explicitly enforce this rule.
+    ///
+    /// TODO: Potentially allow the conflicting monotonicity constraints to be registered.
     ///
     /// TODO: To be fair I am not sure what the argument type should actually be. Maybe MonotonicityConstraint
     ///       is well suited for this, maybe not, we'll see.
@@ -36,3 +40,6 @@ pub trait MonotonicityExtension: SolverExtension {
 impl_downcast!(MonotonicityExtension);
 
 pub type DynMonotonicityExtension = Box<dyn MonotonicityExtension>;
+
+#[cfg(test)]
+pub(crate) mod test_setup;
