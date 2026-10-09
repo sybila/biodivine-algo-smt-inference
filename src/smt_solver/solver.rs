@@ -25,6 +25,8 @@ pub struct Solver {
 }
 
 // TODO: We should add logging to this.
+// TODO: We should add an option to reinitialize the solver after each check iteration (as we had for
+//       lazy monotonicity before).
 impl Solver {
     // TODO:
     //  Eventually, I would turn this into a builder; We will probably be adding other

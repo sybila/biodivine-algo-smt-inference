@@ -1,12 +1,14 @@
+use crate::deprecated::smt_solver::model_eval_int_function;
 use crate::deprecated::smt_solver::typed_ast::TypedAst;
 use crate::smt_solver::extensions::monotonicity::Monotonicity;
 use crate::smt_solver::utils::check_is_supported_scalar;
 use anyhow::bail;
+use linked_hash_set::LinkedHashSet;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
-use z3::FuncDecl;
 use z3::ast::Bool;
+use z3::{FuncDecl, Model};
 
 /// Prescribes that a specific uninterpreted function must be either positively or negatively
 /// monotone in one of its arguments.
@@ -334,6 +336,65 @@ impl FunctionMonotonicity {
         }
 
         true
+    }
+
+    /// Check usages of this function in the given `model`. If the usages are not monotonic,
+    /// lazily generate the monotonicity lemmas necessary to prevent these breaking cases
+    /// in future models.
+    pub fn generate_broken_monotonicity_lemmas(
+        &self,
+        model: &Model,
+        occurrences: &LinkedHashSet<TypedAst>,
+    ) -> Vec<Bool> {
+        let mut created_lemmas = Vec::new();
+
+        // First, build a table which holds the evaluated arguments and their output for each
+        // known function application.
+        let mut table: BTreeMap<u32, BTreeMap<Vec<u32>, Vec<TypedAst>>> = BTreeMap::new();
+
+        for app in occurrences.iter() {
+            let (args, output) = model_eval_int_function(app, model);
+            let output_grouped_rows = table.entry(output).or_default();
+            let row_applications = output_grouped_rows.entry(args).or_default();
+            row_applications.push(app.clone());
+        }
+
+        // Second, for all inputs that generate value `H`, check all inputs that generate value
+        // `L` s.t. `L < H`. Some of these input pairs could be breaking monotonicity, assuming
+        // we can show that `L` is a "greater" input vector than `H`.
+
+        for (high_output, high_occurrences) in table.iter() {
+            for (low_output, low_occurrences) in table.iter() {
+                if low_output >= high_output {
+                    // Only compare occurrences that produce `high_output` with all occurrences
+                    // that produce a smaller `low_output` value.
+                    continue;
+                }
+
+                for (high_row, high_applications) in high_occurrences.iter() {
+                    for (low_row, low_applications) in low_occurrences.iter() {
+                        // If the low input vector is greater than the high input vector,
+                        // we have monotonicity violation, because input(low) >= input(high),
+                        // but output(low) < output(high). We need to assert that all
+                        // occurrences that resulted in these contradictory observations
+                        // are handled properly.
+                        if self.is_greater_input_vector(low_row, high_row) {
+                            for low_app in low_applications {
+                                for high_app in high_applications {
+                                    let lemma =
+                                        self.mk_monotonicity_lemma(high_app, low_app).expect(
+                                            "Unreachable: The lemma must exist if it is violated.",
+                                        );
+                                    created_lemmas.push(lemma);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        created_lemmas
     }
 }
 

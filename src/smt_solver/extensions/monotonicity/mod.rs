@@ -5,6 +5,7 @@ mod function_monotonicity_registry;
 mod monotonicity_constraint;
 
 mod instantiated_eager_monotonicity;
+mod instantiated_lazy_monotonicity;
 mod quantified_aggregated_monotonicity;
 mod quantified_individual_monotonicity;
 
@@ -14,6 +15,7 @@ pub use monotonicity_constraint::{FunctionMonotonicity, MonotonicityConstraint};
 
 // Solver extensions dealing with monotonicity
 pub use instantiated_eager_monotonicity::InstantiatedEagerMonotonicity;
+pub use instantiated_lazy_monotonicity::InstantiatedLazyMonotonicity;
 pub use quantified_aggregated_monotonicity::QuantifiedAggregatedMonotonicity;
 pub use quantified_individual_monotonicity::QuantifiedIndividualMonotonicity;
 
