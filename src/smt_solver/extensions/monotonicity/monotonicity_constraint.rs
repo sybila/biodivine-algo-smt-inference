@@ -1,3 +1,4 @@
+use crate::deprecated::smt_solver::typed_ast::TypedAst;
 use crate::smt_solver::extensions::monotonicity::Monotonicity;
 use crate::smt_solver::utils::check_is_supported_scalar;
 use anyhow::bail;
@@ -5,6 +6,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use z3::FuncDecl;
+use z3::ast::Bool;
 
 /// Prescribes that a specific uninterpreted function must be either positively or negatively
 /// monotone in one of its arguments.
@@ -244,6 +246,94 @@ impl FunctionMonotonicity {
     /// TODO: We might want to turn this off in release mode if it turns out to affect performance?
     pub fn check_compatibility(&self, other: &FunctionMonotonicity) {
         check_same_name_compatible(&self.name, &self.symbol, &other.name, &other.symbol);
+    }
+}
+
+/// Motonicity lemma creation logic used by both eager and lazy instantiated monotonicity solvers.
+/// TODO: Perhaps move elsewhere later...
+impl FunctionMonotonicity {
+    /// Make a lemma which states that for the two applications of this function,
+    /// the argument monotonicity properties stored in this [`FunctionMonotonicityData`] must hold.
+    pub fn mk_monotonicity_lemma(&self, app1: &TypedAst, app2: &TypedAst) -> Option<Bool> {
+        assert!(app1.as_dyn_ref().is_app());
+        assert!(app2.as_dyn_ref().is_app());
+        assert_eq!(
+            app1.as_dyn_ref().decl().name(),
+            app2.as_dyn_ref().decl().name()
+        );
+        assert_eq!(app1.as_dyn_ref().decl().name(), self.name);
+
+        let app1_args = app1
+            .typed_children()
+            .expect("Correctness violation: Invalid argument types.");
+        let app2_args = app2
+            .typed_children()
+            .expect("Correctness violation: Invalid argument types.");
+
+        let assumptions = app1_args
+            .into_iter()
+            .zip(app2_args)
+            .enumerate()
+            .filter(|(_, (arg1, arg2))| *arg1 != *arg2)
+            .map(|(i, (arg1, arg2))| {
+                match self.monotone_arguments.get(&i) {
+                    Some(Monotonicity::Positive) => arg1.le(&arg2), // arg1 <= arg2
+                    Some(Monotonicity::Negative) => arg2.le(&arg1), // arg1 >= arg2
+                    None => arg1.eq(&arg2),                         // arg1 == arg2
+                }
+                .unwrap_or_else(|_| unreachable!("`arg1` and `arg2` always have the same type"))
+            })
+            .collect::<Vec<_>>();
+
+        if !assumptions.is_empty() {
+            let comparison = app1.le(app2).unwrap_or_else(|_e| {
+                unreachable!("`app1` and `app2` always have the same type.");
+            });
+
+            Some(Bool::and(&assumptions).implies(&comparison))
+        } else {
+            None
+        }
+    }
+
+    /// Returns true if `left` is a "greater" input vector than `right` with respect to
+    /// input monotonicity. The method also returns false if the vectors are incomparable.
+    ///
+    /// The method uses information about argument monotonicity stored
+    /// in this [`FunctionMonotonicityData`].
+    pub fn is_greater_input_vector(&self, left: &[u32], right: &[u32]) -> bool {
+        for i in 0..self.symbol.arity() {
+            let left_arg = left[i];
+            let right_arg = right[i];
+            if left_arg == right_arg {
+                // Left can only be lesser based on arguments that have different values.
+                continue;
+            }
+
+            match self.monotone_arguments.get(&i) {
+                None => {
+                    // If the input vectors differ in a non-monotonic input, they are
+                    // incomparable, therefore, left is not "greater".
+                    return false;
+                }
+                Some(Monotonicity::Positive) => {
+                    // The left input needs to be higher or equal for the left
+                    // input vector to be considered "greater".
+                    if left_arg < right_arg {
+                        return false;
+                    }
+                }
+                Some(Monotonicity::Negative) => {
+                    // Reversed: Left needs to be lower or equal for the left
+                    // input vector to be considered "greater".
+                    if left_arg > right_arg {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        true
     }
 }
 

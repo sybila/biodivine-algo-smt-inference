@@ -1,3 +1,4 @@
+use crate::smt_solver::extensions::FunctionName;
 use crate::smt_solver::extensions::monotonicity::{FunctionMonotonicity, MonotonicityConstraint};
 use anyhow::bail;
 use std::collections::BTreeMap;
@@ -7,8 +8,8 @@ use std::collections::BTreeMap;
 ///
 /// This can be used by both quantified monotonicity solver extensions.
 #[derive(Debug, Default)]
-pub(super) struct FunctionMonotonicityRegistry {
-    function_data: BTreeMap<String, FunctionMonotonicity>,
+pub struct FunctionMonotonicityRegistry {
+    function_data: BTreeMap<FunctionName, FunctionMonotonicity>,
     frozen: bool,
 }
 
@@ -55,5 +56,9 @@ impl FunctionMonotonicityRegistry {
     /// Iterate over accumulated function monotonicity data.
     pub fn function_data(&self) -> impl Iterator<Item = &FunctionMonotonicity> {
         self.function_data.values()
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.function_data.contains_key(name)
     }
 }

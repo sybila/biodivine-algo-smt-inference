@@ -1,5 +1,6 @@
 use crate::deprecated::smt_solver::extract_int_functions;
 use crate::smt_solver::SolverExtension;
+use crate::smt_solver::extensions::FunctionName;
 use anyhow::{anyhow, bail};
 use linked_hash_set::LinkedHashSet;
 use std::collections::BTreeMap;
@@ -15,13 +16,13 @@ pub struct BoundedIntExtension {
     /// Indicates whether it is allowed to use undeclared functions. If `false`, every `Int`
     /// uninterpreted function has to be declared before first use.
     allow_undeclared: bool,
-    declarations: BTreeMap<String, Option<(u32, u32)>>,
+    declarations: BTreeMap<FunctionName, Option<(u32, u32)>>,
     /// Occurrences of a function for which the bounds are already asserted,
     /// meaning there is no need to repeat the assertion.
-    occurrences_asserted: BTreeMap<String, LinkedHashSet<Int>>,
+    occurrences_asserted: BTreeMap<FunctionName, LinkedHashSet<Int>>,
     /// Occurrences of a function for which the bounds were not yet asserted,
     /// meaning there is a need to assert the bounds before the next check.
-    occurrences_to_assert: BTreeMap<String, LinkedHashSet<Int>>,
+    occurrences_to_assert: BTreeMap<FunctionName, LinkedHashSet<Int>>,
 }
 
 impl BoundedIntExtension {
@@ -168,7 +169,7 @@ impl SolverExtension for BoundedIntExtension {
     ) -> anyhow::Result<()> {
         // TODO: Add conditional bound assertions for soft assertions instead?
         //       Currently, even if the soft assertion strategy is `IGNORED`, the occurrences in
-        //       the formula still gets hard bounds asserted.
+        //       the formula still gets hard bounds asserted (which is still correct but maybe inefficient).
         self.on_assert(formula)
     }
 }
