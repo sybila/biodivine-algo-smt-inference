@@ -255,7 +255,7 @@ impl FunctionMonotonicity {
 /// TODO: Perhaps move elsewhere later...
 impl FunctionMonotonicity {
     /// Make a lemma which states that for the two applications of this function,
-    /// the argument monotonicity properties stored in this [`FunctionMonotonicityData`] must hold.
+    /// the argument monotonicity properties stored in this [`FunctionMonotonicity`] must hold.
     pub fn mk_monotonicity_lemma(&self, app1: &TypedAst, app2: &TypedAst) -> Option<Bool> {
         assert!(app1.as_dyn_ref().is_app());
         assert!(app2.as_dyn_ref().is_app());
@@ -302,7 +302,7 @@ impl FunctionMonotonicity {
     /// input monotonicity. The method also returns false if the vectors are incomparable.
     ///
     /// The method uses information about argument monotonicity stored
-    /// in this [`FunctionMonotonicityData`].
+    /// in this [`FunctionMonotonicity`].
     pub fn is_greater_input_vector(&self, left: &[u32], right: &[u32]) -> bool {
         for i in 0..self.symbol.arity() {
             let left_arg = left[i];
