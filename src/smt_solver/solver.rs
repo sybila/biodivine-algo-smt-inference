@@ -1,4 +1,4 @@
-use crate::smt_solver::{DynSolverExtension, SoftConstraintStrategy};
+use crate::smt_solver::{DynSolverExtension, SoftConstraintStrategy, SolverExtension};
 use anyhow::bail;
 use either::Either;
 use log::info;
@@ -57,6 +57,33 @@ impl Solver {
             hard_constraints: Vec::new(),
             extensions,
         }
+    }
+
+    /// Returns the list of all extensions currently registered in the solver.
+    pub fn extensions(&self) -> &[DynSolverExtension] {
+        &self.extensions
+    }
+
+    /// Reference the *first* registered extension that matches the requested type, or `None` if
+    /// no such expression is registered.
+    pub fn find_extension<T: SolverExtension>(&self) -> Option<&T> {
+        for e in self.extensions.iter() {
+            if let Some(x) = e.downcast_ref::<T>() {
+                return Some(x);
+            }
+        }
+        None
+    }
+
+    /// Mutable reference to the *first* registered extension that matches the requested type,
+    /// or `None` if no such expression is registered.
+    pub fn find_extension_mut<T: SolverExtension>(&mut self) -> Option<&mut T> {
+        for e in self.extensions.iter_mut() {
+            if let Some(x) = e.downcast_mut::<T>() {
+                return Some(x);
+            }
+        }
+        None
     }
 
     /// Returns true if this [`Solver`] is backed by [`z3::Optimize`]. Note that whether
