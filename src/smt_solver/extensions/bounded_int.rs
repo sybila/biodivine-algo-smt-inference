@@ -1,5 +1,6 @@
 use crate::deprecated::smt_solver::extract_int_functions;
 use crate::smt_solver::SolverExtension;
+use crate::smt_solver::extensions::FunctionName;
 use anyhow::{anyhow, bail};
 use linked_hash_set::LinkedHashSet;
 use std::collections::BTreeMap;
@@ -9,19 +10,27 @@ use z3::{FuncDecl, SortKind};
 /// Solver extension that tracks uninterpreted `Int` functions (including zero-arity constants)
 /// and eagerly asserts that each observed application stays within a declared `[min, max]` domain.
 ///
+/// All Int functions have to be declared using `declare_int` before first use unless `allow_undeclared`
+/// is `true`.
+///
+/// Implements the following `SolverExtension` methods:
+/// - `on_assert`: Collects new occurrences of `Int` functions.
+/// - `on_soft_assert`: Same as `on_assert` for soft assertions.
+/// - `pre_check`: Eagerly generates all bound assertions for each newly collected function occurrence.
+///
 /// TODO: No bounds for occurances under quantifiers are asserted. Is that correct?
 #[derive(Debug)]
 pub struct BoundedIntExtension {
     /// Indicates whether it is allowed to use undeclared functions. If `false`, every `Int`
     /// uninterpreted function has to be declared before first use.
     allow_undeclared: bool,
-    declarations: BTreeMap<String, Option<(u32, u32)>>,
+    declarations: BTreeMap<FunctionName, Option<(u32, u32)>>,
     /// Occurrences of a function for which the bounds are already asserted,
     /// meaning there is no need to repeat the assertion.
-    occurrences_asserted: BTreeMap<String, LinkedHashSet<Int>>,
+    occurrences_asserted: BTreeMap<FunctionName, LinkedHashSet<Int>>,
     /// Occurrences of a function for which the bounds were not yet asserted,
     /// meaning there is a need to assert the bounds before the next check.
-    occurrences_to_assert: BTreeMap<String, LinkedHashSet<Int>>,
+    occurrences_to_assert: BTreeMap<FunctionName, LinkedHashSet<Int>>,
 }
 
 impl BoundedIntExtension {
@@ -168,7 +177,7 @@ impl SolverExtension for BoundedIntExtension {
     ) -> anyhow::Result<()> {
         // TODO: Add conditional bound assertions for soft assertions instead?
         //       Currently, even if the soft assertion strategy is `IGNORED`, the occurrences in
-        //       the formula still gets hard bounds asserted.
+        //       the formula still gets hard bounds asserted (which is still correct but maybe inefficient).
         self.on_assert(formula)
     }
 }
