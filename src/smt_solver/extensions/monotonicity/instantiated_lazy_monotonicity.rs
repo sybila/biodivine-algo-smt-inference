@@ -12,8 +12,8 @@ use z3::ast::{Ast, Bool};
 
 /// Monotonicity solver extension implementing the instantiated lazy strategy.
 ///
-/// All monotonicity constraints have to be declared using `register_monotonicity` before first
-/// occurance in an assertion.
+/// All monotonicity constraints have to be declared using `register_monotonicity` before
+/// any assertion.
 ///
 /// Implements the following `SolverExtension` methods:
 /// - `on_assert`: Collects new occurrences of functions with at least one registered
