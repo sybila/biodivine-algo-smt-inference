@@ -10,6 +10,13 @@ use biodivine_algo_smt_inference::smt_solver::SolverExtension;
 use z3::FuncDecl;
 use z3::ast::{Bool, forall_const};
 
+/// Monotonicity solver extension implementing the quantified aggregated strategy.
+///
+/// All monotonicity constraints have to be declared using `register_monotonicity` before pre-check.
+///
+/// Implements the following `SolverExtension` methods:
+/// - `pre_check`: Generates quantified monotonicity formulas for each monotone argument of
+///   each function.
 #[derive(Debug)]
 pub struct QuantifiedIndividualMonotonicity {
     // Responsible for storing and managing the function monotonicity specifications.

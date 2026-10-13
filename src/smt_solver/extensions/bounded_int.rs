@@ -10,6 +10,14 @@ use z3::{FuncDecl, SortKind};
 /// Solver extension that tracks uninterpreted `Int` functions (including zero-arity constants)
 /// and eagerly asserts that each observed application stays within a declared `[min, max]` domain.
 ///
+/// All Int functions have to be declared using `declare_int` before first use unless `allow_undeclared`
+/// is `true`.
+///
+/// Implements the following `SolverExtension` methods:
+/// - `on_assert`: Collects new occurrences of `Int` functions.
+/// - `on_soft_assert`: Same as `on_assert` for soft assertions.
+/// - `pre_check`: Eagerly generates all bound assertions for each newly collected function occurrence.
+///
 /// TODO: No bounds for occurances under quantifiers are asserted. Is that correct?
 #[derive(Debug)]
 pub struct BoundedIntExtension {

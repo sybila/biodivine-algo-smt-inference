@@ -10,6 +10,17 @@ use std::collections::BTreeMap;
 use z3::Model;
 use z3::ast::{Ast, Bool};
 
+/// Monotonicity solver extension implementing the instantiated lazy strategy.
+///
+/// All monotonicity constraints have to be declared using `register_monotonicity` before first
+/// occurance in an assertion.
+///
+/// Implements the following `SolverExtension` methods:
+/// - `on_assert`: Collects new occurrences of functions with at least one registered
+///   monotonic argument.
+/// - `on_soft_assert`: Same as `on_assert` for soft assertions.
+/// - `post_check`: Generates all monotonicity lemmas that are broken by the current model.
+///
 /// TODO: There is currently no "reinitialization" for this solver extension (as we had
 ///       before with the `force_lazy_reinitialization` flag in the `InstantiatedMonotoneSolver`).
 ///       This should probably be added to the `Solver` struct directly but let's see.

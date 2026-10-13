@@ -12,6 +12,17 @@ use log::debug;
 use std::collections::BTreeMap;
 use z3::ast::{Ast, Bool};
 
+/// Monotonicity solver extension implementing the instantiated eager strategy.
+///
+/// All monotonicity constraints have to be declared using `register_monotonicity` before
+/// any assertion.
+///
+/// Implements the following `SolverExtension` methods:
+/// - `on_assert`: Collects new occurrences of functions with at least one registered
+///   monotonic argument.
+/// - `on_soft_assert`: Same as `on_assert` for soft assertions.
+/// - `pre_check`: Eagerly generates all monotonicity lemmas for each function that has
+///   at least one registered monotonic argument.
 #[derive(Debug, Default)]
 pub struct InstantiatedEagerMonotonicity {
     /// Responsible for storing and managing the function monotonicity specifications.

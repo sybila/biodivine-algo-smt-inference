@@ -7,6 +7,13 @@ use biodivine_algo_smt_inference::deprecated::smt_solver::typed_ast::TypedAst;
 use biodivine_algo_smt_inference::smt_solver::SolverExtension;
 use z3::ast::{Bool, forall_const};
 
+/// Monotonicity solver extension implementing the quantified aggregated strategy.
+///
+/// All monotonicity constraints have to be declared using `register_monotonicity` before pre-check.
+///
+/// Implements the following `SolverExtension` methods:
+/// - `pre_check`: Generates one quantified monotonicity formula for each function that has
+///   at least one registered monotonic argument.
 #[derive(Debug, Default)]
 pub struct QuantifiedAggregatedMonotonicity {
     // Responsible for storing and managing the function monotonicity specifications.
