@@ -265,15 +265,18 @@ impl Solver {
 
     /// Runs the "full solver check", including all solver extension effects.
     ///
-    /// Note that compared to the internal Z3 API, this method either directly returns a [`Model`],
-    /// or `None` if the query is not satisfiable (after extensions are applied). Currently, this
-    /// makes the most sense because we are not using the "unknown" result in any way, and we have
-    /// to construct the [`Model`] instance every time to perform the post-check anyway.
+    /// Returns `Ok(Some(model))` if SAT (after extensions accept the model), `Ok(None)` if
+    /// UNSAT, and `Err` if an extension fails or Z3 returns [`SatResult::Unknown`].
     ///
     /// # Errors
     ///
-    /// The method can fail if any extension fails during the pre-check or post-check phases. In
-    /// such case, the solver is in an inconsistent state and cannot be used anymore.
+    /// The method can fail if any extension fails during the pre-check or post-check phases, or
+    /// if Z3 returns `UNKNOWN`. In the extension-failure case, the solver is in an inconsistent
+    /// state and cannot be used anymore.
+    ///
+    /// TODO: A three-valued `CheckResult { Sat(Model), Unsat, Unknown }` is still possible, with
+    /// `Err` reserved for extension failures. Prefer that if we later need to print `?` or
+    /// distinguish "Z3 gave up" (solver still usable) from "extension left the solver invalid".
     pub fn check(&mut self) -> anyhow::Result<Option<Model>> {
         loop {
             // Phase 1: Apply pre-check until "fixed point" (all extensions introduced all
@@ -292,8 +295,20 @@ impl Solver {
                     return Ok(None);
                 }
                 SatResult::Unknown => {
-                    info!("Z3 returned `UNKNOWN`. Terminating as UNSAT.");
-                    return Ok(None);
+                    let reason = match self.inner.as_ref() {
+                        Either::Left(solver) => solver.get_reason_unknown(),
+                        Either::Right(optimize) => optimize.get_reason_unknown(),
+                    };
+                    match reason {
+                        Some(reason) => {
+                            info!("Z3 returned `UNKNOWN`: {reason}");
+                            bail!("Z3 returned UNKNOWN: {reason}");
+                        }
+                        None => {
+                            info!("Z3 returned `UNKNOWN`.");
+                            bail!("Z3 returned UNKNOWN");
+                        }
+                    }
                 }
                 SatResult::Sat => {
                     info!("Z3 returned `Sat`. Proceeding to post-check.");
