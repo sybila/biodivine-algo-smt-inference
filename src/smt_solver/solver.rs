@@ -3,7 +3,7 @@ use anyhow::bail;
 use either::Either;
 use log::info;
 use num_rational::BigRational;
-use z3::ast::Bool;
+use z3::ast::{Bool, Dynamic};
 use z3::{Model, SatResult, Symbol};
 
 /// Internal abstraction wrapping either [`z3::Solver`] or [`z3::Optimize`] depending on
@@ -115,6 +115,48 @@ impl Solver {
     /// break internal invariants of the solver or its extensions.*
     pub fn inner(&self) -> &Either<z3::Solver, z3::Optimize> {
         &self.inner
+    }
+
+    /// Lower bound of the `objective_id`-th optimization objective, if this solver is backed
+    /// by [`z3::Optimize`] ([`SoftConstraintStrategy::ENFORCED`]). Returns `None` for the
+    /// plain [`z3::Solver`] backend.
+    pub fn get_lower(&self, objective_id: u32) -> Option<Dynamic> {
+        match self.inner.as_ref() {
+            Either::Left(_) => None,
+            Either::Right(optimize) => optimize.get_lower(objective_id),
+        }
+    }
+
+    /// Upper bound of the `objective_id`-th optimization objective, if this solver is backed
+    /// by [`z3::Optimize`] ([`SoftConstraintStrategy::ENFORCED`]). Returns `None` for the
+    /// plain [`z3::Solver`] backend.
+    pub fn get_upper(&self, objective_id: u32) -> Option<Dynamic> {
+        match self.inner.as_ref() {
+            Either::Left(_) => None,
+            Either::Right(optimize) => optimize.get_upper(objective_id),
+        }
+    }
+
+    /// Register a callback invoked for incremental models during optimization.
+    /// Delegates to [`z3::Optimize::set_model_handler`]. Only one handler can be registered.
+    ///
+    /// Available only when [`SoftConstraintStrategy::ENFORCED`] is selected (and the inner
+    /// solver is [`z3::Optimize`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for any non-`ENFORCED` strategy, rather than silently accepting a
+    /// callback that can never run.
+    pub fn register_model_handler(&self, callback: Box<dyn Fn(&Model)>) -> anyhow::Result<()> {
+        match self.inner.as_ref() {
+            Either::Right(optimize)
+                if self.soft_constraint_strategy == SoftConstraintStrategy::ENFORCED =>
+            {
+                optimize.set_model_handler(callback);
+                Ok(())
+            }
+            _ => bail!("Model handlers are only supported with SoftConstraintStrategy::ENFORCED"),
+        }
     }
 
     /// Iterate over all soft assertions submitted to this solver via [`Solver::assert_soft`].
@@ -430,6 +472,44 @@ mod test {
         solver.assert(&hard)?;
         solver.assert_soft(&soft, 0, &BigRational::one())?;
         assert_eq!(collect_enforced_constraints(&solver), vec![hard, soft]);
+        Ok(())
+    }
+
+    // Test Solver::get_lower() and Solver::get_upper() for SoftConstraintStrategy::HARD.
+    // HARD uses the plain z3::Solver backend, so no objectives, and a model handler cannot run.
+    #[test]
+    fn get_bounds_unavailable_on_plain_solver() -> anyhow::Result<()> {
+        let solver = Solver::new(SoftConstraintStrategy::HARD, vec![])?;
+        assert!(solver.get_lower(0).is_none());
+        assert!(solver.get_upper(0).is_none());
+        let err = solver
+            .register_model_handler(Box::new(|_| {}))
+            .expect_err("handler requires ENFORCED");
+        assert!(err.to_string().contains("ENFORCED"));
+        Ok(())
+    }
+
+    // Test Solver::register_model_handler() for SoftConstraintStrategy::ENFORCED.
+    // ENFORCED delegates to z3::Optimize, so bounds exist after a soft check, and a handler
+    // can be registered (it may also run during check).
+    #[test]
+    fn get_bounds_and_handler_available_on_optimize() -> anyhow::Result<()> {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let mut solver = Solver::new(SoftConstraintStrategy::ENFORCED, vec![])?;
+        let called = Arc::new(AtomicBool::new(false));
+        let called_clone = Arc::clone(&called);
+        solver.register_model_handler(Box::new(move |_| {
+            called_clone.store(true, Ordering::SeqCst);
+        }))?;
+
+        let soft = Bool::new_const("s");
+        solver.assert_soft(&soft, 0, &BigRational::one())?;
+        assert!(solver.check()?.is_some());
+        assert!(solver.get_lower(0).is_some());
+        assert!(solver.get_upper(0).is_some());
+        assert!(called.load(Ordering::SeqCst));
         Ok(())
     }
 }
