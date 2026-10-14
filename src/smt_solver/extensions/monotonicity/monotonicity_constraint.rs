@@ -1,7 +1,6 @@
-use crate::deprecated::smt_solver::model_eval_int_function;
-use crate::deprecated::smt_solver::typed_ast::TypedAst;
 use crate::smt_solver::extensions::monotonicity::Monotonicity;
 use crate::smt_solver::utils::check_is_supported_scalar;
+use crate::smt_solver::utils::{TypedAst, model_eval_int_function};
 use anyhow::bail;
 use linked_hash_set::LinkedHashSet;
 use std::cmp::Ordering;

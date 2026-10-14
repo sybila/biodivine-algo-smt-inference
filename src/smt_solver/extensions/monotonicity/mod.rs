@@ -19,11 +19,7 @@ pub use instantiated_lazy_monotonicity::InstantiatedLazyMonotonicity;
 pub use quantified_aggregated_monotonicity::QuantifiedAggregatedMonotonicity;
 pub use quantified_individual_monotonicity::QuantifiedIndividualMonotonicity;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Monotonicity {
-    Positive,
-    Negative,
-}
+pub use crate::smt_solver::utils::Monotonicity;
 
 /// A unifying trait implemented by all solver extensions that can be used to enforce
 /// [`MonotonicityConstraint`]s.

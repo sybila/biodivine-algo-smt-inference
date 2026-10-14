@@ -1,6 +1,6 @@
-use crate::deprecated::smt_solver::extract_int_functions;
 use crate::smt_solver::SolverExtension;
 use crate::smt_solver::extensions::FunctionName;
+use crate::smt_solver::utils::extract_int_functions;
 use anyhow::{anyhow, bail};
 use linked_hash_set::LinkedHashSet;
 use std::collections::BTreeMap;

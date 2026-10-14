@@ -1,10 +1,9 @@
 use super::function_monotonicity_registry::FunctionMonotonicityRegistry;
+use crate::smt_solver::SolverExtension;
 use crate::smt_solver::extensions::monotonicity::{
     FunctionMonotonicity, Monotonicity, MonotonicityConstraint, MonotonicityExtension,
 };
-use biodivine_algo_smt_inference::deprecated::smt_solver::extract_function_type_signature;
-use biodivine_algo_smt_inference::deprecated::smt_solver::typed_ast::TypedAst;
-use biodivine_algo_smt_inference::smt_solver::SolverExtension;
+use crate::smt_solver::utils::{TypedAst, extract_function_type_signature};
 use z3::ast::{Bool, forall_const};
 
 /// Monotonicity solver extension implementing the quantified aggregated strategy.

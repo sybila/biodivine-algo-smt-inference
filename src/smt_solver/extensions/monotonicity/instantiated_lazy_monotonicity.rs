@@ -1,10 +1,8 @@
-use crate::deprecated::smt_solver::extract_function_applications;
-
+use crate::smt_solver::SolverExtension;
 use crate::smt_solver::extensions::FunctionName;
 use crate::smt_solver::extensions::monotonicity::FunctionMonotonicityRegistry;
 use crate::smt_solver::extensions::monotonicity::{MonotonicityConstraint, MonotonicityExtension};
-use biodivine_algo_smt_inference::deprecated::smt_solver::typed_ast::TypedAst;
-use biodivine_algo_smt_inference::smt_solver::SolverExtension;
+use crate::smt_solver::utils::{TypedAst, extract_function_applications};
 use linked_hash_set::LinkedHashSet;
 use std::collections::BTreeMap;
 use z3::Model;
