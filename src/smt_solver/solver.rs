@@ -117,22 +117,53 @@ impl Solver {
         &self.inner
     }
 
-    /// Iterate over all soft assertions that are enforced by this solver.
+    /// Iterate over all soft assertions submitted to this solver via [`Solver::assert_soft`].
     ///
-    /// # Note
+    /// This includes every successfully submitted soft formula, regardless of the [`SoftConstraintStrategy`] used.
+    /// In particular, under [`SoftConstraintStrategy::IGNORED`] the formulas are stored here but not asserted to the
+    /// inner solver.
     ///
-    /// This includes all soft constraints that were added to the solver with [`Solver::assert_soft`],
-    /// regardless of the soft constraint strategy.
+    /// Use [`Solver::enforced_constraints`] to get all constraints enforced by the inner solver.
     pub fn soft_constraints(&self) -> impl Iterator<Item = &(Bool, u32, BigRational)> {
         self.soft_constraints.iter()
     }
 
     /// Iterate over all hard constraints that are enforced by this solver.
     ///
-    /// Note that this does not cover any soft constraints, even if
-    /// [`SoftConstraintStrategy::HARD`] is selected.
+    /// Note that this does not cover any soft constraints, even if the
+    /// [`SoftConstraintStrategy::HARD`] strategy is selected.
     pub fn hard_constraints(&self) -> impl Iterator<Item = &Bool> {
         self.hard_constraints.iter()
+    }
+
+    /// Iterate over the formulas this solver is **required** to satisfy.
+    ///
+    /// Depending on the [`SoftConstraintStrategy`] used, the returned formulas may differ:
+    /// | Strategy    | Formulas |
+    /// |-------------|----------|
+    /// | `FORBIDDEN` | `hard_constraints`](Self::hard_constraints) only |
+    /// | `IGNORED`   | [`hard_constraints`](Self::hard_constraints) only |
+    /// | `HARD`      | hard constraints, then submitted soft formulas |
+    /// | `ENFORCED`  | hard constraints, then submitted soft formulas |
+    ///
+    /// Do not use Z3 `get_assertions()` for this. Under `HARD` / `ENFORCED`, soft formulas are
+    /// taken from the locally stored list, not from [`Self::hard_constraints`].
+    ///
+    /// TODO: Under [`SoftConstraintStrategy::ENFORCED`], a future version can evaluate each
+    /// stored soft formula in the current model and yield only the ones that hold, instead of
+    /// concatenating all of them.
+    pub fn enforced_constraints(&self) -> impl Iterator<Item = &Bool> {
+        let hard = self.hard_constraints.iter();
+
+        // `Either` unifies the two iterator types (`Iter` vs `Chain<Iter, Map<...>>`)
+        match self.soft_constraint_strategy {
+            SoftConstraintStrategy::FORBIDDEN | SoftConstraintStrategy::IGNORED => {
+                Either::Left(hard)
+            }
+            SoftConstraintStrategy::HARD | SoftConstraintStrategy::ENFORCED => Either::Right(
+                hard.chain(self.soft_constraints.iter().map(|(formula, _, _)| formula)),
+            ),
+        }
     }
 
     /// Enforce a new hard constraint.
@@ -337,5 +368,68 @@ impl Solver {
                 return Ok(Some(model));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use num_traits::One;
+
+    fn hard_and_soft() -> (Bool, Bool) {
+        (Bool::new_const("h"), Bool::new_const("s"))
+    }
+
+    fn collect_enforced_constraints(solver: &Solver) -> Vec<Bool> {
+        solver.enforced_constraints().cloned().collect()
+    }
+
+    // Test Solver::enforced_constraints() for SoftConstraintStrategy::FORBIDDEN.
+    // It never receives soft assertions (that would error), so only the hard constraints
+    // should appear.
+    #[test]
+    fn enforced_constraints_forbidden_are_hard_only() -> anyhow::Result<()> {
+        let mut solver = Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![])?;
+        let (hard, _soft) = hard_and_soft();
+        solver.assert(&hard)?;
+        assert_eq!(collect_enforced_constraints(&solver), vec![hard]);
+        Ok(())
+    }
+
+    // Test Solver::enforced_constraints() for SoftConstraintStrategy::IGNORED.
+    // IGNORED still records submitted softs, but they should not be enforced.
+    #[test]
+    fn enforced_constraints_ignored_skip_submitted_softs() -> anyhow::Result<()> {
+        let mut solver = Solver::new(SoftConstraintStrategy::IGNORED, vec![])?;
+        let (hard, soft) = hard_and_soft();
+        solver.assert(&hard)?;
+        solver.assert_soft(&soft, 0, &BigRational::one())?;
+        assert_eq!(collect_enforced_constraints(&solver), vec![hard]);
+        assert_eq!(solver.soft_constraints().count(), 1);
+        Ok(())
+    }
+
+    // Test Solver::enforced_constraints() for SoftConstraintStrategy::HARD.
+    // HARD treats submitted softs as required, so both should be enforced.
+    #[test]
+    fn enforced_constraints_hard_includes_submitted_softs() -> anyhow::Result<()> {
+        let mut solver = Solver::new(SoftConstraintStrategy::HARD, vec![])?;
+        let (hard, soft) = hard_and_soft();
+        solver.assert(&hard)?;
+        solver.assert_soft(&soft, 0, &BigRational::one())?;
+        assert_eq!(collect_enforced_constraints(&solver), vec![hard, soft]);
+        Ok(())
+    }
+
+    // Test Solver::enforced_constraints() for SoftConstraintStrategy::ENFORCED.
+    // ENFORCED currently concatenates all stored softs, so both should be enforced.
+    #[test]
+    fn enforced_constraints_enforced_includes_submitted_softs() -> anyhow::Result<()> {
+        let mut solver = Solver::new(SoftConstraintStrategy::ENFORCED, vec![])?;
+        let (hard, soft) = hard_and_soft();
+        solver.assert(&hard)?;
+        solver.assert_soft(&soft, 0, &BigRational::one())?;
+        assert_eq!(collect_enforced_constraints(&solver), vec![hard, soft]);
+        Ok(())
     }
 }
