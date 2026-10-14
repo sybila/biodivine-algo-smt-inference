@@ -208,7 +208,7 @@ mod test {
         let mut extension = BoundedIntExtension::default();
         extension.declare_int(&mk_x(), Some((0, 1)))?;
 
-        let mut solver = Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![Box::new(extension)]);
+        let mut solver = Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![Box::new(extension)])?;
 
         let x = x_const();
         // With bounds `[0, 1]`, `x != 0` is still satisfiable (`x = 1`).
@@ -229,7 +229,7 @@ mod test {
         let mut extension = BoundedIntExtension::default();
         extension.declare_int(&mk_x(), Some((0, 1)))?;
 
-        let mut solver = Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![Box::new(extension)]);
+        let mut solver = Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![Box::new(extension)])?;
 
         let x = x_const();
         // Without bounds this is SAT, but `x >= 2` is outside `[0, 1]`.
@@ -244,7 +244,7 @@ mod test {
     fn test_function_application_not_sat() -> anyhow::Result<()> {
         let mut extension = BoundedIntExtension::default();
         extension.declare_int(&mk_f(), Some((0, 2)))?;
-        let mut solver = Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![Box::new(extension)]);
+        let mut solver = Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![Box::new(extension)])?;
 
         // Prepare the boolean arguments and function applications.
         let tt = Bool::from_bool(true);

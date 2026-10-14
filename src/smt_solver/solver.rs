@@ -28,6 +28,16 @@ pub struct Solver {
 // TODO: We should add an option to reinitialize the solver after each check iteration (as we had for
 //       lazy monotonicity before).
 impl Solver {
+    /// Construct a new [`Solver`] with the given soft-constraint strategy and extensions.
+    ///
+    /// Extensions are loaded in registration order via [`SolverExtension::on_load`]. The
+    /// extension list is then immutable.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if any extension's `on_load` hook fails. In that case no [`Solver`]
+    /// is returned (partially initialized extensions and the inner Z3 solver are dropped).   
+    ///
     // TODO:
     //  Eventually, I would turn this into a builder; We will probably be adding other
     //  options later, so it may not be feasible to keep it all as constructor parameters.
@@ -36,7 +46,7 @@ impl Solver {
     pub fn new(
         soft_constraint_strategy: SoftConstraintStrategy,
         mut extensions: Vec<DynSolverExtension>,
-    ) -> Self {
+    ) -> anyhow::Result<Self> {
         // Phase 1: Create solver based on the chosen strategy:
         let inner = match soft_constraint_strategy {
             SoftConstraintStrategy::FORBIDDEN
@@ -47,16 +57,16 @@ impl Solver {
 
         // Phase 2: Initialize all extensions in the order in which they are registered.
         for e in &mut extensions {
-            e.on_load(&inner).unwrap();
+            e.on_load(&inner)?;
         }
 
-        Solver {
+        Ok(Solver {
             inner,
             soft_constraint_strategy,
             soft_constraints: Vec::new(),
             hard_constraints: Vec::new(),
             extensions,
-        }
+        })
     }
 
     /// Returns the list of all extensions currently registered in the solver.
