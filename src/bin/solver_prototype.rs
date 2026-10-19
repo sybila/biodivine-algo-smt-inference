@@ -1,0 +1,285 @@
+use biodivine_algo_smt_inference::bn_inference::constraints::{StateIsFixedPoint, ValueComparison};
+use biodivine_algo_smt_inference::bn_inference::{
+    BlockingAtom, InferenceProblem, InferenceProblemEncoder, InferenceProblemIterator,
+};
+use biodivine_algo_smt_inference::smt_solver::extensions::monotonicity::{
+    DynMonotonicityExtension, InstantiatedEagerMonotonicity, InstantiatedLazyMonotonicity,
+    QuantifiedAggregatedMonotonicity, QuantifiedIndividualMonotonicity,
+};
+use biodivine_algo_smt_inference::smt_solver::{SoftConstraintStrategy, Solver};
+use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation};
+use clap::Parser;
+use clap::builder::PossibleValuesParser;
+use log::{error, info};
+use std::collections::BTreeMap;
+use std::str::FromStr;
+use z3::{Model, set_global_param};
+
+fn parse_blocking_atom(input: &str) -> Result<BlockingAtom, String> {
+    BlockingAtom::from_str(input).map_err(|err| err.to_string())
+}
+
+#[derive(Parser)]
+#[clap(about = "New-stack SMT prototype for BN inference.")]
+struct Arguments {
+    /// Path to an AEON file with a PSBN model and fixed point annotations.
+    model_path: String,
+
+    /// If specified, a satisfying BN is saved to this file (only supported for Boolean
+    /// inference problems!). When enumerating, solution index is appended before
+    /// the file extension (e.g., `.2.aeon`).
+    #[clap(short, long)]
+    output_path: Option<String>,
+
+    /// Used SMT monotonicity encoding type.
+    #[clap(long, value_parser = PossibleValuesParser::new(["instantiated-eager", "instantiated-lazy", "quantified-individual", "quantified-merge"]), default_value = "instantiated-eager")]
+    monotonicity_encoding: String,
+
+    /// Automatically eliminates some simple Boolean universal quantifiers.
+    /// This is relevant mainly for quantified-individual monotonicity encoding.
+    #[clap(long, default_value = "true")]
+    boolean_quantifier_optimization: Option<bool>,
+
+    /// Automatically propagates exact state observations, simplifying the SMT query
+    #[clap(long, default_value = "true")]
+    propagate_observations: Option<bool>,
+
+    /// If set to `true`, the solver will print the inferred update functions for all variables.
+    #[clap(long, default_value = "false")]
+    print_update_rules: bool,
+
+    /// If set to `true`, the solver will also print the inferred state valuations.
+    #[clap(long, default_value = "false")]
+    print_state_valuations: bool,
+
+    /// Log level verbosity. Flag `-v` sets log level to 'info'. Manually, you can specify: 'trace', 'debug', 'info', 'warn', or 'error'.
+    /// Settings 'info', 'debug' and 'trace' also enable verbose logging within Z3.
+    #[arg(long, short, num_args = 0..=1, default_missing_value = "info", require_equals = true)]
+    verbose: Option<String>,
+
+    /// The number of solutions to enumerate. May not include all unique solutions (for functions
+    /// equivalent w.r.t. inference constraints, only one representative example is listed).
+    ///
+    /// If zero, only 0/1 is printed to indicate UNSAT/SAT.
+    #[clap(long = "solutions", default_value_t = 1)]
+    solutions: usize,
+
+    /// Blocking atoms used for solution projection during enumeration (e.g. `*/*` = all state data,
+    /// `state/*` = all data in one state, `*/var` = all variable data across states,
+    /// `state/var` = variable in state, `$var` = function of var).
+    #[clap(long, value_parser = parse_blocking_atom, default_values = ["*/*", "$*"])]
+    projection: Vec<BlockingAtom>,
+}
+
+fn monotonicity_extension(args: &Arguments) -> Result<DynMonotonicityExtension, anyhow::Error> {
+    match args.monotonicity_encoding.as_str() {
+        "instantiated-eager" => Ok(Box::new(InstantiatedEagerMonotonicity::default())),
+        "instantiated-lazy" => Ok(Box::new(InstantiatedLazyMonotonicity::default())),
+        "quantified-individual" => {
+            let mut extension = QuantifiedIndividualMonotonicity::default();
+            extension.optimize_boolean_quantifiers =
+                args.boolean_quantifier_optimization.unwrap_or(true);
+            Ok(Box::new(extension))
+        }
+        "quantified-merge" => Ok(Box::new(QuantifiedAggregatedMonotonicity::default())),
+        other => anyhow::bail!("Unknown solver: {other}"),
+    }
+}
+
+fn print_solution_details(
+    encoder: &InferenceProblemEncoder,
+    solver: &Solver,
+    model: &Model,
+    psbn: &BooleanNetwork,
+    args: &Arguments,
+    solution_index: usize,
+) -> Result<(), anyhow::Error> {
+    if solution_index > 0 {
+        println!("=== Solution #{solution_index} ===");
+    }
+    if let Some(output_path) = &args.output_path {
+        let output_path = if solution_index > 0 {
+            output_path.replace(".aeon", &format!("{solution_index}.aeon"))
+        } else {
+            output_path.clone()
+        };
+
+        match encoder.decode_boolean_network(solver, model, true) {
+            Ok(bn) => {
+                std::fs::write(output_path, bn.to_string())?;
+            }
+            Err(err) => {
+                error!("Unable to decode Boolean network. {err}");
+            }
+        }
+    }
+
+    if args.print_state_valuations {
+        println!("=== State table ===");
+        for state in encoder.problem.states() {
+            let decoded = encoder.decode_state(&state, model);
+            let named = decoded
+                .into_iter()
+                .map(|(a, b)| (psbn.get_variable_name(a), b))
+                .collect::<BTreeMap<_, _>>();
+            println!("State `{state}`: {:?}", named);
+        }
+    }
+
+    if args.print_update_rules {
+        for var in psbn.variables() {
+            let function = encoder.decode_update_function(var, solver, model)?;
+            println!("=== Function table {} ===", psbn.get_variable_name(var));
+            println!("{function}");
+        }
+    }
+
+    Ok(())
+}
+
+fn main() -> Result<(), anyhow::Error> {
+    let args = Arguments::parse();
+
+    // TODO: `SoftConstraintStrategy::HARD` is hardcoded. Later expose the strategy as a CLI
+    // arg so one binary handles both hard and weighted inputs (`ENFORCED` / `FORBIDDEN` /
+    // `IGNORED` / `HARD`).
+
+    if let Some(ref log_level_str) = args.verbose {
+        let filter = match log_level_str.as_str() {
+            "trace" => log::LevelFilter::Trace,
+            "debug" => log::LevelFilter::Debug,
+            "info" => log::LevelFilter::Info,
+            "warn" => log::LevelFilter::Warn,
+            "error" => log::LevelFilter::Error,
+            _ => log::LevelFilter::Info,
+        };
+
+        env_logger::Builder::from_default_env()
+            .filter_module("biodivine_algo_smt_inference", filter)
+            .filter_module("solver_prototype", filter)
+            .init();
+    } else {
+        env_logger::init();
+    }
+
+    if log::max_level() >= log::LevelFilter::Info {
+        set_global_param("verbose", "1");
+    }
+
+    let model_string = std::fs::read_to_string(&args.model_path)?;
+    let psbn = BooleanNetwork::try_from(model_string.as_str()).map_err(anyhow::Error::msg)?;
+    let psbn = psbn.name_implicit_parameters();
+
+    info!("Loading observations and collecting fixed-point specification...");
+
+    let annotations = ModelAnnotation::from_model_string(&model_string);
+
+    // Legacy `#fix` JSON observations. Keep for backwards compatibility with the old CLI.
+    let mut observations = BTreeMap::new();
+    #[allow(clippy::iter_over_hash_type)]
+    if let Some(fix_node) = annotations.get_child(&["fix"]) {
+        for (fp_id, fp_values) in fix_node.children() {
+            let json_str = fp_values.value().expect("Missing annotation value");
+            let map: BTreeMap<String, u32> =
+                serde_json::from_str(json_str).expect("Failed to parse fixed-point string as JSON");
+            observations.insert(fp_id.to_string(), map);
+        }
+    }
+
+    info!(
+        "Building solver using `{}` monotonicity encoding..",
+        args.monotonicity_encoding
+    );
+
+    let mut inference_problem = InferenceProblem::new();
+
+    for var in psbn.variables() {
+        let name = psbn.get_variable_name(var);
+        let max_value = annotations
+            .get_value(&["variable", name, "max_value"])
+            .map(|it| it.parse::<u32>().unwrap())
+            .unwrap_or(1);
+        let var_p = inference_problem.declare_variable(name.as_str(), (0, max_value));
+        assert_eq!(var_p, var);
+    }
+
+    inference_problem.initialize_regulations(psbn.as_graph())?;
+    inference_problem.initialize_update_expressions(&psbn)?;
+    inference_problem.initialize_regulation_constraints(psbn.as_graph())?;
+
+    for (state_name, observation) in &observations {
+        assert!(inference_problem.declare_state(state_name.as_str()));
+        inference_problem.assert_constraint(StateIsFixedPoint::new(state_name.as_str()))?;
+        for (var_name, value) in observation {
+            let var_id = psbn
+                .as_graph()
+                .find_variable(var_name)
+                .unwrap_or_else(|| panic!("Unknown variable: `{var_name}`"));
+            inference_problem.assert_constraint(ValueComparison::variable_assignment(
+                state_name, var_id, *value,
+            ))?;
+        }
+    }
+
+    inference_problem.initialize_constraints_and_weights(&psbn, &annotations)?;
+
+    info!("Inference problem initialized. Creating solver...");
+
+    let (encoder, mut solver) = InferenceProblemEncoder::encode(
+        inference_problem,
+        args.propagate_observations.unwrap_or(true),
+        SoftConstraintStrategy::HARD,
+        monotonicity_extension(&args)?,
+    )?;
+
+    info!("Checking for solution...");
+
+    let first_model = solver.check()?;
+    let sat = first_model.is_some();
+    info!("Has solution? {sat}");
+
+    if sat {
+        if args.solutions == 1 {
+            let model = first_model.expect("Correctness violation: SAT result without a model.");
+            print_solution_details(&encoder, &solver, &model, &psbn, &args, 0)?;
+        } else if args.solutions > 1 {
+            info!("Enumeration projection: {:?}", args.projection);
+
+            let mut iterator = InferenceProblemIterator::new(&encoder, solver, &args.projection)?;
+            let mut solution_count = 1;
+
+            while solution_count <= args.solutions {
+                let Some(model) = iterator.next() else {
+                    break;
+                };
+                let model = model?;
+
+                info!("Found solution {solution_count}.");
+
+                print_solution_details(
+                    &encoder,
+                    iterator.solver(),
+                    &model,
+                    &psbn,
+                    &args,
+                    solution_count,
+                )?;
+
+                solution_count += 1;
+            }
+
+            info!(
+                "Enumerated {solution_count} solution(s) (limit: {}).",
+                args.solutions
+            );
+        }
+    }
+
+    if sat {
+        println!("1");
+    } else {
+        println!("0");
+    }
+
+    Ok(())
+}
