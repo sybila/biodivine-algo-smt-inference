@@ -1,9 +1,7 @@
+use crate::bn_inference::InferenceProblem;
 use crate::bn_inference::constraints::{StateIsFixedPoint, ValueComparison};
-use crate::bn_inference::integration_tests::build_test_solver;
-use crate::bn_inference::{InferenceProblem, InferenceProblemEncoder};
-use crate::deprecated::smt_solver::DynMonotoneBoundedIntSolver;
+use crate::bn_inference::integration_tests::encode_test_exact;
 use biodivine_lib_param_bn::{BooleanNetwork, FnUpdate, RegulatoryGraph};
-use z3::SatResult;
 
 #[test]
 fn fully_specified_positive() {
@@ -20,14 +18,10 @@ fn fully_specified_positive() {
 
     let out = psbn.as_graph().find_variable("out").unwrap();
 
-    let mut solver = build_test_solver();
-
     let problem = InferenceProblem::from_partially_specified_network(&psbn).unwrap();
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true).unwrap();
+    let (encoder, mut solver) = encode_test_exact(problem, true).unwrap();
 
-    assert_eq!(solver.check(), SatResult::Sat);
-
-    let model = solver.get_model().unwrap();
+    let model = solver.check().unwrap().expect("expected SAT");
     let inferred = encoder
         .decode_boolean_network(&solver, &model, true)
         .unwrap();
@@ -57,7 +51,6 @@ fn fully_specified_with_fix() {
     let b = psbn.as_graph().find_variable("b").unwrap();
     let out = psbn.as_graph().find_variable("out").unwrap();
 
-    let mut solver = build_test_solver();
     let mut problem = InferenceProblem::from_partially_specified_network(&psbn).unwrap();
 
     // Assert that there is a fixed-point with `out=1`; This should enforce `$a: true` and `$b: false`.
@@ -69,11 +62,9 @@ fn fully_specified_with_fix() {
         .assert_constraint(ValueComparison::variable_assignment("test_state", out, 1))
         .unwrap();
 
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true).unwrap();
+    let (encoder, mut solver) = encode_test_exact(problem, true).unwrap();
 
-    assert_eq!(solver.check(), SatResult::Sat);
-
-    let model = solver.get_model().unwrap();
+    let model = solver.check().unwrap().expect("expected SAT");
     let inferred = encoder
         .decode_boolean_network(&solver, &model, true)
         .unwrap();
@@ -99,10 +90,8 @@ fn fully_specified_breaks_monotonicity() {
     )
     .unwrap();
 
-    let mut solver = build_test_solver();
-
     let problem = InferenceProblem::from_partially_specified_network(&psbn).unwrap();
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true);
+    let encoder = encode_test_exact(problem, true);
     assert!(
         encoder
             .err()
@@ -125,10 +114,8 @@ fn fully_specified_breaks_essentiality() {
     )
     .unwrap();
 
-    let mut solver = build_test_solver();
-
     let problem = InferenceProblem::from_partially_specified_network(&psbn).unwrap();
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true);
+    let encoder = encode_test_exact(problem, true);
 
     assert!(
         encoder
@@ -145,7 +132,7 @@ fn int_domain_encoding_basic() {
 
     let rg = RegulatoryGraph::try_from("a -> b").unwrap();
 
-    let mut problem = InferenceProblem::<DynMonotoneBoundedIntSolver>::new();
+    let mut problem = InferenceProblem::new();
     problem.declare_variable("a", (0, 2));
     problem.declare_variable("b", (0, 1));
     problem.initialize_regulatory_graph(&rg).unwrap();
@@ -155,8 +142,7 @@ fn int_domain_encoding_basic() {
         .assert_constraint(StateIsFixedPoint::new("s"))
         .unwrap();
 
-    let mut solver = build_test_solver();
-    let _encoder = InferenceProblemEncoder::new(problem, &mut solver, false).unwrap();
+    let (_encoder, mut solver) = encode_test_exact(problem, false).unwrap();
 
-    assert_eq!(solver.check(), SatResult::Sat);
+    assert!(solver.check().unwrap().is_some());
 }

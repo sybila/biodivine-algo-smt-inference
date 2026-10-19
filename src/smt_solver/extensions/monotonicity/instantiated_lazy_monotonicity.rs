@@ -37,6 +37,10 @@ impl MonotonicityExtension for InstantiatedLazyMonotonicity {
     fn register_monotonicity(&mut self, constraint: MonotonicityConstraint) -> anyhow::Result<()> {
         self.registry.register(constraint)
     }
+
+    fn monotonicity_registry(&self) -> &FunctionMonotonicityRegistry {
+        &self.registry
+    }
 }
 
 impl SolverExtension for InstantiatedLazyMonotonicity {

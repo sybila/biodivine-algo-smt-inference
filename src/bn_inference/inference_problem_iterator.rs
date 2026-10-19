@@ -2,8 +2,8 @@ use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::check_state_exists;
 use crate::bn_inference::constraints::check_variable_name_exists;
 use crate::bn_inference::{InferenceProblem, InferenceProblemEncoder};
-use crate::deprecated::smt_solver::typed_ast::TypedAst;
-use crate::deprecated::smt_solver::{AbstractSolver, extract_specific_function_applications};
+use crate::smt_solver::Solver;
+use crate::smt_solver::utils::{TypedAst, extract_specific_function_applications};
 use anyhow::anyhow;
 use biodivine_lib_param_bn::VariableId;
 use linked_hash_set::LinkedHashSet;
@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 use std::sync::LazyLock;
 use z3::ast::Bool;
-use z3::{FuncDecl, Model, SatResult};
+use z3::{FuncDecl, Model};
 
 /// Matches `$name` to identify functions.
 static RE_DOLLAR_NAME: LazyLock<Regex> =
@@ -58,7 +58,7 @@ pub enum BlockingAtom {
 
 impl BlockingAtom {
     /// Check that the blocking atom can be safely applied in the given [`InferenceProblem`].
-    pub fn validate<S: 'static>(&self, problem: &InferenceProblem<S>) -> Result<(), anyhow::Error> {
+    pub fn validate(&self, problem: &InferenceProblem) -> Result<(), anyhow::Error> {
         match self {
             BlockingAtom::State(state_name) => check_state_exists(problem, state_name),
             BlockingAtom::Variable(var_name) | BlockingAtom::FunctionPoints(var_name) => {
@@ -113,9 +113,9 @@ impl FromStr for BlockingAtom {
 /// These can be used to restore the solver state after iteration is complete, but this is
 /// up to the user of [`InferenceProblemIterator`] to implement.
 ///
-pub struct InferenceProblemIterator<'a, SOLVER: AbstractSolver + 'static> {
-    encoder: &'a InferenceProblemEncoder<SOLVER>,
-    solver: SOLVER,
+pub struct InferenceProblemIterator<'a> {
+    encoder: &'a InferenceProblemEncoder,
+    solver: Solver,
     // Note: Some atoms can "overlap" (e.g., `*/*` and `x/*`). This introduces some repetition
     // into individual blocking clauses, but is ultimately harmless in terms of correctness.
     blocking_atoms: BTreeSet<BlockingAtom>,
@@ -124,10 +124,10 @@ pub struct InferenceProblemIterator<'a, SOLVER: AbstractSolver + 'static> {
     unique_fn_applications: BTreeMap<VariableId, LinkedHashSet<TypedAst>>,
 }
 
-impl<'a, SOLVER: AbstractSolver + 'static> InferenceProblemIterator<'a, SOLVER> {
+impl<'a> InferenceProblemIterator<'a> {
     pub fn new(
-        encoder: &'a InferenceProblemEncoder<SOLVER>,
-        solver: SOLVER,
+        encoder: &'a InferenceProblemEncoder,
+        solver: Solver,
         blocking_atoms: &[BlockingAtom],
     ) -> Result<Self, anyhow::Error> {
         // Check that all blocking atoms are valid.
@@ -135,14 +135,14 @@ impl<'a, SOLVER: AbstractSolver + 'static> InferenceProblemIterator<'a, SOLVER> 
             atom.validate(&encoder.problem)?;
         }
 
-        fn collect_applications<SOLVER: AbstractSolver + 'static>(
-            solver: &SOLVER,
+        fn collect_applications(
+            solver: &Solver,
             declaration: &FuncDecl,
         ) -> LinkedHashSet<TypedAst> {
             let mut applications = LinkedHashSet::new();
-            for assertion in solver.get_assertions() {
+            for assertion in solver.enforced_constraints() {
                 applications.extend(
-                    extract_specific_function_applications(&assertion, declaration)
+                    extract_specific_function_applications(assertion, declaration)
                         .into_iter()
                         .map(|it| {
                             TypedAst::try_from(it)
@@ -189,11 +189,11 @@ impl<'a, SOLVER: AbstractSolver + 'static> InferenceProblemIterator<'a, SOLVER> 
         })
     }
 
-    pub fn solver(&self) -> &SOLVER {
+    pub fn solver(&self) -> &Solver {
         &self.solver
     }
 
-    pub fn into_solver(self) -> SOLVER {
+    pub fn into_solver(self) -> Solver {
         self.solver
     }
 
@@ -317,21 +317,15 @@ impl<'a, SOLVER: AbstractSolver + 'static> InferenceProblemIterator<'a, SOLVER> 
     }
 }
 
-impl<'a, SOLVER: AbstractSolver + 'static> Iterator for InferenceProblemIterator<'a, SOLVER> {
-    type Item = Model;
+impl<'a> Iterator for InferenceProblemIterator<'a> {
+    type Item = Result<Model, anyhow::Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        match self.solver.check() {
-            SatResult::Unsat => return None,
-            // Result can be unknown if the solving was interrupted via an OS signal.
-            SatResult::Unknown => return None,
-            SatResult::Sat => {}
-        }
-
-        let model = self
-            .solver
-            .get_model()
-            .expect("Correctness violation: Solver is SAT but has no model.");
+        let model = match self.solver.check() {
+            Ok(Some(model)) => model,
+            Ok(None) => return None,
+            Err(error) => return Some(Err(error)),
+        };
 
         let mut blocking_clauses = Vec::new();
 
@@ -356,8 +350,10 @@ impl<'a, SOLVER: AbstractSolver + 'static> Iterator for InferenceProblemIterator
         // Describes the exact values of blocked elements in the current `model`.
         let blocking_formula = Bool::and(&blocking_clauses);
         // Prevents future models from having the same values.
-        self.solver.assert(&blocking_formula.not());
+        if let Err(error) = self.solver.assert(&blocking_formula.not()) {
+            return Some(Err(error));
+        }
 
-        Some(model)
+        Some(Ok(model))
     }
 }

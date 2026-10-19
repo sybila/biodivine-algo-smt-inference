@@ -103,6 +103,13 @@ impl BoundedIntExtension {
         Ok(())
     }
 
+    /// Declared `[min, max]` domains for uninterpreted `Int` functions.
+    ///
+    /// `None` as the map value means the function was declared without a finite domain.
+    pub fn declared_int_domains(&self) -> &BTreeMap<String, Option<(u32, u32)>> {
+        &self.declarations
+    }
+
     /// Check if a function has already been seen.
     fn has_seen(&self, name: &str) -> bool {
         self.occurrences_asserted.contains_key(name)

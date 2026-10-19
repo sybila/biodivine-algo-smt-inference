@@ -13,23 +13,38 @@ mod fully_specified;
 /// Test basic properties of enumeration / iteration.
 mod iteration;
 
-use crate::deprecated::smt_solver::{
-    BoundedIntSolver, DynMonotoneBoundedIntOptimizeSolver, DynMonotoneBoundedIntSolver,
-    QuantifiedMonotoneSolver,
-};
+use crate::bn_inference::{InferenceProblem, InferenceProblemEncoder};
+use crate::smt_solver::SoftConstraintStrategy;
+use crate::smt_solver::Solver;
+use crate::smt_solver::extensions::monotonicity::QuantifiedIndividualMonotonicity;
 
-/// Default solver to use in integration tests.
-fn build_test_solver() -> DynMonotoneBoundedIntSolver {
-    Box::new(QuantifiedMonotoneSolver::new(
-        BoundedIntSolver::new_strict(z3::Solver::new()),
-        true,
-    ))
+/// Default (exact-style) encoding used in integration tests: wrap+ENFORCED with individual
+/// quantified monotonicity, matching the old `QuantifiedMonotoneSolver::new(..., true)`.
+///
+/// TODO: Only uses the QuantifiedIndividualMonotonicity for now.
+fn encode_test_exact(
+    problem: InferenceProblem,
+    propagate_observations: bool,
+) -> Result<(InferenceProblemEncoder, Solver), anyhow::Error> {
+    InferenceProblemEncoder::encode(
+        problem,
+        propagate_observations,
+        SoftConstraintStrategy::HARD,
+        Box::new(QuantifiedIndividualMonotonicity::default()),
+    )
 }
 
-/// Default solver to use in integration tests with optimization.
-fn build_test_optimization_solver() -> DynMonotoneBoundedIntOptimizeSolver {
-    Box::new(QuantifiedMonotoneSolver::new(
-        BoundedIntSolver::new_strict(z3::Optimize::new()),
-        true,
-    ))
+/// Weighted/optimization encoding: `ENFORCED` so soft constraints actually optimize.
+///
+/// TODO: Only uses the QuantifiedIndividualMonotonicity for now.
+fn encode_test_optimize(
+    problem: InferenceProblem,
+    propagate_observations: bool,
+) -> Result<(InferenceProblemEncoder, Solver), anyhow::Error> {
+    InferenceProblemEncoder::encode(
+        problem,
+        propagate_observations,
+        SoftConstraintStrategy::ENFORCED,
+        Box::new(QuantifiedIndividualMonotonicity::default()),
+    )
 }

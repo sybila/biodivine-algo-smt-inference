@@ -1,7 +1,6 @@
 use crate::bn_inference::constraints::{ConstraintStrings, check_state_exists, sorted_map};
 use crate::bn_inference::impl_simple_as_inference_constraint;
 use crate::bn_inference::{InferenceProblem, InferenceProblemEncoder, SimpleInferenceConstraint};
-use crate::deprecated::smt_solver::AbstractSolver;
 use biodivine_lib_param_bn::ModelAnnotation;
 use z3::ast::Bool;
 
@@ -36,7 +35,7 @@ impl StateComparison {
     ///
     /// The method returns each constraint together with its metadata (again represented as
     /// an annotation).
-    pub fn read_from<SOLVER: AbstractSolver + 'static>(
+    pub fn read_from(
         model_annotation: &ModelAnnotation,
     ) -> Result<Vec<(Self, &ModelAnnotation)>, anyhow::Error> {
         let mut result = Vec::new();
@@ -68,17 +67,14 @@ impl StateComparison {
     }
 }
 
-impl<SOLVER: AbstractSolver + 'static> SimpleInferenceConstraint<SOLVER> for StateComparison {
-    fn validate(&self, problem: &InferenceProblem<SOLVER>) -> Result<(), anyhow::Error> {
+impl SimpleInferenceConstraint for StateComparison {
+    fn validate(&self, problem: &InferenceProblem) -> Result<(), anyhow::Error> {
         check_state_exists(problem, self.left.as_str())?;
         check_state_exists(problem, self.right.as_str())?;
         Ok(())
     }
 
-    fn mk_assertion(
-        &self,
-        encoder: &InferenceProblemEncoder<SOLVER>,
-    ) -> Result<Bool, anyhow::Error> {
+    fn mk_assertion(&self, encoder: &InferenceProblemEncoder) -> Result<Bool, anyhow::Error> {
         let equalities = encoder
             .problem
             .variables()

@@ -40,6 +40,9 @@ pub trait MonotonicityExtension: SolverExtension {
     /// TODO: To be fair I am not sure what the argument type should actually be. Maybe MonotonicityConstraint
     ///       is well suited for this, maybe not, we'll see.
     fn register_monotonicity(&mut self, constraint: MonotonicityConstraint) -> anyhow::Result<()>;
+
+    /// Registered monotonicity specifications for uninterpreted functions.
+    fn monotonicity_registry(&self) -> &FunctionMonotonicityRegistry;
 }
 
 impl_downcast!(MonotonicityExtension);

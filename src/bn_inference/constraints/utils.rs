@@ -29,18 +29,15 @@ pub fn sorted_map(
     BTreeMap::from_iter(annotations.iter())
 }
 
-pub fn check_state_exists<S: 'static>(
-    problem: &InferenceProblem<S>,
-    state: &str,
-) -> Result<(), anyhow::Error> {
+pub fn check_state_exists(problem: &InferenceProblem, state: &str) -> Result<(), anyhow::Error> {
     if !problem.has_state(state) {
         anyhow::bail!("State `{state}` not found.");
     }
     Ok(())
 }
 
-pub fn check_variable_exists<S: 'static>(
-    problem: &InferenceProblem<S>,
+pub fn check_variable_exists(
+    problem: &InferenceProblem,
     variable: VariableId,
 ) -> Result<&VariableData, anyhow::Error> {
     problem
@@ -48,8 +45,8 @@ pub fn check_variable_exists<S: 'static>(
         .ok_or_else(|| anyhow!("Variable `{:?}` not found.", variable))
 }
 
-pub fn check_variable_name_exists<'a, S: 'static>(
-    problem: &'a InferenceProblem<S>,
+pub fn check_variable_name_exists<'a>(
+    problem: &'a InferenceProblem,
     variable: &str,
 ) -> Result<&'a VariableData, anyhow::Error> {
     problem
@@ -58,8 +55,8 @@ pub fn check_variable_name_exists<'a, S: 'static>(
         .ok_or_else(|| anyhow!("Variable `{variable}` not found."))
 }
 
-pub fn check_regulator_exists<S: 'static>(
-    problem: &InferenceProblem<S>,
+pub fn check_regulator_exists(
+    problem: &InferenceProblem,
     target: VariableId,
     regulator: VariableId,
 ) -> Result<(), anyhow::Error> {
@@ -70,8 +67,8 @@ pub fn check_regulator_exists<S: 'static>(
     Ok(())
 }
 
-pub fn check_variable_domain<S: 'static>(
-    problem: &InferenceProblem<S>,
+pub fn check_variable_domain(
+    problem: &InferenceProblem,
     variable: VariableId,
     value: u32,
 ) -> Result<(), anyhow::Error> {

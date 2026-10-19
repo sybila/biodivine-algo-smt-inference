@@ -1,9 +1,8 @@
-use crate::bn_inference::integration_tests::build_test_optimization_solver;
-use crate::bn_inference::integration_tests::build_test_solver;
-use crate::bn_inference::{InferenceProblem, InferenceProblemEncoder};
+use crate::bn_inference::InferenceProblem;
+use crate::bn_inference::integration_tests::encode_test_exact;
+use crate::bn_inference::integration_tests::encode_test_optimize;
 use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation, VariableId};
 use std::collections::BTreeMap;
-use z3::SatResult;
 
 /// Create a simple partially specified network that has variables `a`, `b`, `c`
 /// and a single fixed-point (`010` or `011`, depending on chosen function).
@@ -34,7 +33,6 @@ fn one_fixed_point_both_possible() -> Result<(), anyhow::Error> {
     // Check that both fixed-points of the one-fixed-point network are actually possible.
     let (bn, a, b, c) = make_one_fixed_point_network();
 
-    let mut solver = build_test_solver();
     let mut problem = InferenceProblem::from_partially_specified_network(&bn)?;
 
     let properties = ModelAnnotation::from_model_string(
@@ -47,11 +45,9 @@ fn one_fixed_point_both_possible() -> Result<(), anyhow::Error> {
     "#,
     );
     problem.initialize_constraints(&bn, &properties)?;
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true)?;
+    let (encoder, mut solver) = encode_test_exact(problem, true)?;
 
-    assert_eq!(solver.check(), SatResult::Sat);
-
-    let model = solver.get_model().unwrap();
+    let model = solver.check()?.expect("expected SAT");
     let fix = encoder.decode_state("fix", &model);
     assert_eq!(fix, BTreeMap::from_iter([(a, 0), (b, 1), (c, 0)]));
 
@@ -60,7 +56,6 @@ fn one_fixed_point_both_possible() -> Result<(), anyhow::Error> {
     let expected = bdd_ctx.eval_expression_string("x_0 & x_1");
     assert_eq!(expected, fun_bdd);
 
-    let mut solver = build_test_solver();
     let mut problem = InferenceProblem::from_partially_specified_network(&bn)?;
 
     let properties = ModelAnnotation::from_model_string(
@@ -73,11 +68,9 @@ fn one_fixed_point_both_possible() -> Result<(), anyhow::Error> {
     "#,
     );
     problem.initialize_constraints(&bn, &properties)?;
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true)?;
+    let (encoder, mut solver) = encode_test_exact(problem, true)?;
 
-    assert_eq!(solver.check(), SatResult::Sat);
-
-    let model = solver.get_model().unwrap();
+    let model = solver.check()?.expect("expected SAT");
     let fix = encoder.decode_state("fix", &model);
     assert_eq!(fix, BTreeMap::from_iter([(a, 0), (b, 1), (c, 1)]));
 
@@ -96,7 +89,6 @@ fn one_fixed_point_optimize() -> Result<(), anyhow::Error> {
 
     let (bn, a, b, c) = make_one_fixed_point_network();
 
-    let mut solver = build_test_optimization_solver();
     let mut problem = InferenceProblem::from_partially_specified_network(&bn)?;
 
     let properties = ModelAnnotation::from_model_string(
@@ -109,11 +101,9 @@ fn one_fixed_point_optimize() -> Result<(), anyhow::Error> {
     "#,
     );
     problem.initialize_constraints_and_weights(&bn, &properties)?;
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true)?;
+    let (encoder, mut solver) = encode_test_optimize(problem, true)?;
 
-    assert_eq!(solver.check(), SatResult::Sat);
-
-    let model = solver.get_model().unwrap();
+    let model = solver.check()?.expect("expected SAT");
     let fix = encoder.decode_state("fix", &model);
     assert_eq!(fix, BTreeMap::from_iter([(a, 0), (b, 1), (c, 0)]));
 
@@ -125,7 +115,6 @@ fn one_fixed_point_optimize() -> Result<(), anyhow::Error> {
     // And now do the same thing the other way around. Specification 111 has distance one to 011,
     // but distance 2 to 010, so the OR interpretation should be preferred.
 
-    let mut solver = build_test_optimization_solver();
     let mut problem = InferenceProblem::from_partially_specified_network(&bn)?;
 
     let properties = ModelAnnotation::from_model_string(
@@ -138,11 +127,9 @@ fn one_fixed_point_optimize() -> Result<(), anyhow::Error> {
     "#,
     );
     problem.initialize_constraints_and_weights(&bn, &properties)?;
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true)?;
+    let (encoder, mut solver) = encode_test_optimize(problem, true)?;
 
-    assert_eq!(solver.check(), SatResult::Sat);
-
-    let model = solver.get_model().unwrap();
+    let model = solver.check()?.expect("expected SAT");
     let fix = encoder.decode_state("fix", &model);
     assert_eq!(fix, BTreeMap::from_iter([(a, 0), (b, 1), (c, 1)]));
 

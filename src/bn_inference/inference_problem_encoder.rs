@@ -1,10 +1,16 @@
 use crate::bn_inference::InferenceProblem;
 use crate::bn_inference::UpdateFunctionDefinition;
-use crate::bn_inference::constraints::ValueComparison;
-use crate::deprecated::smt_solver::typed_ast::{MapDynAst, TypedAst};
-use crate::deprecated::smt_solver::{
-    AbstractBoundedIntSolver, AbstractMonotoneSolver, AbstractSolver, IntFunction,
+use crate::bn_inference::constraints::{
+    RegulatorIsEssential, RegulatorIsMonotone, ValueComparison,
 };
+use crate::smt_solver::DynSolverExtension;
+use crate::smt_solver::extensions::bounded_int::BoundedIntExtension;
+use crate::smt_solver::extensions::monotonicity::{
+    DynMonotonicityExtension, InstantiatedEagerMonotonicity, InstantiatedLazyMonotonicity,
+    MonotonicityExtension, QuantifiedAggregatedMonotonicity, QuantifiedIndividualMonotonicity,
+};
+use crate::smt_solver::utils::{IntFunction, MapDynAst, TypedAst, extract_function_points};
+use crate::smt_solver::{SoftConstraintStrategy, Solver};
 use anyhow::anyhow;
 use biodivine_lib_param_bn::{BooleanNetwork, Regulation, RegulatoryGraph, VariableId};
 use log::info;
@@ -16,29 +22,49 @@ use z3::{AstKind, Model};
 /// actually encode an [`InferenceProblem`] into a solver query. Subsequently, this object
 /// is also used to translate the elements of the resulting model back into an interpretable
 /// result.
-pub struct InferenceProblemEncoder<SOLVER> {
+pub struct InferenceProblemEncoder {
     /// Referencing the associated inference problem.
-    pub problem: InferenceProblem<SOLVER>,
+    pub problem: InferenceProblem,
     /// Update function definitions of model variables.
     update_functions: BTreeMap<VariableId, UpdateFunctionDefinition>,
     /// Assigns each declared state the literals necessary to construct the state.
     state_atoms: BTreeMap<String, BTreeMap<VariableId, TypedAst>>,
 }
 
-impl<SOLVER: AbstractBoundedIntSolver + 'static> InferenceProblemEncoder<SOLVER> {
-    /// Build a new encoder for a given [`InferenceProblem`] while also adding all
-    /// required assertions to the given solver.
-    ///
-    /// Once created, the encoder (and the underlying problem) should effectively remain immutable
-    /// to guarantee that the problem and its encoding stay in sync.
+impl InferenceProblemEncoder {
+    /// Build declarations and state atoms, configure extensions, then construct a [`Solver`]
+    /// and assert all constraints.
     ///
     /// If `propagate_observations` is set to `true`, the encoder will try to inline known
     /// values of atoms that are fully determined by observations.
-    pub fn new(
-        problem: InferenceProblem<SOLVER>,
-        solver: &mut SOLVER,
+    ///
+    /// TODO: `strategy` is an encode argument for now; later `solver_prototype` exposes it as a
+    /// CLI arg so one binary handles both hard and weighted inputs.
+    ///
+    /// TODO: `monotonicity` is an encode argument for now; later this should only get a strategy enum
+    /// and create the appropriate monotonicity extension internally.
+    pub fn encode(
+        problem: InferenceProblem,
         propagate_observations: bool,
-    ) -> Result<Self, anyhow::Error> {
+        strategy: SoftConstraintStrategy,
+        monotonicity: DynMonotonicityExtension,
+    ) -> Result<(Self, Solver), anyhow::Error> {
+        let (encoder, extensions) = Self::prepare(problem, propagate_observations, monotonicity)?;
+        let mut solver = Solver::new(strategy, extensions)?;
+        encoder.assert_into(&mut solver)?;
+        Ok((encoder, solver))
+    }
+
+    /// Create function declarations and state atoms, then configure the bounded-int and
+    /// monotonicity extensions. Does not construct a [`Solver`].
+    ///
+    /// If `propagate_observations` is set to `true`, the encoder will try to inline known
+    /// values of atoms that are fully determined by observations.
+    pub fn prepare(
+        problem: InferenceProblem,
+        propagate_observations: bool,
+        mut monotonicity: DynMonotonicityExtension,
+    ) -> Result<(Self, Vec<DynSolverExtension>), anyhow::Error> {
         let mut encoder = InferenceProblemEncoder {
             update_functions: problem
                 .variables()
@@ -79,13 +105,15 @@ impl<SOLVER: AbstractBoundedIntSolver + 'static> InferenceProblemEncoder<SOLVER>
             }
         }
 
+        let mut bounded_int_ext = BoundedIntExtension::new_strict();
+
         // Declare domains for `Int` update functions as long as they are uninterpreted:
         for (var, func) in &encoder.update_functions {
             let var_data = &encoder.problem[*var];
             if var_data.is_int()
                 && let Some(declaration) = func.as_uninterpreted()
             {
-                solver.declare_int(declaration, Some(var_data.domain))?;
+                bounded_int_ext.declare_int(declaration, Some(var_data.domain))?;
             }
         }
 
@@ -101,28 +129,66 @@ impl<SOLVER: AbstractBoundedIntSolver + 'static> InferenceProblemEncoder<SOLVER>
                     }
 
                     let func = atom.as_dyn_ref().decl();
-                    solver.declare_int(&func, Some(var_data.domain))?;
+                    bounded_int_ext.declare_int(&func, Some(var_data.domain))?;
                 }
             }
         }
 
         for constraint in encoder.problem.constraints() {
-            constraint.assert_self(&encoder, solver)?;
+            constraint.validate(&encoder.problem)?;
+
+            // TODO: New constraint types that need pre-registration must be added here.
+            if let Some(c) = constraint.downcast_ref::<RegulatorIsMonotone>() {
+                // Monotonicity has to be registered (only `RegulatorIsMonotone` needs this).
+                c.register_monotonicity(&encoder, monotonicity.as_mut())?;
+            }
+            if let Some(c) = constraint.downcast_ref::<RegulatorIsEssential>() {
+                // Auxiliary ints (introduced by essentiality encoding) have to be declared
+                // TODO: At the moment, `RegulatorIsEssential` is the only constraint whose encoding can generate
+                //       additional Int declarations. If more constraints need introducing new constants/variables,
+                //       we should consider adding an option to the encoder to allow for encoder-owned auxiliary atoms.
+                c.declare_auxiliary_ints(&encoder, &mut bounded_int_ext)?;
+            }
         }
 
-        Ok(encoder)
+        Ok((encoder, vec![Box::new(bounded_int_ext), monotonicity]))
     }
-}
 
-impl<SOLVER: AbstractSolver + 'static> InferenceProblemEncoder<SOLVER> {
+    /// Assert every constraint into an already constructed [`Solver`].
+    pub fn assert_into(&self, solver: &mut Solver) -> Result<(), anyhow::Error> {
+        for constraint in self.problem.constraints() {
+            constraint.assert_self(self, solver)?;
+        }
+        Ok(())
+    }
+
+    /// First registered monotonicity extension, if any.
+    ///
+    /// `dyn SolverExtension` cannot be downcast to `dyn MonotonicityExtension`, so each
+    /// concrete type is tried in turn.
+    fn monotonicity_extension(solver: &Solver) -> Option<&dyn MonotonicityExtension> {
+        for ext in solver.extensions() {
+            if let Some(e) = ext.downcast_ref::<InstantiatedEagerMonotonicity>() {
+                return Some(e);
+            }
+            if let Some(e) = ext.downcast_ref::<InstantiatedLazyMonotonicity>() {
+                return Some(e);
+            }
+            if let Some(e) = ext.downcast_ref::<QuantifiedIndividualMonotonicity>() {
+                return Some(e);
+            }
+            if let Some(e) = ext.downcast_ref::<QuantifiedAggregatedMonotonicity>() {
+                return Some(e);
+            }
+        }
+        None
+    }
+
     /// A static helper which creates one free atom for each variable value in a specific state.
     ///
     /// Note that the naming is deterministic, i.e., calling this method multiple times
     /// with the same `problem` and `variable` produces the same set of atoms.
-    fn mk_state_atoms(
-        problem: &InferenceProblem<SOLVER>,
-        state: &str,
-    ) -> BTreeMap<VariableId, TypedAst> {
+    fn mk_state_atoms(problem: &InferenceProblem, state: &str) -> BTreeMap<VariableId, TypedAst> {
         problem
             .variables()
             .map(|var| {
@@ -239,25 +305,43 @@ impl<SOLVER: AbstractSolver + 'static> InferenceProblemEncoder<SOLVER> {
             })
             .collect()
     }
-}
 
-impl<SOLVER: AbstractMonotoneSolver + 'static> InferenceProblemEncoder<SOLVER> {
-    /// Extract the update function inferred for the given [`VariableId`]. This is similar
-    /// to using [`AbstractMonotoneSolver::extract_monotone_function_points`],
-    /// but it also clamps the arguments of the function to their respective intervals,
-    /// eliminating unnecessary atoms. Furthermore, it should also support fully specified
-    /// update functions.
+    /// Extract the update function inferred for the given [`VariableId`].
+    ///
+    /// Uninterpreted functions are reconstructed from applications that appear in the solver's
+    /// enforced constraints, evaluated in `model`. Registered monotonicity then relaxes those
+    /// exact input points into inequalities. Fully specified functions are translated from their
+    /// explicit expression instead.
+    ///
+    /// Afterwards, each argument is clamped to its problem domain (dropping atoms that are
+    /// always true on that interval), the default output level is removed, and duplicate
+    /// clauses are cleaned up.
     pub fn decode_update_function(
         &self,
         variable: VariableId,
-        solver: &SOLVER,
+        solver: &Solver,
         model: &Model,
     ) -> Result<IntFunction, anyhow::Error> {
         let mut function = match self.update_function(variable) {
             UpdateFunctionDefinition::Uninterpreted(declaration) => {
-                solver.extract_monotone_function_points(declaration, model)?
+                // Collect input/output points from every application of this function that
+                // appears in a constraint the current strategy actually enforces.
+                let mut point_function =
+                    extract_function_points(solver.enforced_constraints(), declaration, model)?;
+                // The extracted points are equalities. If an argument is monotone, rewrite
+                // `x = v` as `x >= v` (positive) or `x <= v` (negative)
+                if let Some(fn_mono) = Self::monotonicity_extension(solver).and_then(|ext| {
+                    ext.monotonicity_registry()
+                        .function_monotonicity(&declaration.name())
+                }) {
+                    for (i, polarity) in fn_mono.monotone_arguments() {
+                        point_function.relax_monotone_argument(*i, *polarity);
+                    }
+                }
+                point_function
             }
             UpdateFunctionDefinition::FullySpecified(expression) => {
+                // The expression is already known; just wrap it as an `IntFunction`.
                 let var_data = &self.problem[variable];
                 let arg_signatures = var_data
                     .regulators_iter()
@@ -267,17 +351,18 @@ impl<SOLVER: AbstractMonotoneSolver + 'static> InferenceProblemEncoder<SOLVER> {
             }
         };
 
+        // Drop atoms that are universally true on each regulator's declared domain (e.g. `x >= 0` when the domain is `[0, 1]`).
         for (i, reg) in self.problem[variable].regulators.iter().enumerate() {
             function.clamp_argument(i, self.problem[*reg].domain);
         }
-        function.drop_default_output_level();
+        function.drop_default_output_level(); // Output `0` is the implicit default of an `IntFunction`.
         function.remove_duplicates();
         Ok(function)
     }
 
     pub fn decode_boolean_network(
         &self,
-        solver: &SOLVER,
+        solver: &Solver,
         model: &Model,
         infer_graph: bool,
     ) -> Result<BooleanNetwork, anyhow::Error> {

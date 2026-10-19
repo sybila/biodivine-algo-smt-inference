@@ -61,4 +61,9 @@ impl FunctionMonotonicityRegistry {
     pub fn contains(&self, name: &str) -> bool {
         self.function_data.contains_key(name)
     }
+
+    /// Return the monotonicity specification registered for the named function, if any.
+    pub fn function_monotonicity(&self, name: &str) -> Option<&FunctionMonotonicity> {
+        self.function_data.get(name)
+    }
 }

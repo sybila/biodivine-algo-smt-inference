@@ -1,8 +1,8 @@
 use crate::bn_inference::InferenceProblemIterator;
 use crate::bn_inference::constraints::StateIsFixedPoint;
 use crate::bn_inference::constraints::{CmpOp, ComparedValue, ValueComparison};
-use crate::bn_inference::integration_tests::build_test_solver;
-use crate::bn_inference::{BlockingAtom, InferenceProblem, InferenceProblemEncoder};
+use crate::bn_inference::integration_tests::encode_test_exact;
+use crate::bn_inference::{BlockingAtom, InferenceProblem};
 use biodivine_lib_param_bn::BooleanNetwork;
 use std::collections::{BTreeMap, HashSet};
 
@@ -21,17 +21,16 @@ fn iterate_all_naive_fixed_points() -> Result<(), anyhow::Error> {
     )
     .unwrap();
 
-    let mut solver = build_test_solver();
-
     let mut problem = InferenceProblem::from_partially_specified_network(&psbn)?;
     problem.declare_state("fix");
     problem.assert_constraint(StateIsFixedPoint::new("fix"))?;
 
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true)?;
+    let (encoder, solver) = encode_test_exact(problem, true)?;
     let iterator = InferenceProblemIterator::new(&encoder, solver, &[BlockingAtom::AllStates])?;
 
     let mut states = HashSet::new();
     for model in iterator {
+        let model = model?;
         states.insert(encoder.decode_state("fix", &model));
     }
 
@@ -57,11 +56,9 @@ fn iterate_unconstrainted_function() -> Result<(), anyhow::Error> {
 
     let a = psbn.as_graph().find_variable("a").unwrap();
 
-    let mut solver = build_test_solver();
-
     let problem = InferenceProblem::from_partially_specified_network(&psbn)?;
 
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true)?;
+    let (encoder, solver) = encode_test_exact(problem, true)?;
     let mut iterator = InferenceProblemIterator::new(
         &encoder,
         solver,
@@ -69,7 +66,10 @@ fn iterate_unconstrainted_function() -> Result<(), anyhow::Error> {
     )?;
 
     let mut functions = HashSet::new();
+    // `next()` keeps `iterator` available for `solver()` during decoding.
+    #[allow(clippy::while_let_on_iterator)]
     while let Some(model) = iterator.next() {
+        let model = model?;
         functions.insert(encoder.decode_update_function(a, iterator.solver(), &model)?);
     }
 
@@ -97,8 +97,6 @@ fn iterate_monotone_function_and_inputs() -> Result<(), anyhow::Error> {
     let b = psbn.as_graph().find_variable("b").unwrap();
     let out = psbn.as_graph().find_variable("out").unwrap();
 
-    let mut solver = build_test_solver();
-
     let mut problem = InferenceProblem::from_partially_specified_network(&psbn)?;
 
     // Assert that there is a fixed-point with `out=1`.
@@ -106,8 +104,8 @@ fn iterate_monotone_function_and_inputs() -> Result<(), anyhow::Error> {
     problem.assert_constraint(StateIsFixedPoint::new("fix"))?;
     problem.assert_constraint(ValueComparison::variable_assignment("fix", out, 1))?;
 
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true)?;
-    let mut iterator = InferenceProblemIterator::new(
+    let (encoder, solver) = encode_test_exact(problem, true)?;
+    let iterator = InferenceProblemIterator::new(
         &encoder,
         solver,
         &[
@@ -118,7 +116,8 @@ fn iterate_monotone_function_and_inputs() -> Result<(), anyhow::Error> {
     )?;
 
     let mut results = Vec::new();
-    while let Some(model) = iterator.next() {
+    for model in iterator {
+        let model = model?;
         let fix = encoder.decode_state("fix", &model);
         results.push(fix);
     }
@@ -159,8 +158,6 @@ fn iterate_partially_specified_function() -> Result<(), anyhow::Error> {
     let b = psbn.as_graph().find_variable("b").unwrap();
     let out = psbn.as_graph().find_variable("out").unwrap();
 
-    let mut solver = build_test_solver();
-
     let mut problem = InferenceProblem::from_partially_specified_network(&psbn)?;
 
     // Assert that f_out(1,1) = 1
@@ -174,7 +171,7 @@ fn iterate_partially_specified_function() -> Result<(), anyhow::Error> {
         ComparedValue::Constant(1),
     ))?;
 
-    let encoder = InferenceProblemEncoder::new(problem, &mut solver, true)?;
+    let (encoder, solver) = encode_test_exact(problem, true)?;
     let mut iterator = InferenceProblemIterator::new(
         &encoder,
         solver,
@@ -182,7 +179,9 @@ fn iterate_partially_specified_function() -> Result<(), anyhow::Error> {
     )?;
 
     let mut functions = Vec::new();
+    #[allow(clippy::while_let_on_iterator)]
     while let Some(model) = iterator.next() {
+        let model = model?;
         functions.push(encoder.decode_update_function(out, iterator.solver(), &model)?);
     }
 

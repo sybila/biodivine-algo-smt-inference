@@ -2,9 +2,7 @@ use crate::bn_inference::constraints::{ConstraintStrings, check_variable_domain}
 use crate::bn_inference::constraints::{check_state_exists, check_variable_exists, sorted_map};
 use crate::bn_inference::impl_simple_as_inference_constraint;
 use crate::bn_inference::{InferenceProblem, InferenceProblemEncoder, SimpleInferenceConstraint};
-use crate::deprecated::smt_solver::AbstractSolver;
-use crate::deprecated::smt_solver::typed_ast::AstType;
-use crate::deprecated::smt_solver::typed_ast::TypedAst;
+use crate::smt_solver::{AstType, TypedAst};
 use anyhow::anyhow;
 use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation, VariableId};
 use std::fmt::{Debug, Display, Formatter};
@@ -19,10 +17,7 @@ pub enum ComparedValue {
 
 impl ComparedValue {
     /// Check that this value can be safely evaluated in the context of the given `problem`.
-    pub fn validate<SOLVER: 'static>(
-        &self,
-        problem: &InferenceProblem<SOLVER>,
-    ) -> Result<(), anyhow::Error> {
+    pub fn validate(&self, problem: &InferenceProblem) -> Result<(), anyhow::Error> {
         match self {
             ComparedValue::Constant(_) => Ok(()),
             ComparedValue::VariableInState(state, variable) => {
@@ -54,7 +49,7 @@ impl ComparedValue {
     }
 
     /// Get the underlying type of this value.
-    pub fn get_ast_type<SOLVER: 'static>(&self, problem: &InferenceProblem<SOLVER>) -> AstType {
+    pub fn get_ast_type(&self, problem: &InferenceProblem) -> AstType {
         match self {
             ComparedValue::Constant(value) => {
                 if *value <= 1 {
@@ -72,9 +67,9 @@ impl ComparedValue {
 
     /// Create a [`TypedAst`] representing this value, automatically converting Boolean constants
     /// to integers if necessary, but otherwise preserving type safety.
-    pub fn as_ast<SOLVER: AbstractSolver + 'static>(
+    pub fn as_ast(
         &self,
-        encoder: &InferenceProblemEncoder<SOLVER>,
+        encoder: &InferenceProblemEncoder,
         my_type: AstType,
         other_type: AstType,
     ) -> Result<TypedAst, anyhow::Error> {
@@ -250,7 +245,7 @@ impl ValueComparison {
     ///
     /// The method returns each constraint together with its metadata (again represented as
     /// an annotation).
-    pub fn read_from<'a, SOLVER: AbstractSolver + 'static>(
+    pub fn read_from<'a>(
         psbn: &BooleanNetwork,
         model_annotation: &'a ModelAnnotation,
     ) -> Result<Vec<(Self, &'a ModelAnnotation)>, anyhow::Error> {
@@ -276,8 +271,8 @@ impl ValueComparison {
     }
 }
 
-impl<SOLVER: AbstractSolver + 'static> SimpleInferenceConstraint<SOLVER> for ValueComparison {
-    fn validate(&self, problem: &InferenceProblem<SOLVER>) -> Result<(), anyhow::Error> {
+impl SimpleInferenceConstraint for ValueComparison {
+    fn validate(&self, problem: &InferenceProblem) -> Result<(), anyhow::Error> {
         // Check that the variables and states exist:
         self.left.validate(problem)?;
         self.right.validate(problem)?;
@@ -295,10 +290,7 @@ impl<SOLVER: AbstractSolver + 'static> SimpleInferenceConstraint<SOLVER> for Val
         Ok(())
     }
 
-    fn mk_assertion(
-        &self,
-        encoder: &InferenceProblemEncoder<SOLVER>,
-    ) -> Result<Bool, anyhow::Error> {
+    fn mk_assertion(&self, encoder: &InferenceProblemEncoder) -> Result<Bool, anyhow::Error> {
         let left_type = self.left.get_ast_type(&encoder.problem);
         let right_type = self.right.get_ast_type(&encoder.problem);
 

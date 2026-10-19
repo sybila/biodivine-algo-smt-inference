@@ -1,9 +1,9 @@
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{check_regulator_exists, check_variable_exists};
 use crate::bn_inference::{InferenceConstraint, InferenceProblem, InferenceProblemEncoder};
-use crate::deprecated::smt_solver::AbstractBoundedIntSolver;
-use crate::deprecated::smt_solver::typed_ast::AstType;
-use crate::deprecated::smt_solver::typed_ast::TypedAst;
+use crate::smt_solver::Solver;
+use crate::smt_solver::extensions::bounded_int::BoundedIntExtension;
+use crate::smt_solver::utils::{AstType, TypedAst};
 use anyhow::anyhow;
 use biodivine_lib_param_bn::{RegulatoryGraph, VariableId};
 use log::info;
@@ -29,25 +29,51 @@ impl RegulatorIsEssential {
             .map(|it| Self::new(it.target, it.regulator))
             .collect()
     }
-}
 
-impl<SOLVER: AbstractBoundedIntSolver + 'static> InferenceConstraint<SOLVER>
-    for RegulatorIsEssential
-{
-    /// Ensure that `target` exists and it has the given `regulator`.
-    fn validate(&self, problem: &InferenceProblem<SOLVER>) -> Result<(), anyhow::Error> {
-        check_variable_exists(problem, self.target)?;
-        check_regulator_exists(problem, self.target, self.regulator)?;
-        Ok(())
+    /// Deterministic names for the auxiliary atoms used to encode essentiality (left side).
+    fn arg_name(&self, arg_index: usize) -> String {
+        format!(
+            "essential_{}_{}_arg{}",
+            self.target.to_index(),
+            self.regulator.to_index(),
+            arg_index
+        )
     }
 
-    fn assert_self(
+    /// Deterministic name for the auxiliary atoms used to encode essentiality (right side).
+    fn prime_name(&self) -> String {
+        format!(
+            "essential_{}_{}_prime",
+            self.target.to_index(),
+            self.regulator.to_index()
+        )
+    }
+
+    /// Create the auxiliary atom for the argument of the target function (left side).
+    fn mk_arg_atom(&self, encoder: &InferenceProblemEncoder, arg_index: usize) -> TypedAst {
+        let regulators: Vec<_> = encoder.problem[self.target].regulators_iter().collect();
+        let reg = regulators[arg_index];
+        encoder.problem[reg]
+            .ast_type()
+            .new_const(self.arg_name(arg_index))
+    }
+
+    /// Create the auxiliary atom for the regulator of the target function (right side).
+    fn mk_prime_atom(&self, encoder: &InferenceProblemEncoder) -> TypedAst {
+        encoder.problem[self.regulator]
+            .ast_type()
+            .new_const(self.prime_name())
+    }
+
+    /// Declare domains for this constraint's auxiliary `Int` atoms, or check essentiality
+    /// on a fully specified update function. Called from [`InferenceProblemEncoder::prepare`].
+    pub(crate) fn declare_auxiliary_ints(
         &self,
-        encoder: &InferenceProblemEncoder<SOLVER>,
-        solver: &mut SOLVER,
+        encoder: &InferenceProblemEncoder,
+        bounded_int_ext: &mut BoundedIntExtension,
     ) -> Result<(), anyhow::Error> {
         info!(
-            "Asserting: regulator `{:?}` is essential in target `{:?}`.",
+            "Configuring: regulator `{:?}` is essential in target `{:?}`.",
             self.regulator, self.target
         );
         let target_data = &encoder.problem[self.target];
@@ -104,38 +130,55 @@ impl<SOLVER: AbstractBoundedIntSolver + 'static> InferenceConstraint<SOLVER>
             };
         }
 
-        // If the function is uninterpreted, build a general query that will be added
-        // to the inference constraints.
+        // If the function is uninterpreted, declare domains for the auxiliary atoms that
+        // `assert_self` will use.
+        for (i, reg) in target_data.regulators_iter().enumerate() {
+            let reg_data = &encoder.problem[reg];
+            if reg_data.is_int() {
+                let atom = self.mk_arg_atom(encoder, i);
+                bounded_int_ext.declare_int(&atom.as_dyn_ref().decl(), Some(reg_data.domain))?;
+            }
+        }
 
+        let regulator_data = &encoder.problem[self.regulator];
+        if regulator_data.is_int() {
+            let prime = self.mk_prime_atom(encoder);
+            bounded_int_ext.declare_int(&prime.as_dyn_ref().decl(), Some(regulator_data.domain))?;
+        }
+
+        Ok(())
+    }
+}
+
+impl InferenceConstraint for RegulatorIsEssential {
+    /// Ensure that `target` exists and it has the given `regulator`.
+    fn validate(&self, problem: &InferenceProblem) -> Result<(), anyhow::Error> {
+        check_variable_exists(problem, self.target)?;
+        check_regulator_exists(problem, self.target, self.regulator)?;
+        Ok(())
+    }
+
+    fn assert_self(
+        &self,
+        encoder: &InferenceProblemEncoder,
+        solver: &mut Solver,
+    ) -> Result<(), anyhow::Error> {
+        if matches!(
+            encoder.update_function(self.target),
+            UpdateFunctionDefinition::FullySpecified(_)
+        ) {
+            return Ok(());
+        }
+
+        let target_data = &encoder.problem[self.target];
         let regulator_data = &encoder.problem[self.regulator];
         let argument_index = encoder.problem[self.target]
             .regulator_index(self.regulator)
             .unwrap_or_else(|| unreachable!()); // Must fail during validation.
 
-        let essential_name = format!(
-            "essential_{}_{}",
-            self.target.to_index(),
-            self.regulator.to_index()
-        );
-
-        // Create a fresh free atom for each argument.
-        let mut args = target_data
-            .regulators_iter()
-            .map(|reg| {
-                encoder.problem[reg]
-                    .ast_type()
-                    .new_fresh_const(essential_name.as_str())
-            })
-            .collect::<Vec<_>>();
-
-        // Declare the domains of all newly created arguments:
-        for (reg, arg) in target_data.regulators_iter().zip(args.iter()) {
-            let reg_data = &encoder.problem[reg];
-            if reg_data.is_int() {
-                let func = arg.as_dyn_ref().decl();
-                solver.declare_int(&func, Some(reg_data.domain))?;
-            }
-        }
+        let mut args: Vec<TypedAst> = (0..target_data.regulators.len())
+            .map(|i| self.mk_arg_atom(encoder, i))
+            .collect();
 
         if regulator_data.ast_type() == AstType::Bool {
             // For Boolean arguments, we can simplify the constraint creation process because
@@ -146,25 +189,15 @@ impl<SOLVER: AbstractBoundedIntSolver + 'static> InferenceConstraint<SOLVER>
             let call_args = encoder.mk_update_function_call(self.target, &args);
             args[argument_index] = AstType::Bool.new_value(1);
             let call_args_prime = encoder.mk_update_function_call(self.target, &args);
-            solver.assert(&call_args.eq(&call_args_prime)?.not());
-
+            solver.assert(&call_args.eq(&call_args_prime)?.not())?;
             return Ok(());
-        }
-
-        let arg_prime = regulator_data
-            .ast_type()
-            .new_fresh_const(essential_name.as_str());
-        if regulator_data.is_int() {
-            // If the regulator is `Int`, declare its domain.
-            let func = arg_prime.as_dyn_ref().decl();
-            solver.declare_int(&func, Some(regulator_data.domain))?;
         }
 
         // Assert that `update(args) != update(args[i=i_prime]])`.
         let call_args = encoder.mk_update_function_call(self.target, &args);
-        args[argument_index] = arg_prime;
+        args[argument_index] = self.mk_prime_atom(encoder);
         let call_args_prime = encoder.mk_update_function_call(self.target, &args);
-        solver.assert(&call_args.eq(&call_args_prime)?.not());
+        solver.assert(&call_args.eq(&call_args_prime)?.not())?;
 
         Ok(())
     }

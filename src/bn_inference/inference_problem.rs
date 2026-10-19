@@ -3,10 +3,7 @@ use crate::bn_inference::constraints::{
     StateComparison, StateIsFixedPoint, ValueComparison,
 };
 use crate::bn_inference::{DynInferenceConstraint, InferenceConstraint};
-use crate::deprecated::smt_solver::typed_ast::{AstType, TypedAst};
-use crate::deprecated::smt_solver::{
-    AbstractMonotoneBoundedIntOptimizeSolver, AbstractMonotoneBoundedIntSolver,
-};
+use crate::smt_solver::{AstType, TypedAst};
 use biodivine_lib_param_bn::{
     BooleanNetwork, FnUpdate, ModelAnnotation, RegulatoryGraph, VariableId,
 };
@@ -18,14 +15,14 @@ use z3::ast::Bool;
 use z3::{Sort, SortKind};
 
 /// Stores input data for a model inference problem without interacting with a solver.
-pub struct InferenceProblem<SOLVER> {
+pub struct InferenceProblem {
     /// Collection describing the properties of variables that must appear in the inferred model.
     declared_variables: Vec<VariableData>,
     /// Collection of "named states" that can be referenced by inference constraints
     /// to assert model properties.
     declared_abstract_states: BTreeSet<String>,
     /// List of constraints that must be satisfied by the inferred model.
-    inference_constraints: Vec<DynInferenceConstraint<SOLVER>>,
+    inference_constraints: Vec<DynInferenceConstraint>,
 }
 
 /// A data struct managing known information about one model variable within [`InferenceProblem`].
@@ -121,7 +118,7 @@ impl VariableData {
     }
 }
 
-impl<SOLVER: 'static> Index<VariableId> for InferenceProblem<SOLVER> {
+impl Index<VariableId> for InferenceProblem {
     type Output = VariableData;
 
     fn index(&self, index: VariableId) -> &Self::Output {
@@ -130,21 +127,21 @@ impl<SOLVER: 'static> Index<VariableId> for InferenceProblem<SOLVER> {
     }
 }
 
-impl<SOLVER: 'static> IndexMut<VariableId> for InferenceProblem<SOLVER> {
+impl IndexMut<VariableId> for InferenceProblem {
     fn index_mut(&mut self, index: VariableId) -> &mut Self::Output {
         self.get_variable_mut(index)
             .unwrap_or_else(|| panic!("Variable `{index:?}` not found."))
     }
 }
 
-impl<SOLVER: 'static> Default for InferenceProblem<SOLVER> {
+impl Default for InferenceProblem {
     fn default() -> Self {
         InferenceProblem::new()
     }
 }
 
-impl<SOLVER: 'static> InferenceProblem<SOLVER> {
-    pub fn new() -> InferenceProblem<SOLVER> {
+impl InferenceProblem {
+    pub fn new() -> InferenceProblem {
         InferenceProblem {
             declared_variables: vec![],
             declared_abstract_states: Default::default(),
@@ -182,7 +179,7 @@ impl<SOLVER: 'static> InferenceProblem<SOLVER> {
         self.declared_abstract_states.iter().cloned()
     }
 
-    pub fn constraints(&self) -> impl Iterator<Item = &dyn InferenceConstraint<SOLVER>> {
+    pub fn constraints(&self) -> impl Iterator<Item = &dyn InferenceConstraint> {
         self.inference_constraints.iter().map(|it| it.as_ref())
     }
 
@@ -222,7 +219,7 @@ impl<SOLVER: 'static> InferenceProblem<SOLVER> {
     ///
     /// Note that variables cannot be created or modified once any inference constraint
     /// has been added to this [`InferenceProblem`] instance.
-    pub fn assert_constraint<C: InferenceConstraint<SOLVER>>(
+    pub fn assert_constraint<C: InferenceConstraint>(
         &mut self,
         constraint: C,
     ) -> Result<(), anyhow::Error> {
@@ -237,21 +234,17 @@ impl<SOLVER: 'static> InferenceProblem<SOLVER> {
     /// has been added to this [`InferenceProblem`] instance.
     pub fn assert_dyn_constraint(
         &mut self,
-        constraint: DynInferenceConstraint<SOLVER>,
+        constraint: DynInferenceConstraint,
     ) -> Result<(), anyhow::Error> {
         constraint.validate(self)?;
         self.inference_constraints.push(constraint);
         Ok(())
     }
-}
 
-impl<SOLVER: AbstractMonotoneBoundedIntSolver + 'static> InferenceProblem<SOLVER> {
     /// Completely initialize the [`InferenceProblem`] from the given [`RegulatoryGraph`],
     /// declaring all variables as Boolean and using their declared regulations. All update
     /// functions are considered uninterpreted.
-    pub fn from_regulatory_graph(
-        rg: &RegulatoryGraph,
-    ) -> Result<InferenceProblem<SOLVER>, anyhow::Error> {
+    pub fn from_regulatory_graph(rg: &RegulatoryGraph) -> Result<InferenceProblem, anyhow::Error> {
         let mut inference_problem = InferenceProblem::new();
 
         // Declare all variables:
@@ -269,7 +262,7 @@ impl<SOLVER: AbstractMonotoneBoundedIntSolver + 'static> InferenceProblem<SOLVER
     /// specified functions.
     pub fn from_partially_specified_network(
         psbn: &BooleanNetwork,
-    ) -> Result<InferenceProblem<SOLVER>, anyhow::Error> {
+    ) -> Result<InferenceProblem, anyhow::Error> {
         let mut inference_problem = InferenceProblem::new();
 
         // Declare all variables:
@@ -414,15 +407,15 @@ impl<SOLVER: AbstractMonotoneBoundedIntSolver + 'static> InferenceProblem<SOLVER
 
         // Then go through different types of constraints, parse them, and assert them.
 
-        for (c, _meta) in StateComparison::read_from::<SOLVER>(annotation)? {
+        for (c, _meta) in StateComparison::read_from(annotation)? {
             self.assert_constraint(c)?;
         }
 
-        for (c, _meta) in StateIsFixedPoint::read_from::<SOLVER>(annotation)? {
+        for (c, _meta) in StateIsFixedPoint::read_from(annotation)? {
             self.assert_constraint(c)?;
         }
 
-        for (c, _meta) in ValueComparison::read_from::<SOLVER>(psbn, annotation)? {
+        for (c, _meta) in ValueComparison::read_from(psbn, annotation)? {
             self.assert_constraint(c)?;
         }
 
@@ -444,9 +437,7 @@ impl<SOLVER: AbstractMonotoneBoundedIntSolver + 'static> InferenceProblem<SOLVER
         }
         Ok(())
     }
-}
 
-impl<SOLVER: AbstractMonotoneBoundedIntOptimizeSolver + 'static> InferenceProblem<SOLVER> {
     /// Read all constraints from an annotated `.aeon` file, including any weights
     /// and priority classes, and assert them into the provided inference problem.
     ///
@@ -463,15 +454,15 @@ impl<SOLVER: AbstractMonotoneBoundedIntOptimizeSolver + 'static> InferenceProble
 
         // Then go through different types of constraints, parse them, and assert them.
 
-        for (c, meta) in StateComparison::read_from::<SOLVER>(annotation)? {
+        for (c, meta) in StateComparison::read_from(annotation)? {
             self.assert_dyn_constraint(SoftConstraint::wrap_if_soft(c, meta)?)?;
         }
 
-        for (c, meta) in StateIsFixedPoint::read_from::<SOLVER>(annotation)? {
+        for (c, meta) in StateIsFixedPoint::read_from(annotation)? {
             self.assert_dyn_constraint(SoftConstraint::wrap_if_soft(c, meta)?)?;
         }
 
-        for (c, meta) in ValueComparison::read_from::<SOLVER>(psbn, annotation)? {
+        for (c, meta) in ValueComparison::read_from(psbn, annotation)? {
             self.assert_dyn_constraint(SoftConstraint::wrap_if_soft(c, meta)?)?;
         }
 
@@ -485,7 +476,7 @@ impl<SOLVER: AbstractMonotoneBoundedIntOptimizeSolver + 'static> InferenceProble
 
         let mut existing_priority_classes = BTreeSet::new();
         for c in &self.inference_constraints {
-            let Some(c) = c.downcast_ref::<SoftConstraint<SOLVER>>() else {
+            let Some(c) = c.downcast_ref::<SoftConstraint>() else {
                 continue;
             };
             existing_priority_classes.insert(c.priority_class);

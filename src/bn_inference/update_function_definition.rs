@@ -1,5 +1,4 @@
 use crate::bn_inference::InferenceProblem;
-use crate::deprecated::smt_solver::AbstractSolver;
 use biodivine_lib_param_bn::{FnUpdate, VariableId};
 use z3::FuncDecl;
 
@@ -21,8 +20,8 @@ impl UpdateFunctionDefinition {
     /// functions is deterministic, i.e., calling this method multiple
     /// times with the same `problem` and `variable` produces equivalent
     /// uninterpreted function declaration.
-    pub fn from_variable_data<SOLVER: AbstractSolver + 'static>(
-        problem: &InferenceProblem<SOLVER>,
+    pub fn from_variable_data(
+        problem: &InferenceProblem,
         variable: VariableId,
     ) -> UpdateFunctionDefinition {
         let var_data = &problem[variable];

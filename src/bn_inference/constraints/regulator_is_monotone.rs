@@ -1,8 +1,9 @@
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{check_regulator_exists, check_variable_exists};
 use crate::bn_inference::{InferenceConstraint, InferenceProblem, InferenceProblemEncoder};
-use crate::deprecated::smt_solver::AbstractMonotoneSolver;
-use crate::deprecated::smt_solver::typed_ast::TypedAst;
+use crate::smt_solver::Solver;
+use crate::smt_solver::extensions::monotonicity::{MonotonicityConstraint, MonotonicityExtension};
+use crate::smt_solver::utils::TypedAst;
 use anyhow::anyhow;
 use biodivine_lib_param_bn::{Monotonicity, RegulatoryGraph, VariableId};
 use log::info;
@@ -48,23 +49,16 @@ impl RegulatorIsMonotone {
             })
             .collect()
     }
-}
 
-impl<SOLVER: AbstractMonotoneSolver + 'static> InferenceConstraint<SOLVER> for RegulatorIsMonotone {
-    /// Ensure that `target` exists and it has the given `regulator`.
-    fn validate(&self, problem: &InferenceProblem<SOLVER>) -> Result<(), anyhow::Error> {
-        check_variable_exists(problem, self.target)?;
-        check_regulator_exists(problem, self.target, self.regulator)?;
-        Ok(())
-    }
-
-    fn assert_self(
+    /// Register this regulation with the monotonicity extension, or check it on a fully
+    /// specified update function. Called from [`InferenceProblemEncoder::prepare`].
+    pub(crate) fn register_monotonicity(
         &self,
-        encoder: &InferenceProblemEncoder<SOLVER>,
-        solver: &mut SOLVER,
+        encoder: &InferenceProblemEncoder,
+        monotonicity: &mut dyn MonotonicityExtension,
     ) -> Result<(), anyhow::Error> {
         info!(
-            "Asserting: regulator `{:?}` is monotone (is_positive={}) in target `{:?}`.",
+            "Configuring: regulator `{:?}` is monotone (is_positive={}) in target `{:?}`.",
             self.regulator, self.is_positive, self.target
         );
         let function = encoder.update_function(self.target);
@@ -73,13 +67,19 @@ impl<SOLVER: AbstractMonotoneSolver + 'static> InferenceConstraint<SOLVER> for R
             .unwrap_or_else(|| unreachable!()); // Must fail during validation.
 
         match function {
-            UpdateFunctionDefinition::Uninterpreted(function) => {
-                // If the function is uninterpreted, assert monotonicity as a solver property.
-                if self.is_positive {
-                    solver.set_monotone(function, argument_index)
-                } else {
-                    solver.set_antimonotone(function, argument_index)
-                }
+            UpdateFunctionDefinition::Uninterpreted(_) => {
+                // If the function is uninterpreted, register monotonicity as a solver-extension
+                // property.
+                // `FuncDecl` is not `Clone`; reconstruct the same deterministic declaration.
+                // TODO: This is a hack and should maybe be replaced once we have some typed update function structs.
+                let UpdateFunctionDefinition::Uninterpreted(function) =
+                    UpdateFunctionDefinition::from_variable_data(&encoder.problem, self.target)
+                else {
+                    unreachable!()
+                };
+                let constraint =
+                    MonotonicityConstraint::new(function, argument_index, self.is_positive)?;
+                monotonicity.register_monotonicity(constraint)
             }
             UpdateFunctionDefinition::FullySpecified(expression) => {
                 // If the function is fully specified, execute a completely separate solver
@@ -134,5 +134,23 @@ impl<SOLVER: AbstractMonotoneSolver + 'static> InferenceConstraint<SOLVER> for R
                 }
             }
         }
+    }
+}
+
+impl InferenceConstraint for RegulatorIsMonotone {
+    /// Ensure that `target` exists and it has the given `regulator`.
+    fn validate(&self, problem: &InferenceProblem) -> Result<(), anyhow::Error> {
+        check_variable_exists(problem, self.target)?;
+        check_regulator_exists(problem, self.target, self.regulator)?;
+        Ok(())
+    }
+
+    /// Assert nothing, since monotonicity is handled by the solver extensions.
+    fn assert_self(
+        &self,
+        _encoder: &InferenceProblemEncoder,
+        _solver: &mut Solver,
+    ) -> Result<(), anyhow::Error> {
+        Ok(())
     }
 }
