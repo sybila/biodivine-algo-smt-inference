@@ -1,4 +1,6 @@
-use biodivine_algo_smt_inference::bn_inference::constraints::{StateIsFixedPoint, ValueComparison};
+use biodivine_algo_smt_inference::bn_inference::constraints::{
+    SoftConstraint, StateIsFixedPoint, ValueComparison,
+};
 use biodivine_algo_smt_inference::bn_inference::{
     BlockingAtom, InferenceProblem, InferenceProblemEncoder, InferenceProblemIterator,
 };
@@ -10,9 +12,12 @@ use biodivine_algo_smt_inference::smt_solver::{SoftConstraintStrategy, Solver};
 use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation};
 use clap::Parser;
 use clap::builder::PossibleValuesParser;
-use log::{error, info};
-use std::collections::BTreeMap;
+use log::{debug, error, info};
+use num_rational::BigRational;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::str::FromStr;
+use std::time::Instant;
 use z3::{Model, set_global_param};
 
 fn parse_blocking_atom(input: &str) -> Result<BlockingAtom, String> {
@@ -56,6 +61,18 @@ struct Arguments {
     /// If set to `true`, the solver will also print the inferred state valuations.
     #[clap(long, default_value = "false")]
     print_state_valuations: bool,
+
+    /// If set to `true`, the solver will also print a summary of violated soft constraints
+    /// for found solutions.
+    /// If `verbose` is set to `debug`, it also prints every violated constraint.
+    #[clap(long, default_value = "false")]
+    print_soft_constraints: bool,
+
+    /// If set to `true`, the solver will also print every intermediate solution found during optimization,
+    /// using the same print settings as for the final solution (except for printing/saving update rules).
+    /// Only used with `--soft-constraint-strategy=enforced`.
+    #[clap(long, default_value = "false")]
+    print_intermediate_results: bool,
 
     /// Log level verbosity. Flag `-v` sets log level to 'info'. Manually, you can specify: 'trace', 'debug', 'info', 'warn', or 'error'.
     /// Settings 'info', 'debug' and 'trace' also enable verbose logging within Z3.
@@ -103,7 +120,7 @@ fn monotonicity_extension(args: &Arguments) -> Result<DynMonotonicityExtension, 
 
 fn print_solution_details(
     encoder: &InferenceProblemEncoder,
-    solver: &Solver,
+    solver: Option<&Solver>,
     model: &Model,
     psbn: &BooleanNetwork,
     args: &Arguments,
@@ -112,19 +129,31 @@ fn print_solution_details(
     if solution_index > 0 {
         println!("=== Solution #{solution_index} ===");
     }
-    if let Some(output_path) = &args.output_path {
-        let output_path = if solution_index > 0 {
-            output_path.replace(".aeon", &format!("{solution_index}.aeon"))
-        } else {
-            output_path.clone()
-        };
 
-        match encoder.decode_boolean_network(solver, model, true) {
-            Ok(bn) => {
-                std::fs::write(output_path, bn.to_string())?;
+    // Intermediate optimize models pass `solver = None` and skip update-rule decode / `.aeon` save.
+    if let Some(solver) = solver {
+        if let Some(output_path) = &args.output_path {
+            let output_path = if solution_index > 0 {
+                output_path.replace(".aeon", &format!("{solution_index}.aeon"))
+            } else {
+                output_path.clone()
+            };
+
+            match encoder.decode_boolean_network(solver, model, true) {
+                Ok(bn) => {
+                    std::fs::write(output_path, bn.to_string())?;
+                }
+                Err(err) => {
+                    error!("Unable to decode Boolean network. {err}");
+                }
             }
-            Err(err) => {
-                error!("Unable to decode Boolean network. {err}");
+        }
+
+        if args.print_update_rules {
+            for var in psbn.variables() {
+                let function = encoder.decode_update_function(var, solver, model)?;
+                println!("=== Function table {} ===", psbn.get_variable_name(var));
+                println!("{function}");
             }
         }
     }
@@ -141,19 +170,91 @@ fn print_solution_details(
         }
     }
 
-    if args.print_update_rules {
-        for var in psbn.variables() {
-            let function = encoder.decode_update_function(var, solver, model)?;
-            println!("=== Function table {} ===", psbn.get_variable_name(var));
-            println!("{function}");
-        }
+    if args.print_soft_constraints {
+        println!("=== Constraint satisfaction ===");
+        print_violated_clauses(encoder, model)?;
     }
 
     Ok(())
 }
 
+/// Print summary statistics about violated soft constraints (and the actual constraints).
+fn print_violated_clauses(
+    encoder: &InferenceProblemEncoder,
+    model: &Model,
+) -> Result<(), anyhow::Error> {
+    #[derive(Default)]
+    struct ViolationStats {
+        total: BigRational,
+        violated: BigRational,
+        violated_constraints: u32,
+        total_constraints: u32,
+    }
+
+    let mut per_class_data: BTreeMap<u32, ViolationStats> = BTreeMap::new();
+
+    for constraint in encoder.problem.constraints() {
+        let Some(constraint) = constraint.downcast_ref::<SoftConstraint>() else {
+            continue;
+        };
+
+        let data = per_class_data.entry(constraint.priority_class).or_default();
+        data.total += &constraint.weight;
+        data.total_constraints += 1;
+
+        let formula = constraint.constraint.mk_assertion(encoder)?;
+
+        let is_satisfied = model
+            .eval(&formula, true)
+            .and_then(|it| it.as_bool())
+            .expect("Constraint cannot be evaluated.");
+
+        if !is_satisfied {
+            data.violated_constraints += 1;
+            data.violated += &constraint.weight;
+            debug!("Violated: `{constraint:?}`");
+        }
+    }
+
+    for (cls, data) in per_class_data.iter() {
+        println!(
+            "Priority class `{cls}` model penalty: `{}` out of `{}` across `{}` out of `{}` constraints.",
+            data.violated, data.total, data.violated_constraints, data.total_constraints,
+        );
+    }
+
+    Ok(())
+}
+
+/// Print Optimize objective bounds for each soft-constraint priority class.
+///
+/// TODO: This code should be simplified once we have a nicer way of handling priority classes.
+fn print_priority_class_bounds(
+    encoder: &InferenceProblemEncoder,
+    solver: &Solver,
+) -> Result<(), anyhow::Error> {
+    let mut priority_classes = BTreeSet::new();
+    for c in encoder.problem.constraints() {
+        let Some(c) = c.downcast_ref::<SoftConstraint>() else {
+            continue;
+        };
+        priority_classes.insert(c.priority_class);
+    }
+    for cls in 0..priority_classes.len() {
+        println!(
+            "Priority class `{cls}` penalty bounds: [{:?}, {:?}]",
+            solver.get_lower(u32::try_from(cls)?),
+            solver.get_upper(u32::try_from(cls)?),
+        );
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), anyhow::Error> {
     let args = Arguments::parse();
+    let strategy = soft_constraint_strategy(&args);
+    let args = Rc::new(args);
+    let start = Instant::now();
 
     if let Some(ref log_level_str) = args.verbose {
         let filter = match log_level_str.as_str() {
@@ -179,7 +280,7 @@ fn main() -> Result<(), anyhow::Error> {
 
     let model_string = std::fs::read_to_string(&args.model_path)?;
     let psbn = BooleanNetwork::try_from(model_string.as_str()).map_err(anyhow::Error::msg)?;
-    let psbn = psbn.name_implicit_parameters();
+    let psbn = Rc::new(psbn.name_implicit_parameters());
 
     info!("Loading observations and collecting fixed-point specification...");
 
@@ -239,9 +340,31 @@ fn main() -> Result<(), anyhow::Error> {
     let (encoder, mut solver) = InferenceProblemEncoder::encode(
         inference_problem,
         args.propagate_observations.unwrap_or(true),
-        soft_constraint_strategy(&args),
+        strategy,
         monotonicity_extension(&args)?,
     )?;
+    let encoder = Rc::new(encoder);
+
+    if args.print_intermediate_results && strategy == SoftConstraintStrategy::ENFORCED {
+        let args_copy = args.clone();
+        let psbn_copy = psbn.clone();
+        let encoder_copy = encoder.clone();
+        solver.register_model_handler(Box::new(move |model| {
+            info!(
+                "New solution found. Elapsed: {}ms.",
+                start.elapsed().as_millis()
+            );
+            print_solution_details(
+                encoder_copy.as_ref(),
+                None,
+                model,
+                psbn_copy.as_ref(),
+                args_copy.as_ref(),
+                0,
+            )
+            .expect("Failed to report intermediate solution");
+        }))?;
+    }
 
     info!("Checking for solution...");
 
@@ -249,41 +372,46 @@ fn main() -> Result<(), anyhow::Error> {
     let sat = first_model.is_some();
     info!("Has solution? {sat}");
 
-    if sat {
-        if args.solutions == 1 {
-            let model = first_model.expect("Correctness violation: SAT result without a model.");
-            print_solution_details(&encoder, &solver, &model, &psbn, &args, 0)?;
-        } else if args.solutions > 1 {
-            info!("Enumeration projection: {:?}", args.projection);
+    if sat && args.solutions == 1 {
+        let model = first_model.expect("Correctness violation: SAT result without a model.");
+        print_solution_details(&encoder, Some(&solver), &model, &psbn, &args, 0)?;
+    }
 
-            let mut iterator = InferenceProblemIterator::new(&encoder, solver, &args.projection)?;
-            let mut solution_count = 1;
+    if strategy == SoftConstraintStrategy::ENFORCED {
+        print_priority_class_bounds(encoder.as_ref(), &solver)?;
+    }
 
-            while solution_count <= args.solutions {
-                let Some(model) = iterator.next() else {
-                    break;
-                };
-                let model = model?;
+    if sat && args.solutions > 1 {
+        info!("Enumeration projection: {:?}", args.projection);
 
-                info!("Found solution {solution_count}.");
+        let mut iterator =
+            InferenceProblemIterator::new(encoder.as_ref(), solver, &args.projection)?;
+        let mut solution_count = 1;
 
-                print_solution_details(
-                    &encoder,
-                    iterator.solver(),
-                    &model,
-                    &psbn,
-                    &args,
-                    solution_count,
-                )?;
+        while solution_count <= args.solutions {
+            let Some(model) = iterator.next() else {
+                break;
+            };
+            let model = model?;
 
-                solution_count += 1;
-            }
+            info!("Found solution {solution_count}.");
 
-            info!(
-                "Enumerated {solution_count} solution(s) (limit: {}).",
-                args.solutions
-            );
+            print_solution_details(
+                encoder.as_ref(),
+                Some(iterator.solver()),
+                &model,
+                &psbn,
+                &args,
+                solution_count,
+            )?;
+
+            solution_count += 1;
         }
+
+        info!(
+            "Enumerated {solution_count} solution(s) (limit: {}).",
+            args.solutions
+        );
     }
 
     if sat {

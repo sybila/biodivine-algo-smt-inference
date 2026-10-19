@@ -3,7 +3,7 @@ use predicates::prelude::*;
 use predicates::str::{contains, ends_with};
 
 // End-to-end tests for `solver_prototype`, copied from `test_inference_solver.rs`
-// where the old exact binary applies. Weighted-only checks are omitted for now.
+// where the old exact and weighted binaries apply.
 
 #[test]
 fn run_inference_enumerate_states() {
@@ -60,6 +60,18 @@ fn run_inference_toy_model_4v_fully_specified() {
         .assert()
         .success()
         .stdout(ends_with("0\n"));
+}
+
+#[test]
+fn run_inference_toy_model_4v_enforced() {
+    // Same 4v model: default `enforced` should SAT with penalty bounds `[Some(1), Some(1)]`.
+    Command::cargo_bin("solver_prototype")
+        .unwrap()
+        .arg("data/toy_models/4v-activ-fully-spec.aeon")
+        .assert()
+        .success()
+        .stdout(ends_with("1\n"))
+        .stdout(contains("[Some(1), Some(1)]"));
 }
 
 #[test]
