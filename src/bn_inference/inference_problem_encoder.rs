@@ -1,7 +1,7 @@
 use crate::bn_inference::InferenceProblem;
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{
-    RegulatorIsEssential, RegulatorIsMonotone, ValueComparison,
+    RegulatorIsEssential, RegulatorIsMonotone, SoftConstraint, ValueComparison,
 };
 use crate::smt_solver::DynSolverExtension;
 use crate::smt_solver::extensions::bounded_int::BoundedIntExtension;
@@ -11,7 +11,7 @@ use crate::smt_solver::extensions::monotonicity::{
 };
 use crate::smt_solver::utils::{IntFunction, MapDynAst, TypedAst, extract_function_points};
 use crate::smt_solver::{SoftConstraintStrategy, Solver};
-use anyhow::anyhow;
+use anyhow::{anyhow, bail};
 use biodivine_lib_param_bn::{BooleanNetwork, Regulation, RegulatoryGraph, VariableId};
 use log::info;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -38,8 +38,9 @@ impl InferenceProblemEncoder {
     /// If `propagate_observations` is set to `true`, the encoder will try to inline known
     /// values of atoms that are fully determined by observations.
     ///
-    /// TODO: `strategy` is an encode argument for now; later `solver_prototype` exposes it as a
-    /// CLI arg so one binary handles both hard and weighted inputs.
+    /// Under [`SoftConstraintStrategy::FORBIDDEN`], encoding fails if the problem contains any
+    /// [`SoftConstraint`]. The check runs after [`Self::prepare`] and before [`Solver::new`],
+    /// so a forbidden soft problem does not produce a half-built solver.
     ///
     /// TODO: `monotonicity` is an encode argument for now; later this should only get a strategy enum
     /// and create the appropriate monotonicity extension internally.
@@ -50,6 +51,14 @@ impl InferenceProblemEncoder {
         monotonicity: DynMonotonicityExtension,
     ) -> Result<(Self, Solver), anyhow::Error> {
         let (encoder, extensions) = Self::prepare(problem, propagate_observations, monotonicity)?;
+        if strategy == SoftConstraintStrategy::FORBIDDEN
+            && encoder
+                .problem
+                .constraints()
+                .any(|c| c.downcast_ref::<SoftConstraint>().is_some())
+        {
+            bail!("SoftConstraintStrategy::FORBIDDEN rejects problems that contain SoftConstraint");
+        }
         let mut solver = Solver::new(strategy, extensions)?;
         encoder.assert_into(&mut solver)?;
         Ok((encoder, solver))

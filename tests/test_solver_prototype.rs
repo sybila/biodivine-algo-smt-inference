@@ -51,12 +51,26 @@ fn run_inference_toy_model_4v_fully_specified() {
     // Run the test on a fully specified 4-variable model with activations only.
     // The model has three fixed points '0000', '0100', '1111'.
     // The specification requires two fixed points '0110' (fp_1) and '0001' (fp_2).
-    // Exact inference should fail. The weighted half of the old test is omitted.
+    // Exact inference should fail. Default strategy is `enforced`, so pin `hard`.
 
     Command::cargo_bin("solver_prototype")
         .unwrap()
         .arg("data/toy_models/4v-activ-fully-spec.aeon")
+        .arg("--soft-constraint-strategy=hard")
         .assert()
         .success()
         .stdout(ends_with("0\n"));
+}
+
+#[test]
+fn run_inference_toy_model_4v_forbidden_rejects_softs() {
+    // The 4v specification wraps fixed-point constraints as soft (`weight` / `priority_class`).
+    // `--soft-constraint-strategy forbidden` must fail before a solver is built.
+    Command::cargo_bin("solver_prototype")
+        .unwrap()
+        .arg("data/toy_models/4v-activ-fully-spec.aeon")
+        .arg("--soft-constraint-strategy=forbidden")
+        .assert()
+        .failure()
+        .stderr(contains("FORBIDDEN"));
 }

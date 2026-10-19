@@ -35,6 +35,11 @@ struct Arguments {
     #[clap(long, value_parser = PossibleValuesParser::new(["instantiated-eager", "instantiated-lazy", "quantified-individual", "quantified-merge"]), default_value = "instantiated-eager")]
     monotonicity_encoding: String,
 
+    /// How soft constraints are treated: `hard` asserts them, `enforced` optimizes them,
+    /// `forbidden` rejects any problem that contains them, `ignored` records them without enforcing.
+    #[clap(long, value_parser = PossibleValuesParser::new(["hard", "enforced", "forbidden", "ignored"]), default_value = "enforced")]
+    soft_constraint_strategy: String,
+
     /// Automatically eliminates some simple Boolean universal quantifiers.
     /// This is relevant mainly for quantified-individual monotonicity encoding.
     #[clap(long, default_value = "true")]
@@ -69,6 +74,16 @@ struct Arguments {
     /// `state/var` = variable in state, `$var` = function of var).
     #[clap(long, value_parser = parse_blocking_atom, default_values = ["*/*", "$*"])]
     projection: Vec<BlockingAtom>,
+}
+
+fn soft_constraint_strategy(args: &Arguments) -> SoftConstraintStrategy {
+    match args.soft_constraint_strategy.as_str() {
+        "hard" => SoftConstraintStrategy::HARD,
+        "enforced" => SoftConstraintStrategy::ENFORCED,
+        "forbidden" => SoftConstraintStrategy::FORBIDDEN,
+        "ignored" => SoftConstraintStrategy::IGNORED,
+        other => unreachable!("clap restricts `--soft-constraint-strategy` values: {other}"),
+    }
 }
 
 fn monotonicity_extension(args: &Arguments) -> Result<DynMonotonicityExtension, anyhow::Error> {
@@ -140,10 +155,6 @@ fn print_solution_details(
 fn main() -> Result<(), anyhow::Error> {
     let args = Arguments::parse();
 
-    // TODO: `SoftConstraintStrategy::HARD` is hardcoded. Later expose the strategy as a CLI
-    // arg so one binary handles both hard and weighted inputs (`ENFORCED` / `FORBIDDEN` /
-    // `IGNORED` / `HARD`).
-
     if let Some(ref log_level_str) = args.verbose {
         let filter = match log_level_str.as_str() {
             "trace" => log::LevelFilter::Trace,
@@ -187,8 +198,8 @@ fn main() -> Result<(), anyhow::Error> {
     }
 
     info!(
-        "Building solver using `{}` monotonicity encoding..",
-        args.monotonicity_encoding
+        "Building solver using `{}` soft constraint strategy and `{}` monotonicity encoding..",
+        args.soft_constraint_strategy, args.monotonicity_encoding
     );
 
     let mut inference_problem = InferenceProblem::new();
@@ -228,7 +239,7 @@ fn main() -> Result<(), anyhow::Error> {
     let (encoder, mut solver) = InferenceProblemEncoder::encode(
         inference_problem,
         args.propagate_observations.unwrap_or(true),
-        SoftConstraintStrategy::HARD,
+        soft_constraint_strategy(&args),
         monotonicity_extension(&args)?,
     )?;
 
