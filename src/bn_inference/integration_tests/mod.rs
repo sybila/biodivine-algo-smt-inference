@@ -16,7 +16,7 @@ mod iteration;
 use crate::bn_inference::{InferenceProblem, InferenceProblemEncoder};
 use crate::smt_solver::SoftConstraintStrategy;
 use crate::smt_solver::Solver;
-use crate::smt_solver::extensions::monotonicity::QuantifiedIndividualMonotonicity;
+use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 
 /// Default (exact-style) encoding used in integration tests: wrap+ENFORCED with individual
 /// quantified monotonicity, matching the old `QuantifiedMonotoneSolver::new(..., true)`.
@@ -30,7 +30,8 @@ fn encode_test_exact(
         problem,
         propagate_observations,
         SoftConstraintStrategy::HARD,
-        Box::new(QuantifiedIndividualMonotonicity::default()),
+        MonotonicityEncoding::QuantifiedIndividual,
+        true,
     )
 }
 
@@ -45,6 +46,7 @@ fn encode_test_optimize(
         problem,
         propagate_observations,
         SoftConstraintStrategy::ENFORCED,
-        Box::new(QuantifiedIndividualMonotonicity::default()),
+        MonotonicityEncoding::QuantifiedIndividual,
+        true,
     )
 }

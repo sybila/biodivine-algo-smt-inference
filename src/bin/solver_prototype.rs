@@ -4,10 +4,7 @@ use biodivine_algo_smt_inference::bn_inference::constraints::{
 use biodivine_algo_smt_inference::bn_inference::{
     BlockingAtom, InferenceProblem, InferenceProblemEncoder, InferenceProblemIterator,
 };
-use biodivine_algo_smt_inference::smt_solver::extensions::monotonicity::{
-    DynMonotonicityExtension, InstantiatedEagerMonotonicity, InstantiatedLazyMonotonicity,
-    QuantifiedAggregatedMonotonicity, QuantifiedIndividualMonotonicity,
-};
+use biodivine_algo_smt_inference::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use biodivine_algo_smt_inference::smt_solver::{SoftConstraintStrategy, Solver};
 use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation};
 use clap::Parser;
@@ -93,8 +90,8 @@ struct Arguments {
     projection: Vec<BlockingAtom>,
 }
 
-fn soft_constraint_strategy(args: &Arguments) -> SoftConstraintStrategy {
-    match args.soft_constraint_strategy.as_str() {
+fn soft_constraint_strategy(soft_constraint_strategy: &str) -> SoftConstraintStrategy {
+    match soft_constraint_strategy {
         "hard" => SoftConstraintStrategy::HARD,
         "enforced" => SoftConstraintStrategy::ENFORCED,
         "forbidden" => SoftConstraintStrategy::FORBIDDEN,
@@ -103,17 +100,14 @@ fn soft_constraint_strategy(args: &Arguments) -> SoftConstraintStrategy {
     }
 }
 
-fn monotonicity_extension(args: &Arguments) -> Result<DynMonotonicityExtension, anyhow::Error> {
-    match args.monotonicity_encoding.as_str() {
-        "instantiated-eager" => Ok(Box::new(InstantiatedEagerMonotonicity::default())),
-        "instantiated-lazy" => Ok(Box::new(InstantiatedLazyMonotonicity::default())),
-        "quantified-individual" => {
-            let mut extension = QuantifiedIndividualMonotonicity::default();
-            extension.optimize_boolean_quantifiers =
-                args.boolean_quantifier_optimization.unwrap_or(true);
-            Ok(Box::new(extension))
-        }
-        "quantified-merge" => Ok(Box::new(QuantifiedAggregatedMonotonicity::default())),
+fn parse_monotonicity_encoding(
+    monotonicity_encoding: &str,
+) -> Result<MonotonicityEncoding, anyhow::Error> {
+    match monotonicity_encoding {
+        "instantiated-eager" => Ok(MonotonicityEncoding::InstantiatedEager),
+        "instantiated-lazy" => Ok(MonotonicityEncoding::InstantiatedLazy),
+        "quantified-individual" => Ok(MonotonicityEncoding::QuantifiedIndividual),
+        "quantified-merge" => Ok(MonotonicityEncoding::QuantifiedAggregated),
         other => anyhow::bail!("Unknown solver: {other}"),
     }
 }
@@ -252,7 +246,8 @@ fn print_priority_class_bounds(
 
 fn main() -> Result<(), anyhow::Error> {
     let args = Arguments::parse();
-    let strategy = soft_constraint_strategy(&args);
+    let soft_strategy = soft_constraint_strategy(&args.soft_constraint_strategy);
+    let monotonicity_encoding = parse_monotonicity_encoding(&args.monotonicity_encoding)?;
     let args = Rc::new(args);
     let start = Instant::now();
 
@@ -340,12 +335,13 @@ fn main() -> Result<(), anyhow::Error> {
     let (encoder, mut solver) = InferenceProblemEncoder::encode(
         inference_problem,
         args.propagate_observations.unwrap_or(true),
-        strategy,
-        monotonicity_extension(&args)?,
+        soft_strategy,
+        monotonicity_encoding,
+        args.boolean_quantifier_optimization.unwrap_or(true),
     )?;
     let encoder = Rc::new(encoder);
 
-    if args.print_intermediate_results && strategy == SoftConstraintStrategy::ENFORCED {
+    if args.print_intermediate_results && soft_strategy == SoftConstraintStrategy::ENFORCED {
         let args_copy = args.clone();
         let psbn_copy = psbn.clone();
         let encoder_copy = encoder.clone();
@@ -377,7 +373,7 @@ fn main() -> Result<(), anyhow::Error> {
         print_solution_details(&encoder, Some(&solver), &model, &psbn, &args, 0)?;
     }
 
-    if strategy == SoftConstraintStrategy::ENFORCED {
+    if soft_strategy == SoftConstraintStrategy::ENFORCED {
         print_priority_class_bounds(encoder.as_ref(), &solver)?;
     }
 

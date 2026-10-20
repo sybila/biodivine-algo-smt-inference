@@ -43,6 +43,9 @@ impl Solver {
     //  options later, so it may not be feasible to keep it all as constructor parameters.
     //  One point that needs to be preserved is that once the solver is built, the list of
     //  extensions is immutable.
+    //
+    // TODO: Maybe we should check that the provided extensions are "compatible"? I.e., that there
+    //       is no more than one monotonicity extension, etc.
     pub fn new(
         soft_constraint_strategy: SoftConstraintStrategy,
         mut extensions: Vec<DynSolverExtension>,

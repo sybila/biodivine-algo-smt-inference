@@ -49,5 +49,60 @@ impl_downcast!(MonotonicityExtension);
 
 pub type DynMonotonicityExtension = Box<dyn MonotonicityExtension>;
 
+/// Closed set of monotonicity encoding options. Pass a variant to
+/// [`build_monotonicity_extension`] to construct the matching extension.
+///
+/// Adding a fifth encoding is a compile error in [`build_monotonicity_extension`].
+/// [`monotonicity_extension_from_solver`] must be updated to downcast the new type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MonotonicityEncoding {
+    InstantiatedEager,
+    InstantiatedLazy,
+    QuantifiedIndividual,
+    QuantifiedAggregated,
+}
+
+/// Build the concrete extension for given `encoding`.
+///
+/// `optimize_boolean_quantifiers` is only really used by [`MonotonicityEncoding::QuantifiedIndividual`].
+pub fn build_monotonicity_extension(
+    encoding: MonotonicityEncoding,
+    optimize_boolean_quantifiers: bool,
+) -> DynMonotonicityExtension {
+    match encoding {
+        MonotonicityEncoding::InstantiatedEager => {
+            Box::new(InstantiatedEagerMonotonicity::default())
+        }
+        MonotonicityEncoding::InstantiatedLazy => Box::new(InstantiatedLazyMonotonicity::default()),
+        MonotonicityEncoding::QuantifiedIndividual => {
+            let mut extension = QuantifiedIndividualMonotonicity::default();
+            extension.optimize_boolean_quantifiers = optimize_boolean_quantifiers;
+            Box::new(extension)
+        }
+        MonotonicityEncoding::QuantifiedAggregated => {
+            Box::new(QuantifiedAggregatedMonotonicity::default())
+        }
+    }
+}
+
+/// Downcast `ext` to [`MonotonicityExtension`] if it is one of the four encodings.
+pub fn monotonicity_extension_from_solver(
+    ext: &dyn SolverExtension,
+) -> Option<&dyn MonotonicityExtension> {
+    if let Some(e) = ext.downcast_ref::<InstantiatedEagerMonotonicity>() {
+        return Some(e);
+    }
+    if let Some(e) = ext.downcast_ref::<InstantiatedLazyMonotonicity>() {
+        return Some(e);
+    }
+    if let Some(e) = ext.downcast_ref::<QuantifiedIndividualMonotonicity>() {
+        return Some(e);
+    }
+    if let Some(e) = ext.downcast_ref::<QuantifiedAggregatedMonotonicity>() {
+        return Some(e);
+    }
+    None
+}
+
 #[cfg(test)]
 pub(crate) mod test_setup;

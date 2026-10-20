@@ -6,8 +6,8 @@ use crate::bn_inference::constraints::{
 use crate::smt_solver::DynSolverExtension;
 use crate::smt_solver::extensions::bounded_int::BoundedIntExtension;
 use crate::smt_solver::extensions::monotonicity::{
-    DynMonotonicityExtension, InstantiatedEagerMonotonicity, InstantiatedLazyMonotonicity,
-    MonotonicityExtension, QuantifiedAggregatedMonotonicity, QuantifiedIndividualMonotonicity,
+    MonotonicityEncoding, MonotonicityExtension, build_monotonicity_extension,
+    monotonicity_extension_from_solver,
 };
 use crate::smt_solver::utils::{IntFunction, MapDynAst, TypedAst, extract_function_points};
 use crate::smt_solver::{SoftConstraintStrategy, Solver};
@@ -42,15 +42,21 @@ impl InferenceProblemEncoder {
     /// [`SoftConstraint`]. The check runs after [`Self::prepare`] and before [`Solver::new`],
     /// so a forbidden soft problem does not produce a half-built solver.
     ///
-    /// TODO: `monotonicity` is an encode argument for now; later this should only get a strategy enum
-    /// and create the appropriate monotonicity extension internally.
+    /// `optimize_boolean_quantifiers` is forwarded to [`build_monotonicity_extension`] and is
+    /// only used by [`MonotonicityEncoding::QuantifiedIndividual`].
     pub fn encode(
         problem: InferenceProblem,
         propagate_observations: bool,
         strategy: SoftConstraintStrategy,
-        monotonicity: DynMonotonicityExtension,
+        monotonicity: MonotonicityEncoding,
+        optimize_boolean_quantifiers: bool,
     ) -> Result<(Self, Solver), anyhow::Error> {
-        let (encoder, extensions) = Self::prepare(problem, propagate_observations, monotonicity)?;
+        let (encoder, extensions) = Self::prepare(
+            problem,
+            propagate_observations,
+            monotonicity,
+            optimize_boolean_quantifiers,
+        )?;
         if strategy == SoftConstraintStrategy::FORBIDDEN
             && encoder
                 .problem
@@ -69,11 +75,16 @@ impl InferenceProblemEncoder {
     ///
     /// If `propagate_observations` is set to `true`, the encoder will try to inline known
     /// values of atoms that are fully determined by observations.
+    ///
+    /// The monotonicity extension is built from `monotonicity` via [`build_monotonicity_extension`].
     pub fn prepare(
         problem: InferenceProblem,
         propagate_observations: bool,
-        mut monotonicity: DynMonotonicityExtension,
+        monotonicity: MonotonicityEncoding,
+        optimize_boolean_quantifiers: bool,
     ) -> Result<(Self, Vec<DynSolverExtension>), anyhow::Error> {
+        let mut monotonicity =
+            build_monotonicity_extension(monotonicity, optimize_boolean_quantifiers);
         let mut encoder = InferenceProblemEncoder {
             update_functions: problem
                 .variables()
@@ -171,26 +182,15 @@ impl InferenceProblemEncoder {
         Ok(())
     }
 
-    /// First registered monotonicity extension, if any.
+    /// First registered monotonicity extension of the given [`Solver`], if any.
     ///
-    /// `dyn SolverExtension` cannot be downcast to `dyn MonotonicityExtension`, so each
-    /// concrete type is tried in turn.
+    /// `dyn SolverExtension` cannot be downcast to `dyn MonotonicityExtension`, so
+    /// [`monotonicity_extension_from_solver`] tries each concrete type.
     fn monotonicity_extension(solver: &Solver) -> Option<&dyn MonotonicityExtension> {
-        for ext in solver.extensions() {
-            if let Some(e) = ext.downcast_ref::<InstantiatedEagerMonotonicity>() {
-                return Some(e);
-            }
-            if let Some(e) = ext.downcast_ref::<InstantiatedLazyMonotonicity>() {
-                return Some(e);
-            }
-            if let Some(e) = ext.downcast_ref::<QuantifiedIndividualMonotonicity>() {
-                return Some(e);
-            }
-            if let Some(e) = ext.downcast_ref::<QuantifiedAggregatedMonotonicity>() {
-                return Some(e);
-            }
-        }
-        None
+        solver
+            .extensions()
+            .iter()
+            .find_map(|ext| monotonicity_extension_from_solver(ext.as_ref()))
     }
 
     /// A static helper which creates one free atom for each variable value in a specific state.
