@@ -1,8 +1,8 @@
-use super::function_monotonicity_registry::FunctionMonotonicityRegistry;
-use crate::smt_solver::SolverExtension;
-use crate::smt_solver::extensions::monotonicity::{
-    FunctionMonotonicity, Monotonicity, MonotonicityConstraint, MonotonicityExtension,
+use super::{
+    FunctionMonotonicity, FunctionMonotonicityRegistry, Monotonicity, MonotonicityConstraint,
+    MonotonicityExtension,
 };
+use crate::smt_solver::SolverExtension;
 use crate::smt_solver::utils::{AstType, MapDynAst, TypedAst, extract_function_type_signature};
 use z3::FuncDecl;
 use z3::ast::{Bool, forall_const};

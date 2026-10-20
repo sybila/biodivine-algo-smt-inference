@@ -1,10 +1,12 @@
+use super::lemma_generation::mk_monotonicity_lemma;
+use super::{
+    FunctionMonotonicity, FunctionMonotonicityRegistry, MonotonicityConstraint,
+    MonotonicityExtension,
+};
 use crate::smt_solver::SolverExtension;
 use crate::smt_solver::extensions::FunctionName;
-use crate::smt_solver::extensions::monotonicity::FunctionMonotonicityRegistry;
-use crate::smt_solver::extensions::monotonicity::{
-    FunctionMonotonicity, MonotonicityConstraint, MonotonicityExtension,
-};
 use crate::smt_solver::utils::{TypedAst, extract_function_applications};
+
 use linked_hash_set::LinkedHashSet;
 use log::debug;
 use std::collections::BTreeMap;
@@ -56,10 +58,10 @@ impl InstantiatedEagerMonotonicity {
                     "Asserting: Monotonicity lemma for {} and {}.",
                     new_app, other_app
                 );
-                if let Some(lemma) = fn_info.mk_monotonicity_lemma(new_app, other_app) {
+                if let Some(lemma) = mk_monotonicity_lemma(fn_info, new_app, other_app) {
                     new_lemmas.push(lemma);
                 }
-                if let Some(lemma) = fn_info.mk_monotonicity_lemma(other_app, new_app) {
+                if let Some(lemma) = mk_monotonicity_lemma(fn_info, other_app, new_app) {
                     new_lemmas.push(lemma);
                 }
             }

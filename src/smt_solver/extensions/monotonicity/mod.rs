@@ -1,7 +1,11 @@
 use crate::smt_solver::SolverExtension;
 use downcast_rs::impl_downcast;
 
+/// Registry for function monotonicity specifications used by the different monotonicity extensions.
 mod function_monotonicity_registry;
+/// Motonicity lemma creation logic used by both eager and lazy instantiated monotonicity extensions.
+mod lemma_generation;
+/// Monotonicity constraint representation.
 mod monotonicity_constraint;
 
 mod instantiated_eager_monotonicity;
