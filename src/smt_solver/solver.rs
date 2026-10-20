@@ -1,7 +1,7 @@
 use crate::smt_solver::{DynSolverExtension, SoftConstraintStrategy, SolverExtension};
 use anyhow::bail;
 use either::Either;
-use log::info;
+use log::{debug, info, trace};
 use num_rational::BigRational;
 use z3::ast::{Bool, Dynamic};
 use z3::{Model, SatResult, Symbol};
@@ -24,7 +24,6 @@ pub struct Solver {
     hard_constraints: Vec<Bool>,
 }
 
-// TODO: We should add logging to this.
 // TODO: We should add an option to reinitialize the solver after each check iteration (as we had for
 //       lazy monotonicity before).
 impl Solver {
@@ -57,6 +56,13 @@ impl Solver {
             | SoftConstraintStrategy::HARD => Either::Left(z3::Solver::new()),
             SoftConstraintStrategy::ENFORCED => Either::Right(z3::Optimize::new()),
         };
+
+        info!(
+            "Created solver with strategy `{:?}` and {} extension(s).",
+            soft_constraint_strategy,
+            extensions.len()
+        );
+        debug!("Solver extensions: {extensions:?}");
 
         // Phase 2: Initialize all extensions in the order in which they are registered.
         for e in &mut extensions {
@@ -155,6 +161,7 @@ impl Solver {
             Either::Right(optimize)
                 if self.soft_constraint_strategy == SoftConstraintStrategy::ENFORCED =>
             {
+                debug!("Registered model handler for incremental optimize results.");
                 optimize.set_model_handler(callback);
                 Ok(())
             }
@@ -221,6 +228,11 @@ impl Solver {
     /// "partially applied". It was seen by the inner solver and possibly some extensions,
     /// but not all of them.
     pub fn assert(&mut self, formula: &Bool) -> anyhow::Result<()> {
+        match self.inner.as_ref() {
+            Either::Left(_) => trace!("[assert] {formula}"),
+            Either::Right(_) => trace!("[assert-optimize] {formula}"),
+        }
+
         self.hard_constraints.push(formula.clone());
 
         // Phase 1: Actually apply the assertion.
@@ -251,6 +263,11 @@ impl Solver {
         class: u32,
         weight: &BigRational,
     ) -> anyhow::Result<()> {
+        trace!(
+            "[assert-soft][strategy:{:?};weight:{};class:{}] {formula}",
+            self.soft_constraint_strategy, weight, class
+        );
+
         // Add the soft constraint to the internal storage regardless of the strategy.
         self.soft_constraints
             .push((formula.clone(), class, weight.clone()));
@@ -295,6 +312,10 @@ impl Solver {
             // Phase 1: Check and enforce hard constraints.
             let to_add = extension.pre_check()?;
             if !to_add.is_empty() {
+                info!(
+                    "Pre-check introduced {} assertion(s). Restarting pre-check after adding them.",
+                    to_add.len()
+                );
                 for formula in to_add {
                     self.assert(&formula)?;
                 }
@@ -304,6 +325,10 @@ impl Solver {
             // Phase 2: Check and enforce soft constraints.
             let to_add = extension.pre_check_soft()?;
             if !to_add.is_empty() {
+                info!(
+                    "Pre-check introduced {} soft assertion(s). Restarting pre-check after adding them.",
+                    to_add.len()
+                );
                 for (formula, class, weight) in to_add {
                     self.assert_soft(&formula, class, &weight)?;
                 }
@@ -330,6 +355,12 @@ impl Solver {
             // Phase 1: Check and enforce hard constraints.
             let to_add = extension.post_check(model)?;
             if !to_add.is_empty() {
+                info!(
+                    "Result is spurious. Generated {} additional assertion(s) in post-check. Total hard/soft stored: {}/{}.",
+                    to_add.len(),
+                    self.hard_constraints.len(),
+                    self.soft_constraints.len()
+                );
                 for formula in to_add {
                     self.assert(&formula)?;
                 }
@@ -339,6 +370,12 @@ impl Solver {
             // Phase 2: Check and enforce soft constraints.
             let to_add = extension.post_check_soft(model)?;
             if !to_add.is_empty() {
+                info!(
+                    "Result is spurious. Generated {} additional soft assertion(s) in post-check. Total hard/soft stored: {}/{}.",
+                    to_add.len(),
+                    self.hard_constraints.len(),
+                    self.soft_constraints.len()
+                );
                 for (formula, class, weight) in to_add {
                     self.assert_soft(&formula, class, &weight)?;
                 }
@@ -409,7 +446,11 @@ impl Solver {
             // Phase 3: Apply post-check. This is not a cycle, because as soon as new assertions
             // are introduced, we want to re-run pre-check and solving.
             if self.post_check(&model)? {
-                info!("Post-check passed. The model is verified.");
+                info!(
+                    "Post-check passed. The model is verified. Hard/soft stored: {}/{}.",
+                    self.hard_constraints.len(),
+                    self.soft_constraints.len()
+                );
                 return Ok(Some(model));
             }
         }

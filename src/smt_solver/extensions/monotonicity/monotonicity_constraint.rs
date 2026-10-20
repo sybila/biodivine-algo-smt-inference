@@ -3,6 +3,7 @@ use crate::smt_solver::utils::check_is_supported_scalar;
 use crate::smt_solver::utils::{TypedAst, model_eval_int_function};
 use anyhow::bail;
 use linked_hash_set::LinkedHashSet;
+use log::debug;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
@@ -380,6 +381,10 @@ impl FunctionMonotonicity {
                         if self.is_greater_input_vector(low_row, high_row) {
                             for low_app in low_applications {
                                 for high_app in high_applications {
+                                    debug!(
+                                        "Asserting: Monotonicity lemma for {} and {}.",
+                                        high_app, low_app
+                                    );
                                     let lemma =
                                         self.mk_monotonicity_lemma(high_app, low_app).expect(
                                             "Unreachable: The lemma must exist if it is violated.",
