@@ -1,6 +1,7 @@
 use crate::bn_inference::InferenceProblem;
-use crate::bn_inference::integration_tests::encode_test_exact;
-use crate::bn_inference::integration_tests::encode_test_optimize;
+use crate::bn_inference::integration_tests::{
+    encode_test_exact, encode_test_optimize, for_each_monotonicity_encoding,
+};
 use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation, VariableId};
 use std::collections::BTreeMap;
 
@@ -32,54 +33,54 @@ fn make_one_fixed_point_network() -> (BooleanNetwork, VariableId, VariableId, Va
 fn one_fixed_point_both_possible() -> Result<(), anyhow::Error> {
     // Check that both fixed-points of the one-fixed-point network are actually possible.
     let (bn, a, b, c) = make_one_fixed_point_network();
+    for_each_monotonicity_encoding(|encoding| {
+        let mut problem = InferenceProblem::from_partially_specified_network(&bn)?;
 
-    let mut problem = InferenceProblem::from_partially_specified_network(&bn)?;
-
-    let properties = ModelAnnotation::from_model_string(
-        r#"
+        let properties = ModelAnnotation::from_model_string(
+            r#"
         #! state : declare : fix
         #! state : fixed_point : fix :
         #! comparison : equal : `fix/a`: 0 :
         #! comparison : equal : `fix/b`: 1 :
         #! comparison : equal : `fix/c`: 0 :
     "#,
-    );
-    problem.initialize_constraints(&bn, &properties)?;
-    let (encoder, mut solver) = encode_test_exact(problem, true)?;
+        );
+        problem.initialize_constraints(&bn, &properties)?;
+        let (encoder, mut solver) = encode_test_exact(problem, true, encoding)?;
 
-    let model = solver.check()?.expect("expected SAT");
-    let fix = encoder.decode_state("fix", &model);
-    assert_eq!(fix, BTreeMap::from_iter([(a, 0), (b, 1), (c, 0)]));
+        let model = solver.check()?.expect("expected SAT");
+        let fix = encoder.decode_state("fix", &model);
+        assert_eq!(fix, BTreeMap::from_iter([(a, 0), (b, 1), (c, 0)]));
 
-    let fun = encoder.decode_update_function(c, &solver, &model)?;
-    let (bdd_ctx, fun_bdd) = fun.as_bdd();
-    let expected = bdd_ctx.eval_expression_string("x_0 & x_1");
-    assert_eq!(expected, fun_bdd);
+        let fun = encoder.decode_update_function(c, &solver, &model)?;
+        let (bdd_ctx, fun_bdd) = fun.as_bdd();
+        let expected = bdd_ctx.eval_expression_string("x_0 & x_1");
+        assert_eq!(expected, fun_bdd);
 
-    let mut problem = InferenceProblem::from_partially_specified_network(&bn)?;
+        let mut problem = InferenceProblem::from_partially_specified_network(&bn)?;
 
-    let properties = ModelAnnotation::from_model_string(
-        r#"
+        let properties = ModelAnnotation::from_model_string(
+            r#"
         #! state : declare : fix
         #! state : fixed_point : fix :
         #! comparison : equal : `fix/a`: 0 :
         #! comparison : equal : `fix/b`: 1 :
         #! comparison : equal : `fix/c`: 1 :
     "#,
-    );
-    problem.initialize_constraints(&bn, &properties)?;
-    let (encoder, mut solver) = encode_test_exact(problem, true)?;
+        );
+        problem.initialize_constraints(&bn, &properties)?;
+        let (encoder, mut solver) = encode_test_exact(problem, true, encoding)?;
 
-    let model = solver.check()?.expect("expected SAT");
-    let fix = encoder.decode_state("fix", &model);
-    assert_eq!(fix, BTreeMap::from_iter([(a, 0), (b, 1), (c, 1)]));
+        let model = solver.check()?.expect("expected SAT");
+        let fix = encoder.decode_state("fix", &model);
+        assert_eq!(fix, BTreeMap::from_iter([(a, 0), (b, 1), (c, 1)]));
 
-    let fun = encoder.decode_update_function(c, &solver, &model)?;
-    let (bdd_ctx, fun_bdd) = fun.as_bdd();
-    let expected = bdd_ctx.eval_expression_string("x_0 | x_1");
-    assert_eq!(expected, fun_bdd);
-
-    Ok(())
+        let fun = encoder.decode_update_function(c, &solver, &model)?;
+        let (bdd_ctx, fun_bdd) = fun.as_bdd();
+        let expected = bdd_ctx.eval_expression_string("x_0 | x_1");
+        assert_eq!(expected, fun_bdd);
+        Ok(())
+    })
 }
 
 #[test]
@@ -88,55 +89,55 @@ fn one_fixed_point_optimize() -> Result<(), anyhow::Error> {
     // this should prefer the AND interpretation.
 
     let (bn, a, b, c) = make_one_fixed_point_network();
+    for_each_monotonicity_encoding(|encoding| {
+        let mut problem = InferenceProblem::from_partially_specified_network(&bn)?;
 
-    let mut problem = InferenceProblem::from_partially_specified_network(&bn)?;
-
-    let properties = ModelAnnotation::from_model_string(
-        r#"
+        let properties = ModelAnnotation::from_model_string(
+            r#"
         #! state : declare : fix
         #! state : fixed_point : fix :
         #! comparison : equal : `fix/a`: 1 : weight : 0.5
         #! comparison : equal : `fix/b`: 1 : weight : 0.5
         #! comparison : equal : `fix/c`: 0 : weight : 0.5
     "#,
-    );
-    problem.initialize_constraints_and_weights(&bn, &properties)?;
-    let (encoder, mut solver) = encode_test_optimize(problem, true)?;
+        );
+        problem.initialize_constraints_and_weights(&bn, &properties)?;
+        let (encoder, mut solver) = encode_test_optimize(problem, true, encoding)?;
 
-    let model = solver.check()?.expect("expected SAT");
-    let fix = encoder.decode_state("fix", &model);
-    assert_eq!(fix, BTreeMap::from_iter([(a, 0), (b, 1), (c, 0)]));
+        let model = solver.check()?.expect("expected SAT");
+        let fix = encoder.decode_state("fix", &model);
+        assert_eq!(fix, BTreeMap::from_iter([(a, 0), (b, 1), (c, 0)]));
 
-    let fun = encoder.decode_update_function(c, &solver, &model)?;
-    let (bdd_ctx, fun_bdd) = fun.as_bdd();
-    let expected = bdd_ctx.eval_expression_string("x_0 & x_1");
-    assert_eq!(expected, fun_bdd);
+        let fun = encoder.decode_update_function(c, &solver, &model)?;
+        let (bdd_ctx, fun_bdd) = fun.as_bdd();
+        let expected = bdd_ctx.eval_expression_string("x_0 & x_1");
+        assert_eq!(expected, fun_bdd);
 
-    // And now do the same thing the other way around. Specification 111 has distance one to 011,
-    // but distance 2 to 010, so the OR interpretation should be preferred.
+        // And now do the same thing the other way around. Specification 111 has distance one to 011,
+        // but distance 2 to 010, so the OR interpretation should be preferred.
 
-    let mut problem = InferenceProblem::from_partially_specified_network(&bn)?;
+        let mut problem = InferenceProblem::from_partially_specified_network(&bn)?;
 
-    let properties = ModelAnnotation::from_model_string(
-        r#"
+        let properties = ModelAnnotation::from_model_string(
+            r#"
         #! state : declare : fix
         #! state : fixed_point : fix :
         #! comparison : equal : `fix/a`: 1 : weight : 0.5
         #! comparison : equal : `fix/b`: 1 : weight : 0.5
         #! comparison : equal : `fix/c`: 1 : weight : 0.5
     "#,
-    );
-    problem.initialize_constraints_and_weights(&bn, &properties)?;
-    let (encoder, mut solver) = encode_test_optimize(problem, true)?;
+        );
+        problem.initialize_constraints_and_weights(&bn, &properties)?;
+        let (encoder, mut solver) = encode_test_optimize(problem, true, encoding)?;
 
-    let model = solver.check()?.expect("expected SAT");
-    let fix = encoder.decode_state("fix", &model);
-    assert_eq!(fix, BTreeMap::from_iter([(a, 0), (b, 1), (c, 1)]));
+        let model = solver.check()?.expect("expected SAT");
+        let fix = encoder.decode_state("fix", &model);
+        assert_eq!(fix, BTreeMap::from_iter([(a, 0), (b, 1), (c, 1)]));
 
-    let fun = encoder.decode_update_function(c, &solver, &model)?;
-    let (bdd_ctx, fun_bdd) = fun.as_bdd();
-    let expected = bdd_ctx.eval_expression_string("x_0 | x_1");
-    assert_eq!(expected, fun_bdd);
-
-    Ok(())
+        let fun = encoder.decode_update_function(c, &solver, &model)?;
+        let (bdd_ctx, fun_bdd) = fun.as_bdd();
+        let expected = bdd_ctx.eval_expression_string("x_0 | x_1");
+        assert_eq!(expected, fun_bdd);
+        Ok(())
+    })
 }

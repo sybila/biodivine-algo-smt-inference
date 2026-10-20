@@ -3,8 +3,11 @@ use crate::bn_inference::constraints::StateIsFixedPoint;
 use crate::bn_inference::constraints::{CmpOp, ComparedValue, ValueComparison};
 use crate::bn_inference::integration_tests::encode_test_exact;
 use crate::bn_inference::{BlockingAtom, InferenceProblem};
+use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use biodivine_lib_param_bn::BooleanNetwork;
 use std::collections::{BTreeMap, HashSet};
+
+/// TODO: Iteration tests only test the quantified individual monotonicity encoding.
 
 #[test]
 fn iterate_all_naive_fixed_points() -> Result<(), anyhow::Error> {
@@ -25,7 +28,8 @@ fn iterate_all_naive_fixed_points() -> Result<(), anyhow::Error> {
     problem.declare_state("fix");
     problem.assert_constraint(StateIsFixedPoint::new("fix"))?;
 
-    let (encoder, solver) = encode_test_exact(problem, true)?;
+    let (encoder, solver) =
+        encode_test_exact(problem, true, MonotonicityEncoding::QuantifiedIndividual)?;
     let iterator = InferenceProblemIterator::new(&encoder, solver, &[BlockingAtom::AllStates])?;
 
     let mut states = HashSet::new();
@@ -58,7 +62,8 @@ fn iterate_unconstrainted_function() -> Result<(), anyhow::Error> {
 
     let problem = InferenceProblem::from_partially_specified_network(&psbn)?;
 
-    let (encoder, solver) = encode_test_exact(problem, true)?;
+    let (encoder, solver) =
+        encode_test_exact(problem, true, MonotonicityEncoding::QuantifiedIndividual)?;
     let mut iterator = InferenceProblemIterator::new(
         &encoder,
         solver,
@@ -104,7 +109,8 @@ fn iterate_monotone_function_and_inputs() -> Result<(), anyhow::Error> {
     problem.assert_constraint(StateIsFixedPoint::new("fix"))?;
     problem.assert_constraint(ValueComparison::variable_assignment("fix", out, 1))?;
 
-    let (encoder, solver) = encode_test_exact(problem, true)?;
+    let (encoder, solver) =
+        encode_test_exact(problem, true, MonotonicityEncoding::QuantifiedIndividual)?;
     let iterator = InferenceProblemIterator::new(
         &encoder,
         solver,
@@ -171,7 +177,8 @@ fn iterate_partially_specified_function() -> Result<(), anyhow::Error> {
         ComparedValue::Constant(1),
     ))?;
 
-    let (encoder, solver) = encode_test_exact(problem, true)?;
+    let (encoder, solver) =
+        encode_test_exact(problem, true, MonotonicityEncoding::QuantifiedIndividual)?;
     let mut iterator = InferenceProblemIterator::new(
         &encoder,
         solver,

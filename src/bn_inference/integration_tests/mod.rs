@@ -18,35 +18,57 @@ use crate::smt_solver::SoftConstraintStrategy;
 use crate::smt_solver::Solver;
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 
-/// Default (exact-style) encoding used in integration tests: wrap+ENFORCED with individual
-/// quantified monotonicity, matching the old `QuantifiedMonotoneSolver::new(..., true)`.
+const MONOTONICITY_ENCODINGS: [MonotonicityEncoding; 4] = [
+    MonotonicityEncoding::InstantiatedEager,
+    MonotonicityEncoding::InstantiatedLazy,
+    MonotonicityEncoding::QuantifiedIndividual,
+    MonotonicityEncoding::QuantifiedAggregated,
+];
+
+/// Run `test` once per [`MonotonicityEncoding`]. Enumeration tests should keep using
+/// [`encode_test_exact`] instead.
+fn for_each_monotonicity_encoding(
+    mut test: impl FnMut(MonotonicityEncoding) -> Result<(), anyhow::Error>,
+) -> Result<(), anyhow::Error> {
+    for encoding in MONOTONICITY_ENCODINGS {
+        test(encoding)
+            .map_err(|err| anyhow::anyhow!("monotonicity encoding `{encoding:?}`: {err}"))?;
+    }
+    Ok(())
+}
+
+/// Test setup for the exact encoding.
 ///
-/// TODO: Only uses the QuantifiedIndividualMonotonicity for now.
+/// All potential weighted constraints of the problem are set to `HARD` so the
+/// solver will not optimize over them.
 fn encode_test_exact(
     problem: InferenceProblem,
     propagate_observations: bool,
+    encoding: MonotonicityEncoding,
 ) -> Result<(InferenceProblemEncoder, Solver), anyhow::Error> {
     InferenceProblemEncoder::encode(
         problem,
         propagate_observations,
         SoftConstraintStrategy::HARD,
-        MonotonicityEncoding::QuantifiedIndividual,
+        encoding,
         true,
     )
 }
 
-/// Weighted/optimization encoding: `ENFORCED` so soft constraints actually optimize.
+/// Test setup for the optimization encoding.
 ///
-/// TODO: Only uses the QuantifiedIndividualMonotonicity for now.
+/// All potential weighted constraints of the problem are set to `ENFORCED` so the
+/// solver will optimize over them.
 fn encode_test_optimize(
     problem: InferenceProblem,
     propagate_observations: bool,
+    encoding: MonotonicityEncoding,
 ) -> Result<(InferenceProblemEncoder, Solver), anyhow::Error> {
     InferenceProblemEncoder::encode(
         problem,
         propagate_observations,
         SoftConstraintStrategy::ENFORCED,
-        MonotonicityEncoding::QuantifiedIndividual,
+        encoding,
         true,
     )
 }
