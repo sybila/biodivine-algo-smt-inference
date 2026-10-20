@@ -67,7 +67,7 @@ impl InferenceProblemEncoder {
                 let mut point_function =
                     extract_function_points(solver.enforced_constraints(), declaration, model)?;
                 // The extracted points are equalities. If an argument is monotone, rewrite
-                // `x = v` as `x >= v` (positive) or `x <= v` (negative)
+                // `x = v` as `x >= v` (positive) or `x <= v` (negative).
                 if let Some(fn_mono) = monotonicity_extension(solver).and_then(|ext| {
                     ext.monotonicity_registry()
                         .function_monotonicity(&declaration.name())

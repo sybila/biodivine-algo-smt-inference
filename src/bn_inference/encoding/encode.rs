@@ -145,17 +145,38 @@ impl InferenceProblemEncoder {
         for constraint in encoder.problem.constraints() {
             constraint.validate(&encoder.problem)?;
 
+            // TODO: Fully specified monotonicity/essentiality is for now handled via a sidecar Z3
+            // query (`check_fully_specified`). This may later be handled by a dedicated solver
+            // extension for fully specified update functions, instead of living in `prepare`.
+
             // TODO: New constraint types that need pre-registration must be added here.
             if let Some(c) = constraint.downcast_ref::<RegulatorIsMonotone>() {
-                // Monotonicity has to be registered (only `RegulatorIsMonotone` needs this).
-                c.register_monotonicity(&encoder, monotonicity.as_mut())?;
+                if encoder
+                    .update_function(c.target())
+                    .as_fully_specified()
+                    .is_some()
+                {
+                    c.check_fully_specified(&encoder)?;
+                } else {
+                    // Monotonicity of uninterpreted functions has to be registered
+                    // (only `RegulatorIsMonotone` needs this).
+                    c.register_monotonicity(&encoder, monotonicity.as_mut())?;
+                }
             }
             if let Some(c) = constraint.downcast_ref::<RegulatorIsEssential>() {
-                // Auxiliary ints (introduced by essentiality encoding) have to be declared
-                // TODO: At the moment, `RegulatorIsEssential` is the only constraint whose encoding can generate
-                //       additional Int declarations. If more constraints need introducing new constants/variables,
-                //       we should consider adding an option to the encoder to allow for encoder-owned auxiliary atoms.
-                c.declare_auxiliary_ints(&encoder, &mut bounded_int_ext)?;
+                if encoder
+                    .update_function(c.target())
+                    .as_fully_specified()
+                    .is_some()
+                {
+                    c.check_fully_specified(&encoder)?;
+                } else {
+                    // Auxiliary ints (introduced by essentiality encoding) have to be declared.
+                    // TODO: At the moment, `RegulatorIsEssential` is the only constraint whose encoding can generate
+                    //       additional Int declarations. If more constraints need introducing new constants/variables,
+                    //       we should consider adding an option to the encoder to allow for encoder-owned auxiliary atoms.
+                    c.declare_auxiliary_ints(&encoder, &mut bounded_int_ext)?;
+                }
             }
         }
 
@@ -198,8 +219,9 @@ impl InferenceProblemEncoder {
     /// Retrieve a set of names of all fn declaration that are valid uninterpreted update
     /// functions.
     ///
-    /// This is useful since all defined SMT constants are by design uninterpreted functions,
-    /// and we need to distinguish them from actual update functions sometimes.
+    /// Fully specified updates have no SMT `FuncDecl` and are not included. This is useful
+    /// since all defined SMT constants are by design uninterpreted functions, and we need
+    /// to distinguish them from actual update functions sometimes.
     pub fn valid_update_fn_names(&self) -> HashSet<String> {
         self.update_functions
             .values()

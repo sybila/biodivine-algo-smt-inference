@@ -3,10 +3,12 @@ use crate::smt_solver::extensions::monotonicity::{FunctionMonotonicity, Monotoni
 use anyhow::bail;
 use std::collections::BTreeMap;
 
-/// Lightweight registry that collects and manages monotonicity registrations.
+/// Lightweight registry that collects and manages monotonicity registrations
+/// for uninterpreted functions and can be used by any monotonicity solver extension.
 /// The registry can be frozen to prevent further registrations.
 ///
-/// This can be used by both quantified monotonicity solver extensions.
+/// Note: This is (for now) only intended for uninterpreted functions; fully specified update
+/// functions should be checked separately.
 #[derive(Debug, Default)]
 pub struct FunctionMonotonicityRegistry {
     function_data: BTreeMap<FunctionName, FunctionMonotonicity>,

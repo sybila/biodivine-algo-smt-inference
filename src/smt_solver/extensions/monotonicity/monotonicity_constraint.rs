@@ -135,6 +135,9 @@ impl Ord for MonotonicityConstraint {
 /// Two functions are considered equal when they have the same name; incompatible declarations
 /// (same name, but different domain/range produce panics). Furthermore, the function domain and
 /// range types must be supported (currently `Bool` and `Int` are supported).
+///
+/// Note: This is (for now) only intended for uninterpreted functions; fully specified update
+/// functions should be checked separately.
 #[derive(Debug)]
 pub struct FunctionMonotonicity {
     pub symbol: FuncDecl,

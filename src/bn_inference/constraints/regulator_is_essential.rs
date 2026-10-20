@@ -65,8 +65,81 @@ impl RegulatorIsEssential {
             .new_const(self.prime_name())
     }
 
-    /// Declare domains for this constraint's auxiliary `Int` atoms, or check essentiality
-    /// on a fully specified update function. Called from [`InferenceProblemEncoder::prepare`].
+    pub(crate) fn target(&self) -> VariableId {
+        self.target
+    }
+
+    /// Check essentiality of a fully specified update function with a sidecar Z3 query.
+    /// Called from [`InferenceProblemEncoder::prepare`] when the target is fully specified.
+    ///
+    /// Errors when the essentiality check fails.
+    /// Panics when the target is not fully specified.
+    pub(crate) fn check_fully_specified(
+        &self,
+        encoder: &InferenceProblemEncoder,
+    ) -> Result<(), anyhow::Error> {
+        info!(
+            "Checking fully specified: regulator `{:?}` is essential in target `{:?}`.",
+            self.regulator, self.target
+        );
+        let expression = encoder
+            .update_function(self.target)
+            .as_fully_specified()
+            .unwrap_or_else(|| unreachable!("prepare only calls this for fully specified targets"));
+
+        // Under normal circumstances, this query should be very simple to check and should
+        // not cause any major performance issues. Subsequently, there is no need to add
+        // additional assertions to the main query.
+
+        // Note (1): If the regulators are ints, we consider them true iff they are non-zero.
+        // Consequently, we can simply treat them as Boolean when performing this extra
+        // solver check, because any non-zero value will produce the same truth value
+        // in our fully specified expression.
+
+        // Note (2): Technically, this check is not necessary. The property could be
+        // embedded into the main solver query. However, this (a) simplifies the main query
+        // when possible and (b) makes the error path consistent with monotonicity errors,
+        // failing during encoding if the fully specified expression is inconsistent.
+
+        let target_data = &encoder.problem[self.target];
+        let arg_prefix = "fully_specified_arg";
+
+        let mut args = target_data
+            .regulators_iter()
+            .map(|reg| (reg, Bool::fresh_const(arg_prefix)))
+            .collect::<HashMap<_, _>>();
+
+        args.insert(self.regulator, Bool::from_bool(false));
+        let low = TypedAst::from_fn_update(expression, &args);
+
+        args.insert(self.regulator, Bool::from_bool(true));
+        let high = TypedAst::from_fn_update(expression, &args);
+
+        let assertion = low.eq(&high)?.not();
+
+        // Make a new solver, add the assertion, and check that it is satisfiable,
+        // i.e., there is an input where flipping the regulator causes a change in output.
+        let solver = z3::Solver::new();
+        solver.assert(assertion);
+
+        match solver.check() {
+            SatResult::Sat => Ok(()),
+            SatResult::Unknown => {
+                unreachable!("Essentiality of fully specified expression is always decidable.")
+            }
+            SatResult::Unsat => Err(anyhow!(
+                "Essentiality mismatch for regulator `{}` in `{}`",
+                self.regulator,
+                expression
+            )),
+        }
+    }
+
+    /// Declare domains for this constraint's auxiliary `Int` atoms. Assumes an uninterpreted
+    /// target; fully specified updates are handled by [`Self::check_fully_specified`] instead
+    /// (do not need registration for new auxiliary atoms).
+    ///
+    /// This is intended to be called from [`InferenceProblemEncoder::prepare`].
     pub(crate) fn declare_auxiliary_ints(
         &self,
         encoder: &InferenceProblemEncoder,
@@ -78,60 +151,6 @@ impl RegulatorIsEssential {
         );
         let target_data = &encoder.problem[self.target];
 
-        if let UpdateFunctionDefinition::FullySpecified(expression) =
-            encoder.update_function(self.target)
-        {
-            // If the function is fully specified, execute a completely separate solver
-            // query to verify that essentiality holds. Under normal circumstances, this
-            // query should be very simple to check and should not cause any
-            // major performance issues. Subsequently, there is no need to add additional
-            // assertions to the main query.
-
-            // Note (1): If the regulators are ints, we consider them true iff they are non-zero.
-            // Consequently, we can simply treat them as Boolean when performing this extra
-            // solver check, because any non-zero value will produce the same truth value
-            // in our fully specified expression.
-
-            // Note (2): Technically, this check is not necessary. The property could be
-            // embedded into the main solver query. However, this (a) simplifies the main query
-            // when possible and (b) makes the error path consistent with monotonicity errors,
-            // failing during encoding if the fully specified expression is inconsistent.
-
-            let arg_prefix = "fully_specified_arg";
-
-            let mut args = target_data
-                .regulators_iter()
-                .map(|reg| (reg, Bool::fresh_const(arg_prefix)))
-                .collect::<HashMap<_, _>>();
-
-            args.insert(self.regulator, Bool::from_bool(false));
-            let low = TypedAst::from_fn_update(expression, &args);
-
-            args.insert(self.regulator, Bool::from_bool(true));
-            let high = TypedAst::from_fn_update(expression, &args);
-
-            let assertion = low.eq(&high)?.not();
-
-            // Make a new solver, add the assertion, and check that it is satisfiable,
-            // i.e., there is an input where flipping the regulator causes a change in output.
-            let solver = z3::Solver::new();
-            solver.assert(assertion);
-
-            return match solver.check() {
-                SatResult::Sat => Ok(()),
-                SatResult::Unknown => {
-                    unreachable!("Essentiality of fully specified expression is always decidable.")
-                }
-                SatResult::Unsat => Err(anyhow!(
-                    "Essentiality mismatch for regulator `{}` in `{}`",
-                    self.regulator,
-                    expression
-                )),
-            };
-        }
-
-        // If the function is uninterpreted, declare domains for the auxiliary atoms that
-        // `assert_self` will use.
         for (i, reg) in target_data.regulators_iter().enumerate() {
             let reg_data = &encoder.problem[reg];
             if reg_data.is_int() {
@@ -163,6 +182,7 @@ impl InferenceConstraint for RegulatorIsEssential {
         encoder: &InferenceProblemEncoder,
         solver: &mut Solver,
     ) -> Result<(), anyhow::Error> {
+        // Fully specified targets are checked beforehand via [`Self::check_fully_specified`].
         if matches!(
             encoder.update_function(self.target),
             UpdateFunctionDefinition::FullySpecified(_)

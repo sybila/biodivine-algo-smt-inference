@@ -28,7 +28,7 @@ pub use crate::smt_solver::utils::Monotonicity;
 /// A unifying trait implemented by all solver extensions that can be used to enforce
 /// [`MonotonicityConstraint`]s.
 pub trait MonotonicityExtension: SolverExtension {
-    /// Register a new [`MonotonicityConstraint`].
+    /// Register a new [`MonotonicityConstraint`] (for uninterpreted functions).
     ///
     /// Duplicate registration of the same polarity is ignored. Conflicting polarities on the
     /// same argument (e.g., `f` is both positively and negatively monotone in `i`) are rejected
@@ -46,6 +46,7 @@ pub trait MonotonicityExtension: SolverExtension {
     fn register_monotonicity(&mut self, constraint: MonotonicityConstraint) -> anyhow::Result<()>;
 
     /// Registered monotonicity specifications for uninterpreted functions.
+    /// Fully specified updates are currently not tracked here.
     fn monotonicity_registry(&self) -> &FunctionMonotonicityRegistry;
 }
 
