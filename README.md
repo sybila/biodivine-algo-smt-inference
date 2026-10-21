@@ -23,7 +23,10 @@ Use `--help` to list the available options. The input file is an `.aeon` model f
 
 By default, `solver_prototype` prints `0`/`1` to indicate that the query is UNSAT/SAT. Z3 `UNKNOWN` is reported as an error rather than `?`. If the model is Boolean, you can print it to a file using `--output-path`. For Boolean and multivalued models, you can also print the update rules directly using a proprietary format with `--print-update-rules`, and state valuations with `--print-state-valuations`.
 
-Use `--monotonicity-encoding` to choose a monotonicity strategy: `instantiated-eager` (default), `instantiated-lazy`, `quantified-individual`, or `quantified-merge`. Use `--soft-constraint-strategy` to choose how soft constraints are treated: `enforced` (optimize; default), `hard` (assert as hard), `ignored` (record but do not enforce), or `forbidden` (reject a problem that contains any soft constraint). Under `enforced`, the solver prints Optimize penalty bounds per priority class. `--print-soft-constraints` prints a per-class violation summary. `--print-intermediate-results` prints incremental optimize models (states and softs only; no update-rule decode or `.aeon` save).
+Use `--solver` to choose a monotonicity strategy: `instantiated-eager` (default), `instantiated-lazy`, `quantified-individual`, or `quantified-merge`. 
+Use `--soft-constraint-strategy` to choose how soft constraints are treated: `enforced` (optimize; default), `hard` (assert as hard), `ignored` (record but do not enforce), or `forbidden` (reject a problem that contains any soft constraint). Under `enforced`, the solver prints Optimize penalty bounds per priority class. 
+`--print-soft-constraints` prints a per-class violation summary. 
+`--print-intermediate-results` prints incremental optimize models (states and softs only; no update-rule decode or `.aeon` save).
 
 The deprecated binaries use `--solver` for the same monotonicity encodings and can print `?` for UNKNOWN. The deprecated weighted binary is single-solution only.
 

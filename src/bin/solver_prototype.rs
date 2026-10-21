@@ -34,8 +34,12 @@ struct Arguments {
     output_path: Option<String>,
 
     /// Used SMT monotonicity encoding type.
+    ///
+    // TODO: Perhaps rename this flag to `--monotonicity-encoding`. It stays `--solver`
+    // for now so the benchmark harness can call this binary and the deprecated one
+    // the same way.
     #[clap(long, value_parser = PossibleValuesParser::new(["instantiated-eager", "instantiated-lazy", "quantified-individual", "quantified-merge"]), default_value = "instantiated-eager")]
-    monotonicity_encoding: String,
+    solver: String,
 
     /// How soft constraints are treated: `hard` asserts them, `enforced` optimizes them,
     /// `forbidden` rejects any problem that contains them, `ignored` records them without enforcing.
@@ -247,7 +251,7 @@ fn print_priority_class_bounds(
 fn main() -> Result<(), anyhow::Error> {
     let args = Arguments::parse();
     let soft_strategy = soft_constraint_strategy(&args.soft_constraint_strategy);
-    let monotonicity_encoding = parse_monotonicity_encoding(&args.monotonicity_encoding)?;
+    let monotonicity_encoding = parse_monotonicity_encoding(&args.solver)?;
     let args = Rc::new(args);
     let start = Instant::now();
 
@@ -295,7 +299,7 @@ fn main() -> Result<(), anyhow::Error> {
 
     info!(
         "Building solver using `{}` soft constraint strategy and `{}` monotonicity encoding..",
-        args.soft_constraint_strategy, args.monotonicity_encoding
+        args.soft_constraint_strategy, args.solver
     );
 
     let mut inference_problem = InferenceProblem::new();
