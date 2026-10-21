@@ -31,9 +31,14 @@ Cargo.lock
 
 .DS_Store
 
-# Ignore Python environments
-/venv
-
 .vscode
 
 _validation_data
+validation_data
+
+# Ignore Python environments and build artifacts
+venv/
+.venv/
+env/
+.env/
+**/__pycache__/
