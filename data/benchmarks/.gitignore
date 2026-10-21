@@ -1,0 +1,9 @@
+.cache/
+results/
+__pycache__/
+*.zip
+*.zip.part
+
+# Unpacked instance directories: <experiment>/<suite>/ (keep experiment READMEs).
+*/*/
+!*/README.md

@@ -1,0 +1,32 @@
+# Benchmark experiment registry.
+# Paths in `dir` are relative to this directory (data/benchmarks).
+# `--experiment NAME` selects a table under [experiments.<NAME>].
+
+[experiments.fixed-points]
+description = "Boolean fixed-point SAT-spec inference instances (SAT 2026 benchmark set). Integer / BMA instances are not included yet."
+
+[[experiments.fixed-points.suites]]
+id = "bbm"
+name = "BBM random-128 SAT-spec"
+dir = "fixed-points/bbm-random-128-sat-spec"
+url = "https://seafile.infra.sybila.fi.muni.cz/seafhttp/f/f4104efa7d914684b92d/"
+zip_name = "bbm-random-128-sat-spec.zip"
+solvers = [
+    { strategy = "instantiated-eager" },
+    { strategy = "instantiated-lazy" },
+    { strategy = "quantified-individual" },
+    { strategy = "quantified-merge" },
+]
+
+[[experiments.fixed-points.suites]]
+id = "omnipath"
+name = "Omnipath neural-differentiation sampled SCC"
+dir = "fixed-points/sampled_scc"
+url = "https://seafile.infra.sybila.fi.muni.cz/seafhttp/f/ef5b3c39e83248cfb916/"
+zip_name = "neural-diff-sampled-scc.zip"
+solvers = [
+    { strategy = "instantiated-eager" },
+    { strategy = "instantiated-lazy" },
+    { strategy = "quantified-individual" },
+    { strategy = "quantified-merge" },
+]
