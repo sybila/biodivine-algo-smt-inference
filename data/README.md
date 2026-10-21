@@ -2,11 +2,14 @@ Various models and datasets for testing, benchmarking, and case studies.
 
 > Most sub-directories contain a more detailed readme files with additional information.
 
-Current testing instances:
+#### Current testing instances:
 - `example_simple` - simple instances for testing of the new types of constraints
 - `example_weighted` - instances for testing weighted inference and priority classes
 
-Case study data and older testing instances:
+#### Benchmarks:
+- `benchmarks` - harness for comparing SMT inference releases and variants. Experiment families are registered in `benchmarks/experiments.toml`; currently only `fixed-points` is present. Setup and runner commands are in `benchmarks/README.md`.
+
+#### Case study data and older testing instances:
 - `neural_differentiation` contains a large neural cell differentiation benchmark instance based on real-world scRNA-seq data.
 - `myeloid` contains small model and fixed-point data from a simple inference case study on blood cell differentiation.
 - `toy_models` contains a few very small toy examples used for initial testing of the fixed-point-based inference
@@ -14,4 +17,3 @@ Case study data and older testing instances:
  > For most models, the associated data is provided as `.csv` files, such that the final inference problem
  > specification was then generated using `convert-data-to-annotations.py`, which converts the `.csv` table into
  > the `.aeon` annotation format that can be used by the inference solver. 
- 
