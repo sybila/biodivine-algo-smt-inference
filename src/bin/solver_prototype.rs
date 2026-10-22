@@ -43,7 +43,7 @@ struct Arguments {
 
     /// How soft constraints are treated: `hard` asserts them, `enforced` optimizes them,
     /// `forbidden` rejects any problem that contains them, `ignored` records them without enforcing.
-    #[clap(long, value_parser = PossibleValuesParser::new(["hard", "enforced", "forbidden", "ignored"]), default_value = "enforced")]
+    #[clap(long, value_parser = PossibleValuesParser::new(["hard", "enforced", "forbidden", "ignored"]), default_value = "forbidden")]
     soft_constraint_strategy: String,
 
     /// Automatically eliminates some simple Boolean universal quantifiers.

@@ -51,7 +51,7 @@ fn run_inference_toy_model_4v_fully_specified() {
     // Run the test on a fully specified 4-variable model with activations only.
     // The model has three fixed points '0000', '0100', '1111'.
     // The specification requires two fixed points '0110' (fp_1) and '0001' (fp_2).
-    // Exact inference should fail. Default strategy is `enforced`, so pin `hard`.
+    // Exact inference should fail. Pin `hard` so soft weights are required.
 
     Command::cargo_bin("solver_prototype")
         .unwrap()
@@ -64,10 +64,11 @@ fn run_inference_toy_model_4v_fully_specified() {
 
 #[test]
 fn run_inference_toy_model_4v_enforced() {
-    // Same 4v model: default `enforced` should SAT with penalty bounds `[Some(1), Some(1)]`.
+    // Same 4v model: `enforced` should SAT with penalty bounds `[Some(1), Some(1)]`.
     Command::cargo_bin("solver_prototype")
         .unwrap()
         .arg("data/toy_models/4v-activ-fully-spec.aeon")
+        .arg("--soft-constraint-strategy=enforced")
         .assert()
         .success()
         .stdout(ends_with("1\n"))
@@ -77,7 +78,14 @@ fn run_inference_toy_model_4v_enforced() {
 #[test]
 fn run_inference_toy_model_4v_forbidden_rejects_softs() {
     // The 4v specification wraps fixed-point constraints as soft (`weight` / `priority_class`).
-    // `--soft-constraint-strategy forbidden` must fail before a solver is built.
+    // Default `forbidden` (and the explicit flag) must fail before a solver is built.
+    Command::cargo_bin("solver_prototype")
+        .unwrap()
+        .arg("data/toy_models/4v-activ-fully-spec.aeon")
+        .assert()
+        .failure()
+        .stderr(contains("FORBIDDEN"));
+
     Command::cargo_bin("solver_prototype")
         .unwrap()
         .arg("data/toy_models/4v-activ-fully-spec.aeon")
