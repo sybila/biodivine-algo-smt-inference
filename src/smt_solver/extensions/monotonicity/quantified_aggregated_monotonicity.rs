@@ -13,10 +13,20 @@ use z3::ast::{Bool, forall_const};
 /// Implements the following `SolverExtension` methods:
 /// - `pre_check`: Generates one quantified monotonicity formula for each function that has
 ///   at least one registered monotonic argument.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct QuantifiedAggregatedMonotonicity {
     // Responsible for storing and managing the function monotonicity specifications.
     registry: FunctionMonotonicityRegistry,
+}
+
+impl Default for QuantifiedAggregatedMonotonicity {
+    fn default() -> Self {
+        // Silence the z3 warning "WARNING: optimization with quantified constraints is not supported"
+        super::silence_quantified_optimization_warning();
+        Self {
+            registry: FunctionMonotonicityRegistry::default(),
+        }
+    }
 }
 
 impl QuantifiedAggregatedMonotonicity {

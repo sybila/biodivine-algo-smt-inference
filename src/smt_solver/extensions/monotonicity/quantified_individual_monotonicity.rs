@@ -120,6 +120,8 @@ impl QuantifiedIndividualMonotonicity {
 
 impl Default for QuantifiedIndividualMonotonicity {
     fn default() -> Self {
+        // Silence the z3 warning "WARNING: optimization with quantified constraints is not supported"
+        super::silence_quantified_optimization_warning();
         QuantifiedIndividualMonotonicity {
             registry: FunctionMonotonicityRegistry::default(),
             optimize_boolean_quantifiers: true,

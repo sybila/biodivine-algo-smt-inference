@@ -113,16 +113,23 @@ def run_directory(
                 result_index = -4
             result_line = lines[result_index]
             match = RE_TIME.match(time_line)
-            if match and is_success and result_line.strip() in VALID_RESULTS:
+            if match:
+                # `real` is present, so the process finished and time ran.
+                # The result line is 0/1, or the error text when the exit code
+                # is not a clean success. Only 0 and 1 count as completed.
                 elapsed = match.group(1)
-                print("Success. Elapsed:", elapsed, flush=True)
-                times_writer.writerow([name, elapsed, result_line.strip()])
-                aggregation_list.append(float(elapsed))
+                outcome = result_line.strip()
+                if is_success and outcome in VALID_RESULTS:
+                    print("Success. Elapsed:", elapsed, flush=True)
+                    aggregation_list.append(float(elapsed))
+                else:
+                    print("Finished with error. Elapsed:", elapsed, flush=True)
+                    print(outcome, flush=True)
+                times_writer.writerow([name, elapsed, outcome])
             else:
                 print("Fail. Last line of output:", flush=True)
-                print(lines[-1] if lines else "(empty)", flush=True)
-                result = result_line.strip()
-                times_writer.writerow([name, "FAIL", result if result == "?" else lines[-1]])
+                print(lines[-1], flush=True)
+                times_writer.writerow([name, "FAIL", lines[-1]])
         elif lines:
             print("Fail. Last line of output:", flush=True)
             print(lines[-1], flush=True)
