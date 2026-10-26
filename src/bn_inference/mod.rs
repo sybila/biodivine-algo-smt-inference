@@ -1,7 +1,7 @@
 mod inference_problem;
 pub use inference_problem::InferenceProblem;
 
-mod encoding;
+pub(crate) mod encoding;
 pub use encoding::InferenceProblemEncoder;
 
 mod inference_constraint;

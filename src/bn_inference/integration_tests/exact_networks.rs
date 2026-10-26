@@ -1,6 +1,8 @@
 use crate::bn_inference::InferenceProblem;
+use crate::bn_inference::InferenceProblemEncoder;
 use crate::bn_inference::integration_tests::{
-    encode_test_exact, encode_test_optimize, for_each_monotonicity_encoding,
+    assert_sidecars_block_solver, for_each_monotonicity_encoding, prepare_solver_for_exact,
+    prepare_solver_for_optimize,
 };
 use biodivine_lib_param_bn::{BooleanNetwork, FnUpdate, ModelAnnotation, VariableId};
 use std::collections::BTreeMap;
@@ -65,7 +67,7 @@ fn one_fixed_point_must_positive() -> Result<(), anyhow::Error> {
     "#,
         );
         problem.initialize_constraints(&bn, &properties)?;
-        let (encoder, mut solver) = encode_test_exact(problem, true, encoding)?;
+        let (encoder, mut solver) = prepare_solver_for_exact(problem, true, encoding)?;
 
         let model = solver.check()?.expect("expected SAT");
         let fix = encoder.decode_state("fix", &model);
@@ -91,7 +93,7 @@ fn one_fixed_point_must_negative() -> Result<(), anyhow::Error> {
     "#,
         );
         problem.initialize_constraints(&bn, &properties)?;
-        let (_encoder, mut solver) = encode_test_exact(problem, true, encoding)?;
+        let (_encoder, mut solver) = prepare_solver_for_exact(problem, true, encoding)?;
 
         assert!(solver.check()?.is_none());
         Ok(())
@@ -115,7 +117,7 @@ fn one_fixed_point_may() -> Result<(), anyhow::Error> {
     "#,
         );
         problem.initialize_constraints_and_weights(&bn, &properties)?;
-        let (encoder, mut solver) = encode_test_optimize(problem, true, encoding)?;
+        let (encoder, mut solver) = prepare_solver_for_optimize(problem, true, encoding)?;
 
         let model = solver.check()?.expect("expected SAT");
         let fix = encoder.decode_state("fix", &model);
@@ -147,7 +149,7 @@ fn two_fixed_point_must_positive() -> Result<(), anyhow::Error> {
     "#,
         );
         problem.initialize_constraints(&bn, &properties)?;
-        let (encoder, mut solver) = encode_test_exact(problem, true, encoding)?;
+        let (encoder, mut solver) = prepare_solver_for_exact(problem, true, encoding)?;
 
         let model = solver.check()?.expect("expected SAT");
         assert_eq!(
@@ -186,7 +188,7 @@ fn two_fixed_point_may() -> Result<(), anyhow::Error> {
     "#,
         );
         problem.initialize_constraints_and_weights(&bn, &properties)?;
-        let (encoder, mut solver) = encode_test_optimize(problem, true, encoding)?;
+        let (encoder, mut solver) = prepare_solver_for_optimize(problem, true, encoding)?;
 
         let model = solver.check()?.expect("expected SAT");
         assert_eq!(
@@ -221,7 +223,7 @@ fn one_in_two_fixed_point_optimize() -> Result<(), anyhow::Error> {
     "#,
         );
         problem.initialize_constraints_and_weights(&bn, &properties)?;
-        let (encoder, mut solver) = encode_test_optimize(problem, true, encoding)?;
+        let (encoder, mut solver) = prepare_solver_for_optimize(problem, true, encoding)?;
 
         let model = solver.check()?.expect("expected SAT");
         assert_eq!(
@@ -243,7 +245,7 @@ fn one_in_two_fixed_point_optimize() -> Result<(), anyhow::Error> {
     "#,
         );
         problem.initialize_constraints_and_weights(&bn, &properties)?;
-        let (encoder, mut solver) = encode_test_optimize(problem, true, encoding)?;
+        let (encoder, mut solver) = prepare_solver_for_optimize(problem, true, encoding)?;
 
         let model = solver.check()?.expect("expected SAT");
         assert_eq!(
@@ -263,7 +265,7 @@ fn essentiality_positive() -> Result<(), anyhow::Error> {
 
     for_each_monotonicity_encoding(|encoding| {
         let problem = InferenceProblem::from_partially_specified_network(&bn)?;
-        let (_encoder, mut solver) = encode_test_exact(problem, true, encoding)?;
+        let (_encoder, mut solver) = prepare_solver_for_exact(problem, true, encoding)?;
         assert!(solver.check()?.is_some());
         Ok(())
     })
@@ -280,8 +282,8 @@ fn essentiality_negative() -> Result<(), anyhow::Error> {
 
     for_each_monotonicity_encoding(|encoding| {
         let problem = InferenceProblem::from_partially_specified_network(&bn)?;
-        let result = encode_test_exact(problem, true, encoding);
-        assert!(result.err().unwrap().to_string().contains("Essentiality"));
+        let encoder = InferenceProblemEncoder::prepare(problem, true, encoding, true)?;
+        assert_sidecars_block_solver(encoder)?;
         Ok(())
     })
 }
@@ -295,7 +297,7 @@ fn monotonicity_positive() -> Result<(), anyhow::Error> {
 
     for_each_monotonicity_encoding(|encoding| {
         let problem = InferenceProblem::from_partially_specified_network(&bn)?;
-        let (_encoder, mut solver) = encode_test_exact(problem, true, encoding)?;
+        let (_encoder, mut solver) = prepare_solver_for_exact(problem, true, encoding)?;
         assert!(solver.check()?.is_some());
 
         // Now make the update function negative in `a` and check that the solver is not sat.
@@ -305,8 +307,8 @@ fn monotonicity_positive() -> Result<(), anyhow::Error> {
             .unwrap();
 
         let problem = InferenceProblem::from_partially_specified_network(&bn_neg)?;
-        let result = encode_test_exact(problem, true, encoding);
-        assert!(result.err().unwrap().to_string().contains("Monotonicity"));
+        let encoder = InferenceProblemEncoder::prepare(problem, true, encoding, true)?;
+        assert_sidecars_block_solver(encoder)?;
         Ok(())
     })
 }
@@ -320,8 +322,8 @@ fn monotonicity_negative() -> Result<(), anyhow::Error> {
 
     for_each_monotonicity_encoding(|encoding| {
         let problem = InferenceProblem::from_partially_specified_network(&bn)?;
-        let result = encode_test_exact(problem, true, encoding);
-        assert!(result.err().unwrap().to_string().contains("Monotonicity"));
+        let encoder = InferenceProblemEncoder::prepare(problem, true, encoding, true)?;
+        assert_sidecars_block_solver(encoder)?;
 
         // Now make the update function negative in `a` and check that the solver is sat.
         let mut bn_neg = bn.clone();
@@ -330,7 +332,7 @@ fn monotonicity_negative() -> Result<(), anyhow::Error> {
             .unwrap();
 
         let problem = InferenceProblem::from_partially_specified_network(&bn_neg)?;
-        let (_encoder, mut solver) = encode_test_exact(problem, true, encoding)?;
+        let (_encoder, mut solver) = prepare_solver_for_exact(problem, true, encoding)?;
         assert!(solver.check()?.is_some());
         Ok(())
     })

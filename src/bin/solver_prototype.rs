@@ -336,13 +336,18 @@ fn main() -> Result<(), anyhow::Error> {
 
     info!("Inference problem initialized. Creating solver...");
 
-    let (encoder, mut solver) = InferenceProblemEncoder::encode(
+    let mut encoder = InferenceProblemEncoder::prepare(
         inference_problem,
         args.propagate_observations.unwrap_or(true),
-        soft_strategy,
         monotonicity_encoding,
         args.boolean_quantifier_optimization.unwrap_or(true),
     )?;
+    if !encoder.check_sidecars()? {
+        info!("Sidecar check is UNSAT.");
+        println!("0");
+        return Ok(());
+    }
+    let mut solver = encoder.into_solver(soft_strategy)?;
     let encoder = Rc::new(encoder);
 
     if args.print_intermediate_results && soft_strategy == SoftConstraintStrategy::ENFORCED {

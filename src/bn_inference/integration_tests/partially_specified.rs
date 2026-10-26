@@ -1,6 +1,6 @@
 use crate::bn_inference::InferenceProblem;
 use crate::bn_inference::integration_tests::{
-    encode_test_exact, encode_test_optimize, for_each_monotonicity_encoding,
+    for_each_monotonicity_encoding, prepare_solver_for_exact, prepare_solver_for_optimize,
 };
 use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation, VariableId};
 use std::collections::BTreeMap;
@@ -46,7 +46,7 @@ fn one_fixed_point_both_possible() -> Result<(), anyhow::Error> {
     "#,
         );
         problem.initialize_constraints(&bn, &properties)?;
-        let (encoder, mut solver) = encode_test_exact(problem, true, encoding)?;
+        let (encoder, mut solver) = prepare_solver_for_exact(problem, true, encoding)?;
 
         let model = solver.check()?.expect("expected SAT");
         let fix = encoder.decode_state("fix", &model);
@@ -69,7 +69,7 @@ fn one_fixed_point_both_possible() -> Result<(), anyhow::Error> {
     "#,
         );
         problem.initialize_constraints(&bn, &properties)?;
-        let (encoder, mut solver) = encode_test_exact(problem, true, encoding)?;
+        let (encoder, mut solver) = prepare_solver_for_exact(problem, true, encoding)?;
 
         let model = solver.check()?.expect("expected SAT");
         let fix = encoder.decode_state("fix", &model);
@@ -102,7 +102,7 @@ fn one_fixed_point_optimize() -> Result<(), anyhow::Error> {
     "#,
         );
         problem.initialize_constraints_and_weights(&bn, &properties)?;
-        let (encoder, mut solver) = encode_test_optimize(problem, true, encoding)?;
+        let (encoder, mut solver) = prepare_solver_for_optimize(problem, true, encoding)?;
 
         let model = solver.check()?.expect("expected SAT");
         let fix = encoder.decode_state("fix", &model);
@@ -128,7 +128,7 @@ fn one_fixed_point_optimize() -> Result<(), anyhow::Error> {
     "#,
         );
         problem.initialize_constraints_and_weights(&bn, &properties)?;
-        let (encoder, mut solver) = encode_test_optimize(problem, true, encoding)?;
+        let (encoder, mut solver) = prepare_solver_for_optimize(problem, true, encoding)?;
 
         let model = solver.check()?.expect("expected SAT");
         let fix = encoder.decode_state("fix", &model);

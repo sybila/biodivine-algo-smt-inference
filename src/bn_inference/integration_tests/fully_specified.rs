@@ -1,6 +1,11 @@
 use crate::bn_inference::InferenceProblem;
+use crate::bn_inference::InferenceProblemEncoder;
 use crate::bn_inference::constraints::{StateIsFixedPoint, ValueComparison};
-use crate::bn_inference::integration_tests::{encode_test_exact, for_each_monotonicity_encoding};
+use crate::bn_inference::integration_tests::{
+    assert_sidecars_block_solver, for_each_monotonicity_encoding, prepare_solver_for_exact,
+};
+use crate::smt_solver::SoftConstraintStrategy;
+use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use biodivine_lib_param_bn::{BooleanNetwork, FnUpdate, RegulatoryGraph};
 
 #[test]
@@ -20,7 +25,7 @@ fn fully_specified_positive() {
 
     for_each_monotonicity_encoding(|encoding| {
         let problem = InferenceProblem::from_partially_specified_network(&psbn).unwrap();
-        let (encoder, mut solver) = encode_test_exact(problem, true, encoding).unwrap();
+        let (encoder, mut solver) = prepare_solver_for_exact(problem, true, encoding).unwrap();
 
         let model = solver.check().unwrap().expect("expected SAT");
         let inferred = encoder
@@ -67,7 +72,7 @@ fn fully_specified_with_fix() {
             .assert_constraint(ValueComparison::variable_assignment("test_state", out, 1))
             .unwrap();
 
-        let (encoder, mut solver) = encode_test_exact(problem, true, encoding).unwrap();
+        let (encoder, mut solver) = prepare_solver_for_exact(problem, true, encoding).unwrap();
 
         let model = solver.check().unwrap().expect("expected SAT");
         let inferred = encoder
@@ -87,7 +92,7 @@ fn fully_specified_with_fix() {
 
 #[test]
 fn fully_specified_breaks_monotonicity() {
-    // Test that fully specified functions that break monotonicity will fail during encoding.
+    // Fully specified functions that break monotonicity make `check_sidecars` return UNSAT.
 
     let psbn = BooleanNetwork::try_from(
         r#"
@@ -100,14 +105,8 @@ fn fully_specified_breaks_monotonicity() {
 
     for_each_monotonicity_encoding(|encoding| {
         let problem = InferenceProblem::from_partially_specified_network(&psbn).unwrap();
-        let encoder = encode_test_exact(problem, true, encoding);
-        assert!(
-            encoder
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("Monotonicity mismatch")
-        );
+        let encoder = InferenceProblemEncoder::prepare(problem, true, encoding, true).unwrap();
+        assert_sidecars_block_solver(encoder)?;
         Ok(())
     })
     .unwrap();
@@ -115,7 +114,7 @@ fn fully_specified_breaks_monotonicity() {
 
 #[test]
 fn fully_specified_breaks_essentiality() {
-    // Test that fully specified functions that break essentiality will fail during encoding.
+    // Fully specified functions that break essentiality make `check_sidecars` return UNSAT.
 
     let psbn = BooleanNetwork::try_from(
         r#"
@@ -128,18 +127,36 @@ fn fully_specified_breaks_essentiality() {
 
     for_each_monotonicity_encoding(|encoding| {
         let problem = InferenceProblem::from_partially_specified_network(&psbn).unwrap();
-        let encoder = encode_test_exact(problem, true, encoding);
-
-        assert!(
-            encoder
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("Essentiality mismatch")
-        );
+        let encoder = InferenceProblemEncoder::prepare(problem, true, encoding, true).unwrap();
+        assert_sidecars_block_solver(encoder)?;
         Ok(())
     })
     .unwrap();
+}
+
+#[test]
+fn into_solver_requires_sidecar_check() {
+    let psbn = BooleanNetwork::try_from(
+        r#"
+        a -> out
+        b -| out
+        $out: a & !b
+    "#,
+    )
+    .unwrap();
+
+    let problem = InferenceProblem::from_partially_specified_network(&psbn).unwrap();
+    let mut encoder = InferenceProblemEncoder::prepare(
+        problem,
+        true,
+        MonotonicityEncoding::InstantiatedEager,
+        true,
+    )
+    .unwrap();
+    let Err(err) = encoder.into_solver(SoftConstraintStrategy::HARD) else {
+        panic!("into_solver must reject a skipped sidecar check");
+    };
+    assert!(err.to_string().contains("check_sidecars"), "{err}");
 }
 
 #[test]
@@ -159,7 +176,7 @@ fn int_domain_encoding_basic() {
             .assert_constraint(StateIsFixedPoint::new("s"))
             .unwrap();
 
-        let (_encoder, mut solver) = encode_test_exact(problem, false, encoding).unwrap();
+        let (_encoder, mut solver) = prepare_solver_for_exact(problem, false, encoding).unwrap();
 
         assert!(solver.check().unwrap().is_some());
         Ok(())

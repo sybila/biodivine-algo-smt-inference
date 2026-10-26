@@ -1,10 +1,9 @@
-use super::InferenceProblemEncoder;
+use super::{InferenceProblemEncoder, SidecarChecks};
 use crate::bn_inference::InferenceProblem;
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{
     RegulatorIsEssential, RegulatorIsMonotone, SoftConstraint, ValueComparison,
 };
-use crate::smt_solver::DynSolverExtension;
 use crate::smt_solver::extensions::bounded_int::BoundedIntExtension;
 use crate::smt_solver::extensions::monotonicity::{
     MonotonicityEncoding, build_monotonicity_extension,
@@ -20,57 +19,24 @@ use z3::AstKind;
 use z3::ast::{Bool, Int};
 
 impl InferenceProblemEncoder {
-    /// Build declarations and state atoms, configure extensions, then construct a [`Solver`]
-    /// and assert all constraints.
-    ///
-    /// If `propagate_observations` is set to `true`, the encoder will try to inline known
-    /// values of atoms that are fully determined by observations.
-    ///
-    /// Under [`SoftConstraintStrategy::FORBIDDEN`], encoding fails if the problem contains any
-    /// [`SoftConstraint`]. The check runs after [`Self::prepare`] and before [`Solver::new`],
-    /// so a forbidden soft problem does not produce a half-built solver.
-    ///
-    /// `optimize_boolean_quantifiers` is forwarded to [`build_monotonicity_extension`] and is
-    /// only used by [`MonotonicityEncoding::QuantifiedIndividual`].
-    pub fn encode(
-        problem: InferenceProblem,
-        propagate_observations: bool,
-        strategy: SoftConstraintStrategy,
-        monotonicity: MonotonicityEncoding,
-        optimize_boolean_quantifiers: bool,
-    ) -> Result<(Self, Solver), anyhow::Error> {
-        let (encoder, extensions) = Self::prepare(
-            problem,
-            propagate_observations,
-            monotonicity,
-            optimize_boolean_quantifiers,
-        )?;
-        if strategy == SoftConstraintStrategy::FORBIDDEN
-            && encoder
-                .problem
-                .constraints()
-                .any(|c| c.downcast_ref::<SoftConstraint>().is_some())
-        {
-            bail!("SoftConstraintStrategy::FORBIDDEN rejects problems that contain SoftConstraint");
-        }
-        let mut solver = Solver::new(strategy, extensions)?;
-        encoder.assert_into(&mut solver)?;
-        Ok((encoder, solver))
-    }
-
-    /// Create function declarations and state atoms, then configure the bounded-int and
+    /// Create function declarations and state atoms, then internally configure the bounded-int and
     /// monotonicity extensions. Does not construct a [`Solver`].
     ///
     /// If `propagate_observations` is set to `true`, the encoder will try to inline known
     /// values of atoms that are fully determined by observations.
     ///
     /// The monotonicity extension is built from `monotonicity` via [`build_monotonicity_extension`].
+    /// `optimize_boolean_quantifiers` is forwarded there and is only used by
+    /// [`MonotonicityEncoding::QuantifiedIndividual`].
+    ///
+    /// Fully specified monotonicity and essentiality constraints queue a `SidecarQuery`
+    /// for [`Self::check_sidecars`].
     pub fn prepare(
         problem: InferenceProblem,
         propagate_observations: bool,
         monotonicity: MonotonicityEncoding,
         optimize_boolean_quantifiers: bool,
-    ) -> Result<(Self, Vec<DynSolverExtension>), anyhow::Error> {
+    ) -> Result<Self, anyhow::Error> {
         let mut monotonicity =
             build_monotonicity_extension(monotonicity, optimize_boolean_quantifiers);
         let mut encoder = InferenceProblemEncoder {
@@ -89,6 +55,8 @@ impl InferenceProblemEncoder {
                 })
                 .collect(),
             problem,
+            extensions: None,
+            sidecars: SidecarChecks::Pending(Vec::new()),
         };
 
         if propagate_observations {
@@ -142,12 +110,12 @@ impl InferenceProblemEncoder {
             }
         }
 
+        // Configure sidecar queries for fully specified monotonicity/essentiality constraints.
+        // TODO: New constraint types that need pre-registration must be added here.
+
+        let mut sidecars = Vec::new();
         for constraint in encoder.problem.constraints() {
             constraint.validate(&encoder.problem)?;
-
-            // TODO: Fully specified monotonicity/essentiality is for now handled via a sidecar Z3
-            // query (`check_fully_specified`). This may later be handled by a dedicated solver
-            // extension for fully specified update functions, instead of living in `prepare`.
 
             // TODO: New constraint types that need pre-registration must be added here.
             if let Some(c) = constraint.downcast_ref::<RegulatorIsMonotone>() {
@@ -156,7 +124,7 @@ impl InferenceProblemEncoder {
                     .as_fully_specified()
                     .is_some()
                 {
-                    c.check_fully_specified(&encoder)?;
+                    sidecars.push(c.sidecar_query(&encoder)?);
                 } else {
                     // Monotonicity of uninterpreted functions has to be registered
                     // (only `RegulatorIsMonotone` needs this).
@@ -169,7 +137,7 @@ impl InferenceProblemEncoder {
                     .as_fully_specified()
                     .is_some()
                 {
-                    c.check_fully_specified(&encoder)?;
+                    sidecars.push(c.sidecar_query(&encoder)?);
                 } else {
                     // Auxiliary ints (introduced by essentiality encoding) have to be declared.
                     // TODO: At the moment, `RegulatorIsEssential` is the only constraint whose encoding can generate
@@ -180,11 +148,103 @@ impl InferenceProblemEncoder {
             }
         }
 
-        Ok((encoder, vec![Box::new(bounded_int_ext), monotonicity]))
+        encoder.extensions = Some(vec![Box::new(bounded_int_ext), monotonicity]);
+        encoder.sidecars = SidecarChecks::Pending(sidecars);
+        Ok(encoder)
+    }
+
+    /// Run queued sidecar queries as independent Z3 queries. Must be called before constructing
+    /// the main [`Solver`].
+    ///
+    /// Returns `Ok(true)` when every query holds, `Ok(false)` when a query does not hold
+    /// (the inference problem is UNSAT), and `Err` when Z3 returns UNKNOWN. An UNKNOWN
+    /// result leaves the checks pending so they can be retried. Calling this again after
+    /// a definitive result returns that result without running Z3 again.
+    ///
+    /// The first failure stops the remaining queries. Does not construct or modify a [`Solver`].
+    /// [`Self::into_solver`] accepts only a successful check.
+    pub fn check_sidecars(&mut self) -> Result<bool, anyhow::Error> {
+        // The empty `Pending` only occupies `self.sidecars` while these queries run.
+        let mut queries =
+            match std::mem::replace(&mut self.sidecars, SidecarChecks::Pending(Vec::new())) {
+                SidecarChecks::Passed => {
+                    self.sidecars = SidecarChecks::Passed;
+                    return Ok(true);
+                }
+                SidecarChecks::Failed => {
+                    self.sidecars = SidecarChecks::Failed;
+                    return Ok(false);
+                }
+                SidecarChecks::Pending(queries) => queries,
+            };
+
+        let mut index = 0;
+        while index < queries.len() {
+            match queries[index].check() {
+                Ok(true) => index += 1,
+                Ok(false) => {
+                    self.sidecars = SidecarChecks::Failed;
+                    return Ok(false);
+                }
+                Err(err) => {
+                    self.sidecars = SidecarChecks::Pending(queries.split_off(index));
+                    return Err(err);
+                }
+            }
+        }
+        self.sidecars = SidecarChecks::Passed;
+        Ok(true)
+    }
+
+    /// Construct a [`Solver`] and assert remaining constraints.
+    ///
+    /// Must be called after [`Self::prepare`] and a successful [`Self::check_sidecars`].
+    /// Consumes the extensions stored by [`Self::prepare`] and can be called only once.
+    /// Sidecar checks are independent of this method.
+    ///
+    /// Under [`SoftConstraintStrategy::FORBIDDEN`], encoding fails if the problem contains any
+    /// [`SoftConstraint`]. The check runs before [`Solver::new`], so a forbidden soft problem
+    /// does not produce a half-built solver.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if [`Self::check_sidecars`] has not been run, if a sidecar check
+    /// failed, if `strategy` is [`SoftConstraintStrategy::FORBIDDEN`] and the problem contains
+    /// a [`SoftConstraint`], if [`Self::into_solver`] was already called, or if [`Solver::new`]
+    /// / asserting a constraint fails.
+    pub fn into_solver(
+        &mut self,
+        strategy: SoftConstraintStrategy,
+    ) -> Result<Solver, anyhow::Error> {
+        match &self.sidecars {
+            SidecarChecks::Pending(_) => {
+                bail!(
+                    "InferenceProblemEncoder::into_solver requires check_sidecars before building a solver"
+                );
+            }
+            SidecarChecks::Failed => {
+                bail!("InferenceProblemEncoder::into_solver requires sidecar checks to succeed");
+            }
+            SidecarChecks::Passed => {}
+        }
+        if strategy == SoftConstraintStrategy::FORBIDDEN
+            && self
+                .problem
+                .constraints()
+                .any(|c| c.downcast_ref::<SoftConstraint>().is_some())
+        {
+            bail!("SoftConstraintStrategy::FORBIDDEN rejects problems that contain SoftConstraint");
+        }
+        let Some(extensions) = self.extensions.take() else {
+            bail!("InferenceProblemEncoder::into_solver can only be called once after prepare");
+        };
+        let mut solver = Solver::new(strategy, extensions)?;
+        self.assert_into(&mut solver)?;
+        Ok(solver)
     }
 
     /// Assert every constraint into an already constructed [`Solver`].
-    pub fn assert_into(&self, solver: &mut Solver) -> Result<(), anyhow::Error> {
+    pub(crate) fn assert_into(&self, solver: &mut Solver) -> Result<(), anyhow::Error> {
         for constraint in self.problem.constraints() {
             constraint.assert_self(self, solver)?;
         }

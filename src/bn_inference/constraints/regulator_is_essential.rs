@@ -1,14 +1,13 @@
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{check_regulator_exists, check_variable_exists};
+use crate::bn_inference::encoding::SidecarQuery;
 use crate::bn_inference::{InferenceConstraint, InferenceProblem, InferenceProblemEncoder};
 use crate::smt_solver::Solver;
 use crate::smt_solver::extensions::bounded_int::BoundedIntExtension;
 use crate::smt_solver::utils::{AstType, TypedAst};
-use anyhow::anyhow;
 use biodivine_lib_param_bn::{RegulatoryGraph, VariableId};
 use log::info;
 use std::collections::HashMap;
-use z3::SatResult;
 use z3::ast::Bool;
 
 #[derive(Debug, PartialEq, Eq, Clone, Hash)]
@@ -69,23 +68,22 @@ impl RegulatorIsEssential {
         self.target
     }
 
-    /// Check essentiality of a fully specified update function with a sidecar Z3 query.
-    /// Called from [`InferenceProblemEncoder::prepare`] when the target is fully specified.
+    /// Build a sidecar query that the fully specified update depends on `regulator`.
     ///
-    /// Errors when the essentiality check fails.
-    /// Panics when the target is not fully specified.
-    pub(crate) fn check_fully_specified(
+    /// The query is sat iff some input flips the output when the regulator is flipped.
+    ///
+    /// Technically this check could be embedded in the main solver query. Keeping it as
+    /// a sidecar (a) simplifies the main query and (b) matches monotonicity.
+    pub(crate) fn sidecar_query(
         &self,
         encoder: &InferenceProblemEncoder,
-    ) -> Result<(), anyhow::Error> {
-        info!(
-            "Checking fully specified: regulator `{:?}` is essential in target `{:?}`.",
-            self.regulator, self.target
-        );
+    ) -> Result<SidecarQuery, anyhow::Error> {
         let expression = encoder
             .update_function(self.target)
             .as_fully_specified()
-            .unwrap_or_else(|| unreachable!("prepare only calls this for fully specified targets"));
+            .unwrap_or_else(|| {
+                unreachable!("sidecar checks are only queued for fully specified targets")
+            });
 
         // Under normal circumstances, this query should be very simple to check and should
         // not cause any major performance issues. Subsequently, there is no need to add
@@ -96,10 +94,9 @@ impl RegulatorIsEssential {
         // solver check, because any non-zero value will produce the same truth value
         // in our fully specified expression.
 
-        // Note (2): Technically, this check is not necessary. The property could be
+        // Note (2): Technically, this separate sidecar check is not necessary. The property could be
         // embedded into the main solver query. However, this (a) simplifies the main query
-        // when possible and (b) makes the error path consistent with monotonicity errors,
-        // failing during encoding if the fully specified expression is inconsistent.
+        // when possible and (b) keeps the check a sidecar, consistent with monotonicity.
 
         let target_data = &encoder.problem[self.target];
         let arg_prefix = "fully_specified_arg";
@@ -115,28 +112,17 @@ impl RegulatorIsEssential {
         args.insert(self.regulator, Bool::from_bool(true));
         let high = TypedAst::from_fn_update(expression, &args);
 
-        let assertion = low.eq(&high)?.not();
-
-        // Make a new solver, add the assertion, and check that it is satisfiable,
-        // i.e., there is an input where flipping the regulator causes a change in output.
-        let solver = z3::Solver::new();
-        solver.assert(assertion);
-
-        match solver.check() {
-            SatResult::Sat => Ok(()),
-            SatResult::Unknown => {
-                unreachable!("Essentiality of fully specified expression is always decidable.")
-            }
-            SatResult::Unsat => Err(anyhow!(
-                "Essentiality mismatch for regulator `{}` in `{}`",
-                self.regulator,
-                expression
-            )),
-        }
+        Ok(SidecarQuery::holds_if_sat(
+            format!(
+                "fully specified: regulator `{}` is essential in `{}`",
+                self.regulator, expression
+            ),
+            low.eq(&high)?.not(),
+        ))
     }
 
     /// Declare domains for this constraint's auxiliary `Int` atoms. Assumes an uninterpreted
-    /// target; fully specified updates are handled by [`Self::check_fully_specified`] instead
+    /// target; fully specified updates are handled by [`Self::sidecar_query`] instead
     /// (do not need registration for new auxiliary atoms).
     ///
     /// This is intended to be called from [`InferenceProblemEncoder::prepare`].
@@ -182,7 +168,7 @@ impl InferenceConstraint for RegulatorIsEssential {
         encoder: &InferenceProblemEncoder,
         solver: &mut Solver,
     ) -> Result<(), anyhow::Error> {
-        // Fully specified targets are checked beforehand via [`Self::check_fully_specified`].
+        // Fully specified targets are checked by [`InferenceProblemEncoder::check_sidecars`].
         if matches!(
             encoder.update_function(self.target),
             UpdateFunctionDefinition::FullySpecified(_)

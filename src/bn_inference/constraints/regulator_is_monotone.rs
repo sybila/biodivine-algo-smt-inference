@@ -1,14 +1,13 @@
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{check_regulator_exists, check_variable_exists};
+use crate::bn_inference::encoding::SidecarQuery;
 use crate::bn_inference::{InferenceConstraint, InferenceProblem, InferenceProblemEncoder};
 use crate::smt_solver::Solver;
 use crate::smt_solver::extensions::monotonicity::{MonotonicityConstraint, MonotonicityExtension};
 use crate::smt_solver::utils::TypedAst;
-use anyhow::anyhow;
 use biodivine_lib_param_bn::{Monotonicity, RegulatoryGraph, VariableId};
 use log::info;
 use std::collections::HashMap;
-use z3::SatResult;
 use z3::ast::Bool;
 
 #[derive(Debug, PartialEq, Eq, Clone, Hash)]
@@ -54,23 +53,20 @@ impl RegulatorIsMonotone {
         self.target
     }
 
-    /// Check monotonicity of a fully specified update function with a sidecar Z3 query.
-    /// Called from [`InferenceProblemEncoder::prepare`] when the target is fully specified.
+    /// Build a sidecar query that the fully specified update is monotone in `regulator`.
     ///
-    /// Errors when the essentiality check fails.
-    /// Panics when the target is not fully specified.
-    pub(crate) fn check_fully_specified(
+    /// The query is unsat iff no counterexample exists (increasing the regulator never
+    /// decreases the output, or vice versa for negative monotonicity).
+    pub(crate) fn sidecar_query(
         &self,
         encoder: &InferenceProblemEncoder,
-    ) -> Result<(), anyhow::Error> {
-        info!(
-            "Checking fully specified: regulator `{:?}` is monotone (is_positive={}) in target `{:?}`.",
-            self.regulator, self.is_positive, self.target
-        );
+    ) -> Result<SidecarQuery, anyhow::Error> {
         let expression = encoder
             .update_function(self.target)
             .as_fully_specified()
-            .unwrap_or_else(|| unreachable!("prepare only calls this for fully specified targets"));
+            .unwrap_or_else(|| {
+                unreachable!("sidecar checks are only queued for fully specified targets")
+            });
 
         // Under normal circumstances, this query should be very simple to check and should
         // not cause any major performance issues.
@@ -101,27 +97,17 @@ impl RegulatorIsMonotone {
         } else {
             low.lt(&high)
         }?;
-
-        // Make a new solver, add the assertion, and check that it is unsatisfiable,
-        // i.e., no counter example exists and thus the expression is monotonic.
-        let solver = z3::Solver::new();
-        solver.assert(assertion);
-
-        match solver.check() {
-            SatResult::Unsat => Ok(()),
-            SatResult::Unknown => {
-                unreachable!("Monotonicity of fully specified expression is always decidable.")
-            }
-            SatResult::Sat => Err(anyhow!(
-                "Monotonicity mismatch for regulator `{}` in `{}`",
-                self.regulator,
-                expression
-            )),
-        }
+        Ok(SidecarQuery::holds_if_unsat(
+            format!(
+                "fully specified: regulator `{}` is monotone (is_positive={}) in `{}`",
+                self.regulator, self.is_positive, expression
+            ),
+            assertion,
+        ))
     }
 
     /// Register this regulation with the monotonicity extension. Assumes an uninterpreted
-    /// target; fully specified updates should be handled by [`Self::check_fully_specified`].
+    /// target; fully specified updates should be handled by [`Self::sidecar_query`].
     ///
     /// This is intended to be called from [`InferenceProblemEncoder::prepare`].
     pub(crate) fn register_monotonicity(
@@ -158,7 +144,7 @@ impl InferenceConstraint for RegulatorIsMonotone {
     }
 
     /// Assert nothing: uninterpreted monotonicity is handled by the solver extensions,
-    /// and fully specified targets are checked beforehand via `check_fully_specified`.
+    /// and fully specified targets are checked by [`InferenceProblemEncoder::check_sidecars`].
     fn assert_self(
         &self,
         _encoder: &InferenceProblemEncoder,
