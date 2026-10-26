@@ -19,7 +19,7 @@ where
     extension.register_monotonicity(MonotonicityConstraint::new(mk_f(), 0, true)?)?;
     extension.register_monotonicity(MonotonicityConstraint::new(mk_f(), 1, false)?)?;
 
-    let mut solver = Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![Box::new(extension)]);
+    let mut solver = Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![Box::new(extension)])?;
 
     let f_0_0 = mk_f().apply(&[&ff, &ff]);
     let f_1_1 = mk_f().apply(&[&tt, &tt]);
@@ -42,7 +42,7 @@ where
     extension.register_monotonicity(MonotonicityConstraint::new(mk_f(), 0, true)?)?;
     extension.register_monotonicity(MonotonicityConstraint::new(mk_f(), 1, false)?)?;
 
-    let mut solver = Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![Box::new(extension)]);
+    let mut solver = Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![Box::new(extension)])?;
 
     let f_0_0 = mk_f().apply(&[&ff, &ff]);
     let f_1_0 = mk_f().apply(&[&tt, &ff]);

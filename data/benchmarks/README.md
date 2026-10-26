@@ -88,9 +88,9 @@ BBM unpacks to roughly 10 GB. Default timeout: 10 minutes.
 Each CLI invocation writes `results/_run_<experiment>_<unix>/<suite>_<strategy>/`:
 
 - `<instance>_out.txt` — solver stdout/stderr plus `time -p`
-- `<suite>_<strategy>_times.csv` — `Benchmark, Time[s], Result` (`FAIL` if timeout/crash)
+- `<suite>_<strategy>_times.csv` — `Benchmark, Time[s], Result` or `Benchmark, FAIL` for timeouts
 - `<suite>_<strategy>_aggregated.csv` — cumulative completed-count curve
 
-Expected output ends with `0` / `1` / `?`, then `real` / `user` / `sys`. The CSV stores the result. Only `0` and `1` count as finished; `?`, timeout, crash, OOM, or missing result is `FAIL`. Set `OUTPUT_LINE` to select another line relative to `real` (default `-1`).
+Expected output ends with a result line, then `real` / `user` / `sys`. When `real` is present the CSV stores that time and the result line: `0` / `1`, or the **error** text if the run finished with something else. Only `0` and `1` count as successfuly finished (meaning this cant currently be used for computations enumerating more than one solution). If `real` is missing, the time cell is `FAIL` and the result cell is the last log line. Set `OUTPUT_LINE` to select another line relative to `real` (default `-1`).
 
 The runner does not handle Ctrl+C cleanly; leftover solver processes may need to be killed by hand.

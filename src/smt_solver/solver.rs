@@ -1,9 +1,9 @@
 use crate::smt_solver::{DynSolverExtension, SoftConstraintStrategy, SolverExtension};
 use anyhow::bail;
 use either::Either;
-use log::info;
+use log::{debug, info, trace};
 use num_rational::BigRational;
-use z3::ast::Bool;
+use z3::ast::{Bool, Dynamic};
 use z3::{Model, SatResult, Symbol};
 
 /// Internal abstraction wrapping either [`z3::Solver`] or [`z3::Optimize`] depending on
@@ -24,19 +24,31 @@ pub struct Solver {
     hard_constraints: Vec<Bool>,
 }
 
-// TODO: We should add logging to this.
 // TODO: We should add an option to reinitialize the solver after each check iteration (as we had for
 //       lazy monotonicity before).
 impl Solver {
+    /// Construct a new [`Solver`] with the given soft-constraint strategy and extensions.
+    ///
+    /// Extensions are loaded in registration order via [`SolverExtension::on_load`]. The
+    /// extension list is then immutable.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if any extension's `on_load` hook fails. In that case no [`Solver`]
+    /// is returned (partially initialized extensions and the inner Z3 solver are dropped).   
+    ///
     // TODO:
     //  Eventually, I would turn this into a builder; We will probably be adding other
     //  options later, so it may not be feasible to keep it all as constructor parameters.
     //  One point that needs to be preserved is that once the solver is built, the list of
     //  extensions is immutable.
+    //
+    // TODO: Maybe we should check that the provided extensions are "compatible"? I.e., that there
+    //       is no more than one monotonicity extension, etc.
     pub fn new(
         soft_constraint_strategy: SoftConstraintStrategy,
         mut extensions: Vec<DynSolverExtension>,
-    ) -> Self {
+    ) -> anyhow::Result<Self> {
         // Phase 1: Create solver based on the chosen strategy:
         let inner = match soft_constraint_strategy {
             SoftConstraintStrategy::FORBIDDEN
@@ -45,18 +57,25 @@ impl Solver {
             SoftConstraintStrategy::ENFORCED => Either::Right(z3::Optimize::new()),
         };
 
+        info!(
+            "Created solver with soft constraint strategy `{:?}` and {} extension(s).",
+            soft_constraint_strategy,
+            extensions.len()
+        );
+        debug!("Solver extensions: {extensions:?}");
+
         // Phase 2: Initialize all extensions in the order in which they are registered.
         for e in &mut extensions {
-            e.on_load(&inner).unwrap();
+            e.on_load(&inner)?;
         }
 
-        Solver {
+        Ok(Solver {
             inner,
             soft_constraint_strategy,
             soft_constraints: Vec::new(),
             hard_constraints: Vec::new(),
             extensions,
-        }
+        })
     }
 
     /// Returns the list of all extensions currently registered in the solver.
@@ -107,22 +126,96 @@ impl Solver {
         &self.inner
     }
 
-    /// Iterate over all soft assertions that are enforced by this solver.
+    /// Lower bound of the `objective_id`-th optimization objective, if this solver is backed
+    /// by [`z3::Optimize`] ([`SoftConstraintStrategy::ENFORCED`]). Returns `None` for the
+    /// plain [`z3::Solver`] backend.
+    pub fn get_lower(&self, objective_id: u32) -> Option<Dynamic> {
+        match self.inner.as_ref() {
+            Either::Left(_) => None,
+            Either::Right(optimize) => optimize.get_lower(objective_id),
+        }
+    }
+
+    /// Upper bound of the `objective_id`-th optimization objective, if this solver is backed
+    /// by [`z3::Optimize`] ([`SoftConstraintStrategy::ENFORCED`]). Returns `None` for the
+    /// plain [`z3::Solver`] backend.
+    pub fn get_upper(&self, objective_id: u32) -> Option<Dynamic> {
+        match self.inner.as_ref() {
+            Either::Left(_) => None,
+            Either::Right(optimize) => optimize.get_upper(objective_id),
+        }
+    }
+
+    /// Register a callback invoked for incremental models during optimization.
+    /// Delegates to [`z3::Optimize::set_model_handler`]. Only one handler can be registered.
     ///
-    /// # Note
+    /// Available only when [`SoftConstraintStrategy::ENFORCED`] is selected (and the inner
+    /// solver is [`z3::Optimize`]).
     ///
-    /// This includes all soft constraints that were added to the solver with [`Solver::assert_soft`],
-    /// regardless of the soft constraint strategy.
+    /// # Errors
+    ///
+    /// Returns an error for any non-`ENFORCED` strategy, rather than silently accepting a
+    /// callback that can never run.
+    pub fn register_model_handler(&self, callback: Box<dyn Fn(&Model)>) -> anyhow::Result<()> {
+        match self.inner.as_ref() {
+            Either::Right(optimize)
+                if self.soft_constraint_strategy == SoftConstraintStrategy::ENFORCED =>
+            {
+                debug!("Registered model handler for incremental optimize results.");
+                optimize.set_model_handler(callback);
+                Ok(())
+            }
+            _ => bail!("Model handlers are only supported with SoftConstraintStrategy::ENFORCED"),
+        }
+    }
+
+    /// Iterate over all soft assertions submitted to this solver via [`Solver::assert_soft`].
+    ///
+    /// This includes every successfully submitted soft formula, regardless of the [`SoftConstraintStrategy`] used.
+    /// In particular, under [`SoftConstraintStrategy::IGNORED`] the formulas are stored here but not asserted to the
+    /// inner solver.
+    ///
+    /// Use [`Solver::enforced_constraints`] to get all constraints enforced by the inner solver.
     pub fn soft_constraints(&self) -> impl Iterator<Item = &(Bool, u32, BigRational)> {
         self.soft_constraints.iter()
     }
 
     /// Iterate over all hard constraints that are enforced by this solver.
     ///
-    /// Note that this does not cover any soft constraints, even if
-    /// [`SoftConstraintStrategy::HARD`] is selected.
+    /// Note that this does not cover any soft constraints, even if the
+    /// [`SoftConstraintStrategy::HARD`] strategy is selected.
     pub fn hard_constraints(&self) -> impl Iterator<Item = &Bool> {
         self.hard_constraints.iter()
+    }
+
+    /// Iterate over the formulas this solver is **required** to satisfy.
+    ///
+    /// Depending on the [`SoftConstraintStrategy`] used, the returned formulas may differ:
+    /// | Strategy    | Formulas |
+    /// |-------------|----------|
+    /// | `FORBIDDEN` | `hard_constraints`](Self::hard_constraints) only |
+    /// | `IGNORED`   | [`hard_constraints`](Self::hard_constraints) only |
+    /// | `HARD`      | hard constraints, then submitted soft formulas |
+    /// | `ENFORCED`  | hard constraints, then submitted soft formulas |
+    ///
+    /// Do not use Z3 `get_assertions()` for this. Under `HARD` / `ENFORCED`, soft formulas are
+    /// taken from the locally stored list, not from [`Self::hard_constraints`].
+    ///
+    /// TODO: Under [`SoftConstraintStrategy::ENFORCED`], a future version can evaluate each
+    /// stored soft formula in the current model and yield only the ones that hold, instead of
+    /// concatenating all of them.
+    pub fn enforced_constraints(&self) -> impl Iterator<Item = &Bool> {
+        let hard = self.hard_constraints.iter();
+
+        // `Either` unifies the two iterator types (`Iter` vs `Chain<Iter, Map<...>>`)
+        match self.soft_constraint_strategy {
+            SoftConstraintStrategy::FORBIDDEN | SoftConstraintStrategy::IGNORED => {
+                Either::Left(hard)
+            }
+            SoftConstraintStrategy::HARD | SoftConstraintStrategy::ENFORCED => Either::Right(
+                hard.chain(self.soft_constraints.iter().map(|(formula, _, _)| formula)),
+            ),
+        }
     }
 
     /// Enforce a new hard constraint.
@@ -135,6 +228,11 @@ impl Solver {
     /// "partially applied". It was seen by the inner solver and possibly some extensions,
     /// but not all of them.
     pub fn assert(&mut self, formula: &Bool) -> anyhow::Result<()> {
+        match self.inner.as_ref() {
+            Either::Left(_) => trace!("[assert] {formula}"),
+            Either::Right(_) => trace!("[assert-optimize] {formula}"),
+        }
+
         self.hard_constraints.push(formula.clone());
 
         // Phase 1: Actually apply the assertion.
@@ -155,17 +253,34 @@ impl Solver {
     ///
     /// # Errors
     ///
-    /// The method fails if [`SoftConstraintStrategy::ENFORCED`] is selected, but the inner
-    /// solver is not [`z3::Optimize`]. Furthermore, just as [`Solver::assert`], the method
-    /// can fail if an extension rejects the assert, in which case the solver is considered
-    /// to be in an invalid state and should not be used anymore.
+    /// The method fails if [`SoftConstraintStrategy::FORBIDDEN`] is selected, or if
+    /// [`SoftConstraintStrategy::ENFORCED`] is selected but the inner solver is not
+    /// [`z3::Optimize`]. Those failures happen before the solver is modified, so it can
+    /// still be used. Just as [`Solver::assert`], the method can also fail if an extension
+    /// rejects the assert, in which case the solver is considered to be in an invalid state
+    /// and should not be used anymore.
     pub fn assert_soft(
         &mut self,
         formula: &Bool,
         class: u32,
         weight: &BigRational,
     ) -> anyhow::Result<()> {
-        // Add the soft constraint to the internal storage regardless of the strategy.
+        trace!(
+            "[assert-soft][strategy:{:?};weight:{};class:{}] {formula}",
+            self.soft_constraint_strategy, weight, class
+        );
+
+        // Reject before recording or asserting. A strategy mismatch must leave this solver usable.
+        if self.soft_constraint_strategy == SoftConstraintStrategy::FORBIDDEN {
+            bail!("This solver does not allow soft constraints");
+        }
+        if self.soft_constraint_strategy == SoftConstraintStrategy::ENFORCED && self.inner.is_left()
+        {
+            bail!("This solver cannot enforce soft constraints");
+        }
+
+        // Record only after the strategy has accepted the constraint. `IGNORED` still stores
+        // the formula so extensions can react, but does not assert it.
         self.soft_constraints
             .push((formula.clone(), class, weight.clone()));
 
@@ -173,7 +288,7 @@ impl Solver {
         // hard/soft/ignored.
         match self.soft_constraint_strategy {
             SoftConstraintStrategy::FORBIDDEN => {
-                bail!("This solver does not allow soft constraints")
+                unreachable!("FORBIDDEN is rejected before the constraint is recorded")
             }
             SoftConstraintStrategy::IGNORED => {} // Do nothing (but do not return yet so that the extension can still react to the assertion)
             SoftConstraintStrategy::HARD => match self.inner.as_ref() {
@@ -181,7 +296,9 @@ impl Solver {
                 Either::Right(solver) => solver.assert(formula),
             },
             SoftConstraintStrategy::ENFORCED => match self.inner.as_ref() {
-                Either::Left(_) => bail!("This solver cannot enforce soft constraints"),
+                Either::Left(_) => {
+                    unreachable!("ENFORCED without Optimize is rejected before recording")
+                }
                 Either::Right(solver) => {
                     solver.assert_soft(formula, weight.clone(), Some(Symbol::Int(class)))
                 }
@@ -209,6 +326,10 @@ impl Solver {
             // Phase 1: Check and enforce hard constraints.
             let to_add = extension.pre_check()?;
             if !to_add.is_empty() {
+                info!(
+                    "Pre-check introduced {} assertion(s). Restarting pre-check after adding them.",
+                    to_add.len()
+                );
                 for formula in to_add {
                     self.assert(&formula)?;
                 }
@@ -218,6 +339,10 @@ impl Solver {
             // Phase 2: Check and enforce soft constraints.
             let to_add = extension.pre_check_soft()?;
             if !to_add.is_empty() {
+                info!(
+                    "Pre-check introduced {} soft assertion(s). Restarting pre-check after adding them.",
+                    to_add.len()
+                );
                 for (formula, class, weight) in to_add {
                     self.assert_soft(&formula, class, &weight)?;
                 }
@@ -244,6 +369,12 @@ impl Solver {
             // Phase 1: Check and enforce hard constraints.
             let to_add = extension.post_check(model)?;
             if !to_add.is_empty() {
+                info!(
+                    "Result is spurious. Generated {} additional assertion(s) in post-check. Total hard/soft stored: {}/{}.",
+                    to_add.len(),
+                    self.hard_constraints.len(),
+                    self.soft_constraints.len()
+                );
                 for formula in to_add {
                     self.assert(&formula)?;
                 }
@@ -253,6 +384,12 @@ impl Solver {
             // Phase 2: Check and enforce soft constraints.
             let to_add = extension.post_check_soft(model)?;
             if !to_add.is_empty() {
+                info!(
+                    "Result is spurious. Generated {} additional soft assertion(s) in post-check. Total hard/soft stored: {}/{}.",
+                    to_add.len(),
+                    self.hard_constraints.len(),
+                    self.soft_constraints.len()
+                );
                 for (formula, class, weight) in to_add {
                     self.assert_soft(&formula, class, &weight)?;
                 }
@@ -265,15 +402,18 @@ impl Solver {
 
     /// Runs the "full solver check", including all solver extension effects.
     ///
-    /// Note that compared to the internal Z3 API, this method either directly returns a [`Model`],
-    /// or `None` if the query is not satisfiable (after extensions are applied). Currently, this
-    /// makes the most sense because we are not using the "unknown" result in any way, and we have
-    /// to construct the [`Model`] instance every time to perform the post-check anyway.
+    /// Returns `Ok(Some(model))` if SAT (after extensions accept the model), `Ok(None)` if
+    /// UNSAT, and `Err` if an extension fails or Z3 returns [`SatResult::Unknown`].
     ///
     /// # Errors
     ///
-    /// The method can fail if any extension fails during the pre-check or post-check phases. In
-    /// such case, the solver is in an inconsistent state and cannot be used anymore.
+    /// The method can fail if any extension fails during the pre-check or post-check phases, or
+    /// if Z3 returns `UNKNOWN`. In the extension-failure case, the solver is in an inconsistent
+    /// state and cannot be used anymore.
+    ///
+    /// TODO: A three-valued `CheckResult { Sat(Model), Unsat, Unknown }` is still possible, with
+    /// `Err` reserved for extension failures. Prefer that if we later need to print `?` or
+    /// distinguish "Z3 gave up" (solver still usable) from "extension left the solver invalid".
     pub fn check(&mut self) -> anyhow::Result<Option<Model>> {
         loop {
             // Phase 1: Apply pre-check until "fixed point" (all extensions introduced all
@@ -292,8 +432,20 @@ impl Solver {
                     return Ok(None);
                 }
                 SatResult::Unknown => {
-                    info!("Z3 returned `UNKNOWN`. Terminating as UNSAT.");
-                    return Ok(None);
+                    let reason = match self.inner.as_ref() {
+                        Either::Left(solver) => solver.get_reason_unknown(),
+                        Either::Right(optimize) => optimize.get_reason_unknown(),
+                    };
+                    match reason {
+                        Some(reason) => {
+                            info!("Z3 returned `UNKNOWN`: {reason}");
+                            bail!("Z3 returned UNKNOWN: {reason}");
+                        }
+                        None => {
+                            info!("Z3 returned `UNKNOWN`.");
+                            bail!("Z3 returned UNKNOWN");
+                        }
+                    }
                 }
                 SatResult::Sat => {
                     info!("Z3 returned `Sat`. Proceeding to post-check.");
@@ -308,9 +460,131 @@ impl Solver {
             // Phase 3: Apply post-check. This is not a cycle, because as soon as new assertions
             // are introduced, we want to re-run pre-check and solving.
             if self.post_check(&model)? {
-                info!("Post-check passed. The model is verified.");
+                info!(
+                    "Post-check passed. The model is verified. Hard/soft stored: {}/{}.",
+                    self.hard_constraints.len(),
+                    self.soft_constraints.len()
+                );
                 return Ok(Some(model));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use num_traits::One;
+
+    fn hard_and_soft() -> (Bool, Bool) {
+        (Bool::new_const("h"), Bool::new_const("s"))
+    }
+
+    fn collect_enforced_constraints(solver: &Solver) -> Vec<Bool> {
+        solver.enforced_constraints().cloned().collect()
+    }
+
+    // Test Solver::enforced_constraints() for SoftConstraintStrategy::FORBIDDEN.
+    // It never receives soft assertions (that would error), so only the hard constraints
+    // should appear.
+    #[test]
+    fn enforced_constraints_forbidden_are_hard_only() -> anyhow::Result<()> {
+        let mut solver = Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![])?;
+        let (hard, _soft) = hard_and_soft();
+        solver.assert(&hard)?;
+        assert_eq!(collect_enforced_constraints(&solver), vec![hard]);
+        Ok(())
+    }
+
+    // Test Solver::enforced_constraints() for SoftConstraintStrategy::IGNORED.
+    // IGNORED still records submitted softs, but they should not be enforced.
+    #[test]
+    fn enforced_constraints_ignored_skip_submitted_softs() -> anyhow::Result<()> {
+        let mut solver = Solver::new(SoftConstraintStrategy::IGNORED, vec![])?;
+        let (hard, soft) = hard_and_soft();
+        solver.assert(&hard)?;
+        solver.assert_soft(&soft, 0, &BigRational::one())?;
+        assert_eq!(collect_enforced_constraints(&solver), vec![hard]);
+        assert_eq!(solver.soft_constraints().count(), 1);
+        Ok(())
+    }
+
+    // Test Solver::enforced_constraints() for SoftConstraintStrategy::HARD.
+    // HARD treats submitted softs as required, so both should be enforced.
+    #[test]
+    fn enforced_constraints_hard_includes_submitted_softs() -> anyhow::Result<()> {
+        let mut solver = Solver::new(SoftConstraintStrategy::HARD, vec![])?;
+        let (hard, soft) = hard_and_soft();
+        solver.assert(&hard)?;
+        solver.assert_soft(&soft, 0, &BigRational::one())?;
+        assert_eq!(collect_enforced_constraints(&solver), vec![hard, soft]);
+        Ok(())
+    }
+
+    // Test Solver::enforced_constraints() for SoftConstraintStrategy::ENFORCED.
+    // ENFORCED currently concatenates all stored softs, so both should be enforced.
+    #[test]
+    fn enforced_constraints_enforced_includes_submitted_softs() -> anyhow::Result<()> {
+        let mut solver = Solver::new(SoftConstraintStrategy::ENFORCED, vec![])?;
+        let (hard, soft) = hard_and_soft();
+        solver.assert(&hard)?;
+        solver.assert_soft(&soft, 0, &BigRational::one())?;
+        assert_eq!(collect_enforced_constraints(&solver), vec![hard, soft]);
+        Ok(())
+    }
+
+    // Test Solver::get_lower() and Solver::get_upper() for SoftConstraintStrategy::HARD.
+    // HARD uses the plain z3::Solver backend, so no objectives, and a model handler cannot run.
+    #[test]
+    fn get_bounds_unavailable_on_plain_solver() -> anyhow::Result<()> {
+        let solver = Solver::new(SoftConstraintStrategy::HARD, vec![])?;
+        assert!(solver.get_lower(0).is_none());
+        assert!(solver.get_upper(0).is_none());
+        let err = solver
+            .register_model_handler(Box::new(|_| {}))
+            .expect_err("handler requires ENFORCED");
+        assert!(err.to_string().contains("ENFORCED"));
+        Ok(())
+    }
+
+    // Test Solver::register_model_handler() for SoftConstraintStrategy::ENFORCED.
+    // ENFORCED delegates to z3::Optimize, so bounds exist after a soft check, and a handler
+    // can be registered (it may also run during check).
+    #[test]
+    fn get_bounds_and_handler_available_on_optimize() -> anyhow::Result<()> {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let mut solver = Solver::new(SoftConstraintStrategy::ENFORCED, vec![])?;
+        let called = Arc::new(AtomicBool::new(false));
+        let called_clone = Arc::clone(&called);
+        solver.register_model_handler(Box::new(move |_| {
+            called_clone.store(true, Ordering::SeqCst);
+        }))?;
+
+        let soft = Bool::new_const("s");
+        solver.assert_soft(&soft, 0, &BigRational::one())?;
+        assert!(solver.check()?.is_some());
+        assert!(solver.get_lower(0).is_some());
+        assert!(solver.get_upper(0).is_some());
+        assert!(called.load(Ordering::SeqCst));
+        Ok(())
+    }
+
+    // A rejected soft constraint must not be stored. The solver stays usable afterwards.
+    #[test]
+    fn assert_soft_forbidden_does_not_record_constraint() -> anyhow::Result<()> {
+        let mut solver = Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![])?;
+        let (hard, soft) = hard_and_soft();
+        solver.assert(&hard)?;
+
+        let err = solver
+            .assert_soft(&soft, 0, &BigRational::one())
+            .expect_err("FORBIDDEN rejects soft constraints");
+        assert!(err.to_string().contains("does not allow soft constraints"));
+        assert_eq!(solver.soft_constraints().count(), 0);
+        assert_eq!(collect_enforced_constraints(&solver), vec![hard]);
+        assert!(solver.check()?.is_some());
+        Ok(())
     }
 }

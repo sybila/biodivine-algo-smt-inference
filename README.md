@@ -4,9 +4,16 @@ This repository implements a prototype tool for inference of logic-based models 
 
 ### Inference solver binaries
 
-There are currently two solver binaries: An exact solver and a weighted solver. To build either binary, make sure you have the Rust toolchain installed, then run `cargo build --release --bin inference_problem_solver` or `cargo build --release --bin inference_problem_solver_weighted`. The resulting binary should be located in `./target/release/`.
+The current new-stack binary is `solver_prototype`. It handles both exact and weighted problems via `--soft-constraint-strategy` (default `forbidden`). The previous binaries `inference_problem_solver` (exact) and `inference_problem_solver_weighted` (optimize) still exist on the deprecated stack.
+
+To build, make sure you have the Rust toolchain installed, then run `cargo build --release --bin solver_prototype`. The resulting binary should be located in `./target/release/`.
 
 Alternatively, you can also directly run the solver using:
+```
+cargo run --release --bin solver_prototype -- [OPTIONS] <INPUT_PATH>
+```
+
+And the soon-to-be-deprecated binaries with:
 ```
 cargo run --release --bin inference_problem_solver -- [OPTIONS] <INPUT_PATH>
 cargo run --release --bin inference_problem_solver_weighted -- [OPTIONS] <INPUT_PATH>
@@ -14,13 +21,20 @@ cargo run --release --bin inference_problem_solver_weighted -- [OPTIONS] <INPUT_
 
 Use `--help` to list the available options. The input file is an `.aeon` model file containing desired regulations of the influence graph, with the constraint language described below.
 
-By default, the solver only prints `0/1/?` to indicate that the query is SAT/UNSAT/UNKNOWN. If the model is Boolean, you can print it to a file using `--output-path`. For Boolean and multivalued models, you can also print the update rules directly using a proprietary format with `--print-update-rules`. Use option `--solver` to choose a strategy, which can be one of `instantiated-eager` (default), `instantiated-lazy`, `quantified-individual`, `quantified-merge`. In the weighted solver, you can specify `--print-intermediate-results` to print a result whenever the solver discovers a better incremental solution.
+By default, `solver_prototype` prints `0`/`1` to indicate that the query is UNSAT/SAT. Z3 `UNKNOWN` is reported as an error rather than `?`. If the model is Boolean, you can print it to a file using `--output-path`. For Boolean and multivalued models, you can also print the update rules directly using a proprietary format with `--print-update-rules`, and state valuations with `--print-state-valuations`.
+
+Use `--solver` to choose a monotonicity strategy: `instantiated-eager` (default), `instantiated-lazy`, `quantified-individual`, or `quantified-merge`. 
+Use `--soft-constraint-strategy` to choose how soft constraints are treated: `forbidden` (reject a problem that contains any soft constraint; default), `hard` (assert as hard), `ignored` (record but do not enforce), or `enforced` (optimize). Under `enforced`, the solver prints Optimize penalty bounds per priority class. 
+`--print-soft-constraints` prints a per-class violation summary. 
+`--print-intermediate-results` prints incremental optimize models (states and softs only; no update-rule decode or `.aeon` save).
+
+The deprecated binaries use `--solver` for the same monotonicity encodings and can print `?` for UNKNOWN. The deprecated weighted binary is single-solution only.
 
 ### Input format
 
 Input for the inference process is an `.aeon` file, describing a partially specified Boolean network. Additional constraints for the inference solver are given as "annotations" within the `.aeon` file. The order of constraints in the file does not influence satisfiability, but it can influence computation time, since it also changes the order in which assertions are given to the solver.
 
-**Soft constraints** For some constraints, we indicate that they can be augmented with `weight` (decimal; default is `1.0`) and `priority_class` (int; default is `0`) to indicate that they are *soft constraints*. Soft constraints do not have to be satisfied, but the solver will try to minimize the weight of violated soft constraints in each priority class, with priority classes being sorted in ascending order. Some examples are given at later in this tutorial. 
+**Soft constraints** For some constraints, we indicate that they can be augmented with `weight` (decimal; default is `1.0`) and `priority_class` (int; default is `0`) to indicate that they are *soft constraints*. The `solver_prototype` default `--soft-constraint-strategy=forbidden` rejects any problem that contains them. Under `enforced`, they do not have to be satisfied, but the solver will try to minimize the weight of violated soft constraints in each priority class, with priority classes being sorted in ascending order. `hard` treats them as required; `ignored` drops them. Some examples are given later in this tutorial. 
 
 **Regulation constraints** The influence graph within the `.aeon` file directly encodes the regulation properties, which are interpreted according to the following mapping:
 
@@ -97,11 +111,12 @@ Note that for the whole states, the only supported comparisons are `equal` and `
 
 ### Enumeration of solutions
 
-> WARNING: Enumeration of multiple solutions in the weighted solver is not supported, but is technically feasible
+> WARNING: Enumeration of multiple solutions in the weighted solver variant is not 
+supported, but is technically feasible
 > and will be coming in later versions. 
-
-By default, the solver will report `0/1` to indicate that the problem is UNSAT/SAT (it can also report `?` if the
-solving process is interrupted). If you specify some `--print-*` argument, the respective part of the solution will
+By default, the solver will report `0`/`1` to indicate that the problem is UNSAT/SAT. The deprecated
+binaries can also report `?` if the solving process is interrupted; `solver_prototype` treats Z3
+`UNKNOWN` as an error. If you specify some `--print-*` argument, the respective part of the solution will
 be also printed (assuming the solution exists).
 
 If you want to enumerate more than one solution, use `--solutions=X` to indicate an upper limit. You can then

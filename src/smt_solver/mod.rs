@@ -1,13 +1,16 @@
 pub mod extensions;
+pub mod utils;
 
+mod quiet_segment;
 mod soft_constraint_strategy;
 mod solver;
 mod solver_extension;
-mod utils;
 
 // Re-export all relevant types out of the private implementation-specific modules.
 
+pub use quiet_segment::QuietSegment;
 pub use soft_constraint_strategy::SoftConstraintStrategy;
 pub use solver::Solver;
 pub use solver_extension::DynSolverExtension;
 pub use solver_extension::SolverExtension;
+pub use utils::{AstType, CmpOp, IntAtom, IntFunction, Monotonicity, TypedAst};

@@ -1,6 +1,6 @@
-use crate::deprecated::smt_solver::extract_int_functions;
 use crate::smt_solver::SolverExtension;
 use crate::smt_solver::extensions::FunctionName;
+use crate::smt_solver::utils::extract_int_functions;
 use anyhow::{anyhow, bail};
 use linked_hash_set::LinkedHashSet;
 use std::collections::BTreeMap;
@@ -101,6 +101,13 @@ impl BoundedIntExtension {
         self.declarations.insert(f.name(), domain);
 
         Ok(())
+    }
+
+    /// Declared `[min, max]` domains for uninterpreted `Int` functions.
+    ///
+    /// `None` as the map value means the function was declared without a finite domain.
+    pub fn declared_int_domains(&self) -> &BTreeMap<String, Option<(u32, u32)>> {
+        &self.declarations
     }
 
     /// Check if a function has already been seen.
@@ -208,7 +215,7 @@ mod test {
         let mut extension = BoundedIntExtension::default();
         extension.declare_int(&mk_x(), Some((0, 1)))?;
 
-        let mut solver = Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![Box::new(extension)]);
+        let mut solver = Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![Box::new(extension)])?;
 
         let x = x_const();
         // With bounds `[0, 1]`, `x != 0` is still satisfiable (`x = 1`).
@@ -229,7 +236,7 @@ mod test {
         let mut extension = BoundedIntExtension::default();
         extension.declare_int(&mk_x(), Some((0, 1)))?;
 
-        let mut solver = Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![Box::new(extension)]);
+        let mut solver = Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![Box::new(extension)])?;
 
         let x = x_const();
         // Without bounds this is SAT, but `x >= 2` is outside `[0, 1]`.
@@ -244,7 +251,7 @@ mod test {
     fn test_function_application_not_sat() -> anyhow::Result<()> {
         let mut extension = BoundedIntExtension::default();
         extension.declare_int(&mk_f(), Some((0, 2)))?;
-        let mut solver = Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![Box::new(extension)]);
+        let mut solver = Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![Box::new(extension)])?;
 
         // Prepare the boolean arguments and function applications.
         let tt = Bool::from_bool(true);

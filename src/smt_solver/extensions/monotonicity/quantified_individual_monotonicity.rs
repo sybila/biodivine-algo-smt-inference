@@ -1,12 +1,9 @@
-use super::function_monotonicity_registry::FunctionMonotonicityRegistry;
-use crate::smt_solver::extensions::monotonicity::{
-    FunctionMonotonicity, Monotonicity, MonotonicityConstraint, MonotonicityExtension,
+use super::{
+    FunctionMonotonicity, FunctionMonotonicityRegistry, Monotonicity, MonotonicityConstraint,
+    MonotonicityExtension,
 };
-use biodivine_algo_smt_inference::deprecated::smt_solver::extract_function_type_signature;
-use biodivine_algo_smt_inference::deprecated::smt_solver::typed_ast::{
-    AstType, MapDynAst, TypedAst,
-};
-use biodivine_algo_smt_inference::smt_solver::SolverExtension;
+use crate::smt_solver::SolverExtension;
+use crate::smt_solver::utils::{AstType, MapDynAst, TypedAst, extract_function_type_signature};
 use z3::FuncDecl;
 use z3::ast::{Bool, forall_const};
 
@@ -123,6 +120,8 @@ impl QuantifiedIndividualMonotonicity {
 
 impl Default for QuantifiedIndividualMonotonicity {
     fn default() -> Self {
+        // Silence the z3 warning "WARNING: optimization with quantified constraints is not supported"
+        super::silence_quantified_optimization_warning();
         QuantifiedIndividualMonotonicity {
             registry: FunctionMonotonicityRegistry::default(),
             optimize_boolean_quantifiers: true,
@@ -133,6 +132,10 @@ impl Default for QuantifiedIndividualMonotonicity {
 impl MonotonicityExtension for QuantifiedIndividualMonotonicity {
     fn register_monotonicity(&mut self, constraint: MonotonicityConstraint) -> anyhow::Result<()> {
         self.registry.register(constraint)
+    }
+
+    fn monotonicity_registry(&self) -> &FunctionMonotonicityRegistry {
+        &self.registry
     }
 }
 

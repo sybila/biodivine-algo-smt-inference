@@ -7,7 +7,7 @@ Various models and datasets for testing, benchmarking, and case studies.
 - `example_weighted` - instances for testing weighted inference and priority classes
 
 #### Benchmarks:
-- `benchmarks` - harness for comparing SMT inference releases and variants. Experiment families are registered in `benchmarks/experiments.toml`; currently only `fixed-points` is present. Setup and runner commands are in `benchmarks/README.md`.
+- `benchmarks` - simple harness for comparing SMT inference releases and variants. Benchmark sets are registered in `benchmarks/experiments.toml`; currently only `fixed-points` is present. Setup and runner commands are in `benchmarks/README.md`.
 
 #### Case study data and older testing instances:
 - `neural_differentiation` contains a large neural cell differentiation benchmark instance based on real-world scRNA-seq data.

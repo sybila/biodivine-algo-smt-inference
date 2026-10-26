@@ -1,10 +1,9 @@
-use crate::deprecated::smt_solver::extract_function_applications;
-
+use super::lemma_generation::generate_broken_monotonicity_lemmas;
+use super::{FunctionMonotonicityRegistry, MonotonicityConstraint, MonotonicityExtension};
+use crate::smt_solver::SolverExtension;
 use crate::smt_solver::extensions::FunctionName;
-use crate::smt_solver::extensions::monotonicity::FunctionMonotonicityRegistry;
-use crate::smt_solver::extensions::monotonicity::{MonotonicityConstraint, MonotonicityExtension};
-use biodivine_algo_smt_inference::deprecated::smt_solver::typed_ast::TypedAst;
-use biodivine_algo_smt_inference::smt_solver::SolverExtension;
+use crate::smt_solver::utils::{TypedAst, extract_function_applications};
+
 use linked_hash_set::LinkedHashSet;
 use std::collections::BTreeMap;
 use z3::Model;
@@ -38,6 +37,10 @@ pub struct InstantiatedLazyMonotonicity {
 impl MonotonicityExtension for InstantiatedLazyMonotonicity {
     fn register_monotonicity(&mut self, constraint: MonotonicityConstraint) -> anyhow::Result<()> {
         self.registry.register(constraint)
+    }
+
+    fn monotonicity_registry(&self) -> &FunctionMonotonicityRegistry {
+        &self.registry
     }
 }
 
@@ -83,7 +86,7 @@ impl SolverExtension for InstantiatedLazyMonotonicity {
         for fn_info in self.registry.function_data() {
             let name = fn_info.name();
             if let Some(occurrences) = self.occurrences.get(name) {
-                let new_lemmas = fn_info.generate_broken_monotonicity_lemmas(model, occurrences);
+                let new_lemmas = generate_broken_monotonicity_lemmas(fn_info, model, occurrences);
 
                 self.asserted_lemmas
                     .entry(name.to_string())

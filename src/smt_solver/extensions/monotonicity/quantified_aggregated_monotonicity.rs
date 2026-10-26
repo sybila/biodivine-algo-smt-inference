@@ -1,10 +1,9 @@
-use super::function_monotonicity_registry::FunctionMonotonicityRegistry;
-use crate::smt_solver::extensions::monotonicity::{
-    FunctionMonotonicity, Monotonicity, MonotonicityConstraint, MonotonicityExtension,
+use super::{
+    FunctionMonotonicity, FunctionMonotonicityRegistry, Monotonicity, MonotonicityConstraint,
+    MonotonicityExtension,
 };
-use biodivine_algo_smt_inference::deprecated::smt_solver::extract_function_type_signature;
-use biodivine_algo_smt_inference::deprecated::smt_solver::typed_ast::TypedAst;
-use biodivine_algo_smt_inference::smt_solver::SolverExtension;
+use crate::smt_solver::SolverExtension;
+use crate::smt_solver::utils::{TypedAst, extract_function_type_signature};
 use z3::ast::{Bool, forall_const};
 
 /// Monotonicity solver extension implementing the quantified aggregated strategy.
@@ -14,10 +13,20 @@ use z3::ast::{Bool, forall_const};
 /// Implements the following `SolverExtension` methods:
 /// - `pre_check`: Generates one quantified monotonicity formula for each function that has
 ///   at least one registered monotonic argument.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct QuantifiedAggregatedMonotonicity {
     // Responsible for storing and managing the function monotonicity specifications.
     registry: FunctionMonotonicityRegistry,
+}
+
+impl Default for QuantifiedAggregatedMonotonicity {
+    fn default() -> Self {
+        // Silence the z3 warning "WARNING: optimization with quantified constraints is not supported"
+        super::silence_quantified_optimization_warning();
+        Self {
+            registry: FunctionMonotonicityRegistry::default(),
+        }
+    }
 }
 
 impl QuantifiedAggregatedMonotonicity {
@@ -76,6 +85,10 @@ impl QuantifiedAggregatedMonotonicity {
 impl MonotonicityExtension for QuantifiedAggregatedMonotonicity {
     fn register_monotonicity(&mut self, constraint: MonotonicityConstraint) -> anyhow::Result<()> {
         self.registry.register(constraint)
+    }
+
+    fn monotonicity_registry(&self) -> &FunctionMonotonicityRegistry {
+        &self.registry
     }
 }
 
