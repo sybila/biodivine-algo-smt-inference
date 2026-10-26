@@ -318,8 +318,8 @@ impl InferenceProblemEncoder {
             variable.regulators.len(),
             args.len(),
             "Expected {} arguments, but got {}.",
-            args.len(),
-            variable.regulators.len()
+            variable.regulators.len(),
+            args.len()
         );
         for (arg, var) in args.iter().zip(variable.regulators.iter()) {
             assert_eq!(

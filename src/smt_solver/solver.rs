@@ -253,10 +253,12 @@ impl Solver {
     ///
     /// # Errors
     ///
-    /// The method fails if [`SoftConstraintStrategy::ENFORCED`] is selected, but the inner
-    /// solver is not [`z3::Optimize`]. Furthermore, just as [`Solver::assert`], the method
-    /// can fail if an extension rejects the assert, in which case the solver is considered
-    /// to be in an invalid state and should not be used anymore.
+    /// The method fails if [`SoftConstraintStrategy::FORBIDDEN`] is selected, or if
+    /// [`SoftConstraintStrategy::ENFORCED`] is selected but the inner solver is not
+    /// [`z3::Optimize`]. Those failures happen before the solver is modified, so it can
+    /// still be used. Just as [`Solver::assert`], the method can also fail if an extension
+    /// rejects the assert, in which case the solver is considered to be in an invalid state
+    /// and should not be used anymore.
     pub fn assert_soft(
         &mut self,
         formula: &Bool,
@@ -268,7 +270,17 @@ impl Solver {
             self.soft_constraint_strategy, weight, class
         );
 
-        // Add the soft constraint to the internal storage regardless of the strategy.
+        // Reject before recording or asserting. A strategy mismatch must leave this solver usable.
+        if self.soft_constraint_strategy == SoftConstraintStrategy::FORBIDDEN {
+            bail!("This solver does not allow soft constraints");
+        }
+        if self.soft_constraint_strategy == SoftConstraintStrategy::ENFORCED && self.inner.is_left()
+        {
+            bail!("This solver cannot enforce soft constraints");
+        }
+
+        // Record only after the strategy has accepted the constraint. `IGNORED` still stores
+        // the formula so extensions can react, but does not assert it.
         self.soft_constraints
             .push((formula.clone(), class, weight.clone()));
 
@@ -276,7 +288,7 @@ impl Solver {
         // hard/soft/ignored.
         match self.soft_constraint_strategy {
             SoftConstraintStrategy::FORBIDDEN => {
-                bail!("This solver does not allow soft constraints")
+                unreachable!("FORBIDDEN is rejected before the constraint is recorded")
             }
             SoftConstraintStrategy::IGNORED => {} // Do nothing (but do not return yet so that the extension can still react to the assertion)
             SoftConstraintStrategy::HARD => match self.inner.as_ref() {
@@ -284,7 +296,9 @@ impl Solver {
                 Either::Right(solver) => solver.assert(formula),
             },
             SoftConstraintStrategy::ENFORCED => match self.inner.as_ref() {
-                Either::Left(_) => bail!("This solver cannot enforce soft constraints"),
+                Either::Left(_) => {
+                    unreachable!("ENFORCED without Optimize is rejected before recording")
+                }
                 Either::Right(solver) => {
                     solver.assert_soft(formula, weight.clone(), Some(Symbol::Int(class)))
                 }
@@ -554,6 +568,23 @@ mod test {
         assert!(solver.get_lower(0).is_some());
         assert!(solver.get_upper(0).is_some());
         assert!(called.load(Ordering::SeqCst));
+        Ok(())
+    }
+
+    // A rejected soft constraint must not be stored. The solver stays usable afterwards.
+    #[test]
+    fn assert_soft_forbidden_does_not_record_constraint() -> anyhow::Result<()> {
+        let mut solver = Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![])?;
+        let (hard, soft) = hard_and_soft();
+        solver.assert(&hard)?;
+
+        let err = solver
+            .assert_soft(&soft, 0, &BigRational::one())
+            .expect_err("FORBIDDEN rejects soft constraints");
+        assert!(err.to_string().contains("does not allow soft constraints"));
+        assert_eq!(solver.soft_constraints().count(), 0);
+        assert_eq!(collect_enforced_constraints(&solver), vec![hard]);
+        assert!(solver.check()?.is_some());
         Ok(())
     }
 }

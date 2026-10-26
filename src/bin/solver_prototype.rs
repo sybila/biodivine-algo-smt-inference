@@ -373,33 +373,24 @@ fn main() -> Result<(), anyhow::Error> {
 
     info!("Checking for solution...");
 
-    let first_model = solver.check()?;
-    let sat = first_model.is_some();
-    info!("Has solution? {sat}");
-
-    if sat && args.solutions == 1 {
-        let model = first_model.expect("Correctness violation: SAT result without a model.");
-        print_solution_details(&encoder, Some(&solver), &model, &psbn, &args, 0)?;
-    }
-
-    if soft_strategy == SoftConstraintStrategy::ENFORCED {
-        print_priority_class_bounds(encoder.as_ref(), &solver)?;
-    }
-
-    if sat && args.solutions > 1 {
+    // `--solutions <= 1` solves once and reports that model (or only SAT/UNSAT when the
+    // limit is 0). Enumeration must not solve first: the iterator's first `next` is the
+    // first check, and a prior check would repeat the same model.
+    let sat = if args.solutions > 1 {
         info!("Enumeration projection: {:?}", args.projection);
 
         let mut iterator =
             InferenceProblemIterator::new(encoder.as_ref(), solver, &args.projection)?;
-        let mut solution_count = 1;
+        let mut found = 0;
 
-        while solution_count <= args.solutions {
+        while found < args.solutions {
             let Some(model) = iterator.next() else {
                 break;
             };
             let model = model?;
+            found += 1;
 
-            info!("Found solution {solution_count}.");
+            info!("Found solution {found}.");
 
             print_solution_details(
                 encoder.as_ref(),
@@ -407,17 +398,36 @@ fn main() -> Result<(), anyhow::Error> {
                 &model,
                 &psbn,
                 &args,
-                solution_count,
+                found,
             )?;
-
-            solution_count += 1;
         }
 
         info!(
-            "Enumerated {solution_count} solution(s) (limit: {}).",
+            "Enumerated {found} solution(s) (limit: {}).",
             args.solutions
         );
-    }
+        let sat = found > 0;
+        info!("Has solution? {sat}");
+
+        if soft_strategy == SoftConstraintStrategy::ENFORCED {
+            print_priority_class_bounds(encoder.as_ref(), iterator.solver())?;
+        }
+        sat
+    } else {
+        let first_model = solver.check()?;
+        let sat = first_model.is_some();
+        info!("Has solution? {sat}");
+
+        if sat && args.solutions == 1 {
+            let model = first_model.expect("Correctness violation: SAT result without a model.");
+            print_solution_details(&encoder, Some(&solver), &model, &psbn, &args, 0)?;
+        }
+
+        if soft_strategy == SoftConstraintStrategy::ENFORCED {
+            print_priority_class_bounds(encoder.as_ref(), &solver)?;
+        }
+        sat
+    };
 
     if sat {
         println!("1");
