@@ -1,4 +1,5 @@
-use log::{error, info};
+use crate::smt_solver::QuietSegment;
+use log::info;
 use z3::SatResult;
 use z3::ast::Bool;
 
@@ -38,15 +39,21 @@ impl SidecarQuery {
     /// if Z3 returns [`SatResult::Unknown`].
     pub(crate) fn check(&self) -> Result<bool, anyhow::Error> {
         info!("Checking sidecar: {}.", self.description);
+
+        // Run the query in a quiet segment to avoid spamming the log with Z3's verbose output.
+        let quiet_segment = QuietSegment::begin();
         let solver = z3::Solver::new();
         solver.assert(&self.assertion);
-        match solver.check() {
+        let result = solver.check();
+        quiet_segment.end();
+
+        match result {
             result if result == self.holds_when => Ok(true),
             SatResult::Unknown => {
                 anyhow::bail!("Sidecar query `{}` returned UNKNOWN.", self.description)
             }
             _ => {
-                error!("Sidecar mismatch: {}.", self.description);
+                info!("Sidecar mismatch: {}.", self.description);
                 Ok(false)
             }
         }

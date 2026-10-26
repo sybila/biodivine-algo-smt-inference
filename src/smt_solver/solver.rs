@@ -58,7 +58,7 @@ impl Solver {
         };
 
         info!(
-            "Created solver with strategy `{:?}` and {} extension(s).",
+            "Created solver with soft constraint strategy `{:?}` and {} extension(s).",
             soft_constraint_strategy,
             extensions.len()
         );
