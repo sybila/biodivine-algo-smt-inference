@@ -3,6 +3,7 @@ pub use inference_problem::InferenceProblem;
 
 pub(crate) mod encoding;
 pub use encoding::Encoder;
+pub use encoding::PerturbationEncoder;
 pub use encoding::WildTypeEncoder;
 
 mod inference_constraint;

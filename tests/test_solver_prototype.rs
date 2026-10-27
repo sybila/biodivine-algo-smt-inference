@@ -94,3 +94,36 @@ fn run_inference_toy_model_4v_forbidden_rejects_softs() {
         .failure()
         .stderr(contains("FORBIDDEN"));
 }
+
+#[test]
+fn run_inference_perturbed_sat() {
+    // Two perturbations force three distinct state valuations across two solutions.
+    Command::cargo_bin("solver_prototype")
+        .unwrap()
+        .arg("data/example_simple/perturbation-sat.aeon")
+        .arg("--solutions=20")
+        .arg("--print-state-valuations")
+        .arg("--projection=*/*")
+        .assert()
+        .success()
+        .stdout(contains("Solution #2").and(contains("Solution #3").not()))
+        .stdout(
+            contains("{\"a\": 1, \"b\": 0}")
+                .and(contains("{\"a\": 1, \"b\": 1}"))
+                .and(contains("{\"a\": 0, \"b\": 0}")),
+        );
+}
+
+#[test]
+fn run_inference_perturbed_unsat() {
+    Command::cargo_bin("solver_prototype")
+        .unwrap()
+        .arg("data/example_simple/perturbation-unsat.aeon")
+        .arg("--solutions=20")
+        .arg("--print-state-valuations")
+        .arg("--projection=*/*")
+        .assert()
+        .success()
+        .stdout(contains("Solution").not())
+        .stdout(ends_with("0\n"));
+}

@@ -1,0 +1,28 @@
+a -?? b
+a -?? a
+b -?? a
+b -?? b
+
+#! state : declare : fix1
+#! state : declare : fix2
+
+# Require that states are different fixed points:
+
+#! state : not_equal : fix1 : fix2 :
+#! state : fixed_point : fix1 :
+#! state : fixed_point : fix2 :
+
+# Define two perturbations, an over-expression of `a`, and a knockout of `a` and `b`.
+
+#! perturbation : declare : p1
+#! perturbation : declare : p1 : a : 1
+
+#! perturbation : declare : p2
+#! perturbation : declare : p2 : a : 0
+#! perturbation : declare : p2 : b : 0
+
+# Require that after p1, fix1 is still a fixed point, and after p2, fix2 is still a fixed point.
+# (this will effectively force fix1[a]=1 and fix2[a]=fix2[b]=0).
+
+#! perturbed : p1 : state : fixed_point : fix1 :
+#! perturbed : p2 : state : fixed_point : fix2 :

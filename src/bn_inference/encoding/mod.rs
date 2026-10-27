@@ -7,13 +7,16 @@ use std::collections::BTreeMap;
 
 mod decode;
 mod encode;
+mod perturbation_encoder;
 mod sidecar;
+pub use perturbation_encoder::PerturbationEncoder;
 pub(crate) use sidecar::SidecarQuery;
 
 /// Encoding methods constraints use while building assertions.
 ///
-/// [`WildTypeEncoder`] is the unperturbed implementor. Another implementor can wrap it and
-/// change how an update is evaluated.
+/// [`WildTypeEncoder`] is the unperturbed implementor. A proxy implementor can change the encoding.
+/// For example, [`PerturbationEncoder`] does this for a permanent perturbation: clamped variables
+/// evaluate to a constant.
 pub trait Encoder {
     /// The [`InferenceProblem`] being encoded.
     fn problem(&self) -> &InferenceProblem;
@@ -26,10 +29,10 @@ pub trait Encoder {
     /// Metadata for the update function of `variable`.
     fn update_function(&self, variable: VariableId) -> &UpdateFunctionDefinition;
 
-    /// Apply the update function of `variable` to `args`.
+    /// Expression for the update function of `variable` applied to `args`.
     ///
-    /// The result follows that variable's update, and an implementor may replace it
-    /// (for example with a constant).
+    /// This follows that variable's update, and an implementor may replace it. A
+    /// [`PerturbationEncoder`] returns a constant for each clamped variable.
     fn mk_update_function_call(&self, variable: VariableId, args: &[TypedAst]) -> TypedAst;
 }
 
@@ -48,6 +51,9 @@ enum SidecarChecks {
 /// actually encode an [`InferenceProblem`] into a solver query. Subsequently, this object
 /// is also used to translate the elements of the resulting model back into an interpretable
 /// result.
+///
+/// This is the unperturbed ("wild type") encoding. A [`PerturbationEncoder`] wraps it when
+/// a constraint is asserted under a permanent perturbation.
 ///
 /// Construct with [`WildTypeEncoder::prepare`], then continue with
 /// [`WildTypeEncoder::check_sidecars`] and [`WildTypeEncoder::into_solver`].

@@ -2,7 +2,7 @@ use biodivine_algo_smt_inference::bn_inference::constraints::{
     SoftConstraint, StateIsFixedPoint, ValueComparison,
 };
 use biodivine_algo_smt_inference::bn_inference::{
-    BlockingAtom, InferenceProblem, InferenceProblemIterator, WildTypeEncoder,
+    BlockingAtom, InferenceProblem, InferenceProblemIterator, PerturbationEncoder, WildTypeEncoder,
 };
 use biodivine_algo_smt_inference::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use biodivine_algo_smt_inference::smt_solver::{SoftConstraintStrategy, Solver};
@@ -188,7 +188,7 @@ fn print_violated_clauses(encoder: &WildTypeEncoder, model: &Model) -> Result<()
 
     let mut per_class_data: BTreeMap<u32, ViolationStats> = BTreeMap::new();
 
-    for constraint in encoder.problem.constraints() {
+    for (constraint, perturbation) in encoder.problem.constraints() {
         let Some(constraint) = constraint.downcast_ref::<SoftConstraint>() else {
             continue;
         };
@@ -197,7 +197,17 @@ fn print_violated_clauses(encoder: &WildTypeEncoder, model: &Model) -> Result<()
         data.total += &constraint.weight;
         data.total_constraints += 1;
 
-        let formula = constraint.constraint.mk_assertion(encoder)?;
+        let formula = if let Some(name) = perturbation {
+            let levels = encoder
+                .problem
+                .get_perturbation(name)
+                .expect("Correctness violation: Unknown perturbation.")
+                .clone();
+            let perturbed = PerturbationEncoder::new(encoder, levels)?;
+            constraint.constraint.mk_assertion(&perturbed)?
+        } else {
+            constraint.constraint.mk_assertion(encoder)?
+        };
 
         let is_satisfied = model
             .eval(&formula, true)
@@ -229,7 +239,7 @@ fn print_priority_class_bounds(
     solver: &Solver,
 ) -> Result<(), anyhow::Error> {
     let mut priority_classes = BTreeSet::new();
-    for c in encoder.problem.constraints() {
+    for (c, _) in encoder.problem.constraints() {
         let Some(c) = c.downcast_ref::<SoftConstraint>() else {
             continue;
         };

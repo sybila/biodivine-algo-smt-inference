@@ -109,6 +109,29 @@ The compared values need to be enclosed in backticks (i.e, \`). In general, all 
 
 Note that for the whole states, the only supported comparisons are `equal` and `not-equal`, as there are multiple partial orders that we could consider to implement the remaining comparisons.
 
+**Perturbations** A perturbation is a named assignment of constant levels to variables (an over-expression or a knockout). While a constraint is asserted under that name, the update function of each listed variable is replaced by its constant. The constant must lie in the variable's domain. Symbolic states are shared with the unperturbed network, so a perturbation changes only constraints that evaluate update functions (fixed points, and comparisons that use `$variable/state` for a clamped variable). A comparison of two state values is unchanged. Regulation constraints are not read under a perturbation.
+
+Names are declared with `perturbation : declare`. A declaration with no assignments is valid. Declaring the same name twice is an error, as is an unknown variable or a non-numeric level.
+
+Under `perturbed / <name>`, the solver reads state comparisons, fixed points, and value comparisons. Those accept `weight` and `priority_class` in the same way as the unperturbed forms. Full examples are `data/example_simple/perturbation-sat.aeon` and `data/example_simple/perturbation-unsat.aeon`.
+
+```
+# Over-express `a` to 1, and knock out `a` and `b`.
+
+#! perturbation : declare : p1
+#! perturbation : declare : p1 : a : 1
+
+#! perturbation : declare : p2
+#! perturbation : declare : p2 : a : 0
+#! perturbation : declare : p2 : b : 0
+
+# After p1, fix1 is a fixed point. After p2, fix2 is a fixed point.
+# This forces fix1[a]=1 and fix2[a]=fix2[b]=0.
+
+#! perturbed : p1 : state : fixed_point : fix1 :
+#! perturbed : p2 : state : fixed_point : fix2 :
+```
+
 ### Enumeration of solutions
 
 > WARNING: Enumeration of multiple solutions in the weighted solver variant is not 

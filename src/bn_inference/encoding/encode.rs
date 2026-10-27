@@ -1,4 +1,4 @@
-use super::{Encoder, SidecarChecks, WildTypeEncoder};
+use super::{Encoder, PerturbationEncoder, SidecarChecks, WildTypeEncoder};
 use crate::bn_inference::InferenceProblem;
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{
@@ -128,8 +128,9 @@ impl WildTypeEncoder {
         if propagate_observations {
             // For each state, find observations that reason about this state. In these observations,
             // detect exact observations and use those to replace current free atoms with known
-            // state values.
-            for constraint in encoder.problem.constraints() {
+            // state values. Value propagation fixes shared state atoms, so the perturbation tag
+            // is ignored.
+            for (constraint, _) in encoder.problem.constraints() {
                 let Some(constraint) = constraint.downcast_ref::<ValueComparison>() else {
                     continue;
                 };
@@ -180,7 +181,7 @@ impl WildTypeEncoder {
         // TODO: New constraint types that need pre-registration must be added here.
 
         let mut sidecars = Vec::new();
-        for constraint in encoder.problem.constraints() {
+        for (constraint, _) in encoder.problem.constraints() {
             constraint.validate(&encoder.problem)?;
 
             // TODO: New constraint types that need pre-registration must be added here.
@@ -297,7 +298,7 @@ impl WildTypeEncoder {
             && self
                 .problem
                 .constraints()
-                .any(|c| c.downcast_ref::<SoftConstraint>().is_some())
+                .any(|(c, _)| c.downcast_ref::<SoftConstraint>().is_some())
         {
             bail!("SoftConstraintStrategy::FORBIDDEN rejects problems that contain SoftConstraint");
         }
@@ -310,9 +311,29 @@ impl WildTypeEncoder {
     }
 
     /// Assert every constraint into an already constructed [`Solver`].
+    ///
+    /// A constraint with a perturbation name is asserted through a [`PerturbationEncoder`]
+    /// for that name. Other constraints use this wild-type encoder.
     pub(crate) fn assert_into(&self, solver: &mut Solver) -> Result<(), anyhow::Error> {
-        for constraint in self.problem.constraints() {
-            constraint.assert_self(self, solver)?;
+        let mut encoders = BTreeMap::new();
+        for name in Vec::from_iter(self.problem.perturbations()) {
+            let perturbation = self
+                .problem
+                .get_perturbation(name.as_str())
+                .expect("Correctness violation: Unknown perturbation.")
+                .clone();
+            encoders.insert(name, PerturbationEncoder::new(self, perturbation)?);
+        }
+
+        for (constraint, perturbation) in self.problem.constraints() {
+            if let Some(name) = perturbation {
+                let perturbation_encoder = encoders
+                    .get(name)
+                    .expect("Correctness violation: Unknown perturbation.");
+                constraint.assert_self(perturbation_encoder, solver)?;
+            } else {
+                constraint.assert_self(self, solver)?;
+            }
         }
         Ok(())
     }
