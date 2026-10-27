@@ -1,29 +1,7 @@
-use super::{Encoder, PerturbationEncoder, WildTypeEncoder};
-use crate::bn_inference::{InferenceProblem, UpdateFunctionDefinition};
+use super::{Encoder, PerturbationEncoder};
+use crate::bn_inference::{InferenceProblem, PerturbationValue, UpdateFunctionDefinition};
 use crate::smt_solver::utils::TypedAst;
-use anyhow::bail;
 use biodivine_lib_param_bn::VariableId;
-use std::collections::BTreeMap;
-
-impl<'a> PerturbationEncoder<'a> {
-    pub fn new(
-        encoder: &'a WildTypeEncoder,
-        perturbation: BTreeMap<VariableId, u32>,
-    ) -> Result<Self, anyhow::Error> {
-        for (var, val) in &perturbation {
-            let (min, max) = encoder.problem[*var].domain;
-            if *val < min || *val > max {
-                bail!(
-                    "Invalid perturbation: Perturbed `{var:?}` value `{val}` is out of bounds (`[{min},{max}]`)"
-                );
-            }
-        }
-        Ok(Self {
-            wild_type: encoder,
-            perturbation,
-        })
-    }
-}
 
 impl Encoder for PerturbationEncoder<'_> {
     fn problem(&self) -> &InferenceProblem {
@@ -41,10 +19,16 @@ impl Encoder for PerturbationEncoder<'_> {
     }
 
     fn mk_update_function_call(&self, variable: VariableId, args: &[TypedAst]) -> TypedAst {
-        if let Some(level) = self.perturbation.get(&variable) {
-            self.problem()[variable].ast_type().new_value(*level)
-        } else {
-            self.wild_type.mk_update_function_call(variable, args)
+        match self.values.get(&variable) {
+            Some(PerturbationValue::Fixed(value)) => {
+                self.problem()[variable].ast_type().new_value(*value)
+            }
+            Some(PerturbationValue::Inferred) => self
+                .symbols
+                .get(&variable)
+                .expect("Correctness violation: Inferred value has no symbol.")
+                .clone(),
+            None => self.wild_type.mk_update_function_call(variable, args),
         }
     }
 }

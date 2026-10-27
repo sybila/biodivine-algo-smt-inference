@@ -1,5 +1,5 @@
 mod inference_problem;
-pub use inference_problem::InferenceProblem;
+pub use inference_problem::{InferenceProblem, PerturbationValue};
 
 pub(crate) mod encoding;
 pub use encoding::Encoder;

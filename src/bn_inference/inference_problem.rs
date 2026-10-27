@@ -14,6 +14,16 @@ use std::ops::{Index, IndexMut};
 use z3::ast::Bool;
 use z3::{Sort, SortKind};
 
+/// Value that a perturbation clamps one variable to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PerturbationValue {
+    /// A constant value given in the input.
+    Fixed(u32),
+    /// A value chosen by the solver (`?` in the input). All constraints under the same
+    /// perturbation share it.
+    Inferred,
+}
+
 /// Stores input data for a model inference problem without interacting with a solver.
 pub struct InferenceProblem {
     /// Collection describing the properties of variables that must appear in the inferred model.
@@ -21,11 +31,11 @@ pub struct InferenceProblem {
     /// Collection of "named states" that can be referenced by inference constraints
     /// to assert model properties.
     declared_abstract_states: BTreeSet<String>,
-    /// Named concrete perturbations. Each map fixes selected variables to a constant level
+    /// Named perturbations. Each map clamps selected variables to a fixed or inferred value
     /// while a constraint that names the perturbation is encoded.
     ///
-    /// Abstract perturbations and regulation perturbations are not supported.
-    declared_variable_perturbations: BTreeMap<String, BTreeMap<VariableId, u32>>,
+    /// Regulation perturbations are not supported.
+    declared_variable_perturbations: BTreeMap<String, BTreeMap<VariableId, PerturbationValue>>,
     /// Constraints that the inferred model must satisfy, each with an optional perturbation name.
     ///
     /// A perturbation applies only to constraints that evaluate update functions. Other
@@ -185,7 +195,10 @@ impl InferenceProblem {
             .contains_key(perturbation)
     }
 
-    pub fn get_perturbation(&self, perturbation_name: &str) -> Option<&BTreeMap<VariableId, u32>> {
+    pub fn get_perturbation(
+        &self,
+        perturbation_name: &str,
+    ) -> Option<&BTreeMap<VariableId, PerturbationValue>> {
         self.declared_variable_perturbations.get(perturbation_name)
     }
 
@@ -240,21 +253,43 @@ impl InferenceProblem {
         true
     }
 
-    /// Declare a named variable perturbation. Returns false if `name` is already declared.
+    /// Declare a named variable perturbation. Fails if `name` is already declared.
     ///
-    /// `perturbation` maps variables to the constant level that replaces their update function.
-    /// An empty map is valid.
+    /// `perturbation` maps variables to the value that replaces their update function.
+    /// An empty map is valid. Variables and fixed values are checked against the declared
+    /// domains by [`WildTypeEncoder::prepare`](crate::bn_inference::WildTypeEncoder::prepare).
     pub fn declare_variable_perturbation(
         &mut self,
         name: &str,
-        perturbation: BTreeMap<VariableId, u32>,
-    ) -> bool {
+        perturbation: BTreeMap<VariableId, PerturbationValue>,
+    ) -> Result<(), anyhow::Error> {
         if self.declared_variable_perturbations.contains_key(name) {
-            return false;
+            anyhow::bail!("Perturbation `{name}` is declared more than once");
         }
         self.declared_variable_perturbations
             .insert(name.to_string(), perturbation);
-        true
+        Ok(())
+    }
+
+    /// Check that every perturbed variable exists and every fixed value lies in its domain.
+    pub fn validate_perturbations(&self) -> Result<(), anyhow::Error> {
+        for (name, perturbation) in &self.declared_variable_perturbations {
+            for (var, value) in perturbation {
+                let Some(data) = self.get_variable(*var) else {
+                    anyhow::bail!("Variable `{var:?}` in perturbation `{name}` does not exist");
+                };
+                if let PerturbationValue::Fixed(value) = *value {
+                    let (min, max) = data.domain;
+                    if value < min || value > max {
+                        anyhow::bail!(
+                            "Value `{value}` of `{}` in perturbation `{name}` is out of bounds (`[{min},{max}]`)",
+                            data.name
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Assert new inference constraint under the wild-type encoding.
@@ -528,9 +563,7 @@ impl InferenceProblem {
                 name,
             ]) else {
                 // An empty perturbation is useless, but valid.
-                if !self.declare_variable_perturbation(name, BTreeMap::default()) {
-                    anyhow::bail!("Perturbation `{name}` is declared more than once");
-                }
+                self.declare_variable_perturbation(name, BTreeMap::default())?;
                 continue;
             };
 
@@ -542,15 +575,19 @@ impl InferenceProblem {
                     );
                 };
                 let value = child_annotation.value().cloned().unwrap_or_default();
-                let Ok(value) = value.parse::<u32>() else {
-                    anyhow::bail!("Value `{value}` of `{child_name}` in `{name}` is not a number");
+                let value = if value == "?" {
+                    PerturbationValue::Inferred
+                } else if let Ok(value) = value.parse::<u32>() {
+                    PerturbationValue::Fixed(value)
+                } else {
+                    anyhow::bail!(
+                        "Value `{value}` of `{child_name}` in `{name}` is not a number or `?`"
+                    );
                 };
                 perturbation.insert(variable, value);
             }
 
-            if !self.declare_variable_perturbation(name, perturbation) {
-                anyhow::bail!("Perturbation `{name}` is declared more than once");
-            }
+            self.declare_variable_perturbation(name, perturbation)?;
         }
         Ok(())
     }

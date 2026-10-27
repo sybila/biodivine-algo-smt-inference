@@ -13,6 +13,9 @@ mod fully_specified;
 /// Test basic properties of enumeration / iteration.
 mod iteration;
 
+/// Test fixed and inferred perturbation values.
+mod perturbations;
+
 use crate::bn_inference::{InferenceProblem, WildTypeEncoder};
 use crate::smt_solver::SoftConstraintStrategy;
 use crate::smt_solver::Solver;

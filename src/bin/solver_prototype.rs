@@ -2,7 +2,7 @@ use biodivine_algo_smt_inference::bn_inference::constraints::{
     SoftConstraint, StateIsFixedPoint, ValueComparison,
 };
 use biodivine_algo_smt_inference::bn_inference::{
-    BlockingAtom, InferenceProblem, InferenceProblemIterator, PerturbationEncoder, WildTypeEncoder,
+    BlockingAtom, InferenceProblem, InferenceProblemIterator, WildTypeEncoder,
 };
 use biodivine_algo_smt_inference::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use biodivine_algo_smt_inference::smt_solver::{SoftConstraintStrategy, Solver};
@@ -63,6 +63,10 @@ struct Arguments {
     #[clap(long, default_value = "false")]
     print_state_valuations: bool,
 
+    /// If set to `true`, the solver will also print the value of each perturbed variable.
+    #[clap(long, default_value = "false")]
+    print_perturbations: bool,
+
     /// If set to `true`, the solver will also print a summary of violated soft constraints
     /// for found solutions.
     /// If `verbose` is set to `debug`, it also prints every violated constraint.
@@ -89,8 +93,10 @@ struct Arguments {
 
     /// Blocking atoms used for solution projection during enumeration (e.g. `*/*` = all state data,
     /// `state/*` = all data in one state, `*/var` = all variable data across states,
-    /// `state/var` = variable in state, `$var` = function of var).
-    #[clap(long, value_parser = parse_blocking_atom, default_values = ["*/*", "$*"])]
+    /// `state/var` = variable in state, `$var` = function of var, `@*/*` = all inferred
+    /// perturbation values, `@p/*` = inferred values of perturbation `p`, `@p/var` = inferred
+    /// value of `var` in `p`).
+    #[clap(long, value_parser = parse_blocking_atom, default_values = ["*/*", "$*", "@*/*"])]
     projection: Vec<BlockingAtom>,
 }
 
@@ -125,7 +131,7 @@ fn print_solution_details(
     solution_index: usize,
 ) -> Result<(), anyhow::Error> {
     if solution_index > 0 {
-        println!("=== Solution #{solution_index} ===");
+        println!("<<< Solution #{solution_index} >>>");
     }
 
     // Intermediate optimize models pass `solver = None` and skip update-rule decode / `.aeon` save.
@@ -168,6 +174,18 @@ fn print_solution_details(
         }
     }
 
+    if args.print_perturbations {
+        println!("=== Perturbation table ===");
+        for perturbation in encoder.problem.perturbations() {
+            let values = encoder
+                .decode_perturbation(&perturbation, model)
+                .into_iter()
+                .map(|(var, value)| format!("{} = {value}", psbn.get_variable_name(var)))
+                .collect::<Vec<_>>();
+            println!("Perturbation `{perturbation}`: {}", values.join(", "));
+        }
+    }
+
     if args.print_soft_constraints {
         println!("=== Constraint satisfaction ===");
         print_violated_clauses(encoder, model)?;
@@ -198,12 +216,7 @@ fn print_violated_clauses(encoder: &WildTypeEncoder, model: &Model) -> Result<()
         data.total_constraints += 1;
 
         let formula = if let Some(name) = perturbation {
-            let levels = encoder
-                .problem
-                .get_perturbation(name)
-                .expect("Correctness violation: Unknown perturbation.")
-                .clone();
-            let perturbed = PerturbationEncoder::new(encoder, levels)?;
+            let perturbed = encoder.perturbation_encoder(name);
             constraint.constraint.mk_assertion(&perturbed)?
         } else {
             constraint.constraint.mk_assertion(encoder)?

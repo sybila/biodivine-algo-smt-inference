@@ -1,0 +1,19 @@
+a -> b
+b -| a
+
+# A negative feedback loop. With one essential, monotone regulator each, the update
+# functions are forced to `b = a` and `a = !b`, so the wild type has no fixed point.
+#
+# Control question: which value must `a` be clamped to so that the system settles
+# in a fixed point where `b` is active?
+
+#! state : declare : t
+
+#! perturbation : declare : ctrl
+#! perturbation : declare : ctrl : a : ?
+
+# After `ctrl`, `t` is a fixed point: t[a] is the clamped value and t[b] = f_b(t[a]) = t[a].
+# Requiring t[b] = 1 then admits only the value 1 for `a`.
+
+#! perturbed : ctrl : state : fixed_point : t :
+#! comparison : equal : `t/b` : 1 :

@@ -1,5 +1,5 @@
 use super::{Encoder, WildTypeEncoder};
-use crate::bn_inference::UpdateFunctionDefinition;
+use crate::bn_inference::{PerturbationValue, UpdateFunctionDefinition};
 use crate::smt_solver::Solver;
 use crate::smt_solver::extensions::monotonicity::{
     MonotonicityExtension, monotonicity_extension_from_solver,
@@ -40,6 +40,38 @@ impl WildTypeEncoder {
                     .eval_as_constant(model)
                     .expect("Correctness violation: AST does not evaluate to a constant.");
                 (*var, eval)
+            })
+            .collect()
+    }
+
+    /// Extract the value of each variable listed under the named perturbation.
+    ///
+    /// Fixed values are returned as declared. Inferred values are read from `model`.
+    ///
+    /// # Panics
+    ///
+    /// The perturbation must exist in this [`WildTypeEncoder`].
+    pub fn decode_perturbation(
+        &self,
+        perturbation: &str,
+        model: &Model,
+    ) -> BTreeMap<VariableId, u32> {
+        let entries = self
+            .problem
+            .get_perturbation(perturbation)
+            .unwrap_or_else(|| panic!("Unknown perturbation `{perturbation}`."));
+        entries
+            .iter()
+            .map(|(var, value)| {
+                let decoded = match *value {
+                    PerturbationValue::Fixed(value) => value,
+                    PerturbationValue::Inferred => self
+                        .perturbation_value_symbol(perturbation, *var)
+                        .expect("Correctness violation: Inferred value has no symbol.")
+                        .eval_as_constant(model)
+                        .expect("Correctness violation: AST does not evaluate to a constant."),
+                };
+                (*var, decoded)
             })
             .collect()
     }

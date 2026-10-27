@@ -21,12 +21,12 @@ cargo run --release --bin inference_problem_solver_weighted -- [OPTIONS] <INPUT_
 
 Use `--help` to list the available options. The input file is an `.aeon` model file containing desired regulations of the influence graph, with the constraint language described below.
 
-By default, `solver_prototype` prints `0`/`1` to indicate that the query is UNSAT/SAT. Z3 `UNKNOWN` is reported as an error rather than `?`. If the model is Boolean, you can print it to a file using `--output-path`. For Boolean and multivalued models, you can also print the update rules directly using a proprietary format with `--print-update-rules`, and state valuations with `--print-state-valuations`.
+By default, `solver_prototype` prints `0`/`1` to indicate that the query is UNSAT/SAT. Z3 `UNKNOWN` is reported as an error rather than `?`. If the model is Boolean, you can print it to a file using `--output-path`. For Boolean and multivalued models, you can also print the update rules directly using a proprietary format with `--print-update-rules`, and state valuations with `--print-state-valuations`. `--print-perturbations` prints the value of each perturbed variable (see **Perturbations** below). The `.aeon` output and the printed update rules always describe the unperturbed network.
 
 Use `--solver` to choose a monotonicity strategy: `instantiated-eager` (default), `instantiated-lazy`, `quantified-individual`, or `quantified-merge`. 
 Use `--soft-constraint-strategy` to choose how soft constraints are treated: `forbidden` (reject a problem that contains any soft constraint; default), `hard` (assert as hard), `ignored` (record but do not enforce), or `enforced` (optimize). Under `enforced`, the solver prints Optimize penalty bounds per priority class. 
 `--print-soft-constraints` prints a per-class violation summary. 
-`--print-intermediate-results` prints incremental optimize models (states and softs only; no update-rule decode or `.aeon` save).
+`--print-intermediate-results` prints incremental optimize models (states, perturbations, and softs only; no update-rule decode or `.aeon` save).
 
 The deprecated binaries use `--solver` for the same monotonicity encodings and can print `?` for UNKNOWN. The deprecated weighted binary is single-solution only.
 
@@ -109,9 +109,11 @@ The compared values need to be enclosed in backticks (i.e, \`). In general, all 
 
 Note that for the whole states, the only supported comparisons are `equal` and `not-equal`, as there are multiple partial orders that we could consider to implement the remaining comparisons.
 
-**Perturbations** A perturbation is a named assignment of constant levels to variables (an over-expression or a knockout). While a constraint is asserted under that name, the update function of each listed variable is replaced by its constant. The constant must lie in the variable's domain. Symbolic states are shared with the unperturbed network, so a perturbation changes only constraints that evaluate update functions (fixed points, and comparisons that use `$variable/state` for a clamped variable). A comparison of two state values is unchanged. Regulation constraints are not read under a perturbation.
+**Perturbations** A perturbation is a named assignment of values to variables (an over-expression or a knockout). While a constraint is asserted under that name, the update function of each listed variable is replaced by its value. A value is either a constant, which must lie in the variable's domain, or `?`, which lets the solver infer it. An inferred value is chosen once per perturbation and ranges over the variable's domain, so all constraints under that perturbation see the same value. Symbolic states are shared with the unperturbed network, so a perturbation changes only constraints that evaluate update functions (fixed points, and comparisons that use `$variable/state` for a clamped variable). A comparison of two state values is unchanged. Regulation constraints are not read under a perturbation.
 
-Names are declared with `perturbation : declare`. A declaration with no assignments is valid. Declaring the same name twice is an error, as is an unknown variable or a non-numeric level.
+Names are declared with `perturbation : declare`. A declaration with no assignments is valid. Declaring the same name twice is an error, as is an unknown variable or a value that is neither a number nor `?`.
+
+`solver_prototype --print-perturbations` prints the value of each listed variable in every perturbation. Known limitation: an inferred value that no constraint uses has no effect on the solution. An example is a perturbation without constraints that evaluate the clamped variable's update function. Its printed value is arbitrary and can lie outside the variable's domain, and projecting onto it enumerates every choice. The same applies to a declared state that no constraint uses.
 
 Under `perturbed / <name>`, the solver reads state comparisons, fixed points, and value comparisons. Those accept `weight` and `priority_class` in the same way as the unperturbed forms. Full examples are `data/example_simple/perturbation-sat.aeon` and `data/example_simple/perturbation-unsat.aeon`.
 
@@ -132,6 +134,19 @@ Under `perturbed / <name>`, the solver reads state comparisons, fixed points, an
 #! perturbed : p2 : state : fixed_point : fix2 :
 ```
 
+```
+# Network `a -> b`, `b -| a`: a negative loop without a fixed point.
+# Find the value to clamp `a` to so that `t` becomes a fixed point with `b` active.
+# The solver infers `a = 1`. See `data/example_simple/perturbation-inferred.aeon`
+# and its weighted variant `perturbation-inferred-weighted.aeon`.
+
+#! perturbation : declare : ctrl
+#! perturbation : declare : ctrl : a : ?
+
+#! perturbed : ctrl : state : fixed_point : t :
+#! comparison : equal : `t/b` : 1 :
+```
+
 ### Enumeration of solutions
 
 > WARNING: Enumeration of multiple solutions in the weighted solver variant is not 
@@ -146,7 +161,10 @@ If you want to enumerate more than one solution, use `--solutions=X` to indicate
 use one or more `--projection=X` arguments to indicate that you only want the enumerated solutions to be unique
 with respect to some subset of the specification (specific variable in a state = `state/var`, all variables in
 a state = `state/*`, specific variable across all states = `*/var`, all state data = `*/*`, specific update function
- = `$var`, all update functions = `$*`; don't forget to escape `$` if running from `bash`). The solver will
+ = `$var`, all update functions = `$*`, inferred value of a variable in a perturbation = `@perturbation/var`,
+all inferred values of a perturbation = `@perturbation/*`, all inferred values = `@*/*`; don't forget to escape `$`
+if running from `bash`). `solver_prototype` projects onto `*/*`, `$*`, and `@*/*` by default. Fixed values are never
+enumerated. The solver will
 still print everything that was requested, but only enforce uniqueness for the items indicated by `--projection`.
 
 **Important note on function enumeration:** Currently, the solver does not enumerate specific functions, but rather

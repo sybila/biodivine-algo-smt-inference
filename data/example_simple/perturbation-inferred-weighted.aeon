@@ -1,0 +1,25 @@
+a -> b
+b -| a
+a -| c
+
+# The functions are forced by the regulations: `b = a`, `a = !b`, and `c = !a`.
+# Clamping `a` therefore decides both `b` and `c`, in opposite directions.
+#
+# Control question: which value of `a` best meets two conflicting goals, activating `b`
+# (weight 2) and activating `c` (weight 1)?
+
+#! state : declare : t
+
+#! perturbation : declare : ctrl
+#! perturbation : declare : ctrl : a : ?
+
+# After `ctrl`, `t` is a fixed point (hard): t[a] is the clamped value, t[b] = t[a],
+# and t[c] = !t[a].
+
+#! perturbed : ctrl : state : fixed_point : t :
+
+# Clamping `a` to 1 violates only the `c` goal (penalty 1), and clamping it to 0 violates
+# only the `b` goal (penalty 2). The optimum clamps `a` to 1.
+
+#! comparison : equal : `t/b` : 1 : weight : 2
+#! comparison : equal : `t/c` : 1 : weight : 1

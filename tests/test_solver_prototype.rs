@@ -127,3 +127,59 @@ fn run_inference_perturbed_unsat() {
         .stdout(contains("Solution").not())
         .stdout(ends_with("0\n"));
 }
+
+#[test]
+fn run_inference_perturbed_inferred_values() {
+    // Only clamping `a` to 1 makes `t` a fixed point with `b` active, so enumeration
+    // stops after one solution, both for the `@` projection and for the default one.
+    for projection in [Some("--projection=@*/*"), None] {
+        let mut command = Command::cargo_bin("solver_prototype").unwrap();
+        command
+            .arg("data/example_simple/perturbation-inferred.aeon")
+            .arg("--solutions=20")
+            .arg("--print-perturbations")
+            .arg("--print-state-valuations");
+        if let Some(projection) = projection {
+            command.arg(projection);
+        }
+        command
+            .assert()
+            .success()
+            .stdout(contains("Solution #1").and(contains("Solution #2").not()))
+            .stdout(contains("Perturbation `ctrl`: a = 1"))
+            .stdout(contains("State `t`: {\"a\": 1, \"b\": 1}"));
+    }
+}
+
+#[test]
+fn run_inference_perturbed_inferred_values_unsat_with_hard_conflict() {
+    // The weighted variant has two conflicting goals. As hard constraints, no clamp
+    // value of `a` satisfies both.
+    Command::cargo_bin("solver_prototype")
+        .unwrap()
+        .arg("data/example_simple/perturbation-inferred-weighted.aeon")
+        .arg("--soft-constraint-strategy=hard")
+        .assert()
+        .success()
+        .stdout(ends_with("0\n"));
+}
+
+#[test]
+fn run_inference_perturbed_inferred_soft_constraints() {
+    // Clamping `a` to 1 violates only the weight-1 goal, clamping it to 0 only the weight-2
+    // goal, so the optimum is `a = 1` with penalty 1. Reporting must evaluate the goals with
+    // the same inferred value.
+    Command::cargo_bin("solver_prototype")
+        .unwrap()
+        .arg("data/example_simple/perturbation-inferred-weighted.aeon")
+        .arg("--soft-constraint-strategy=enforced")
+        .arg("--print-soft-constraints")
+        .arg("--print-perturbations")
+        .arg("--print-state-valuations")
+        .assert()
+        .success()
+        .stdout(contains("Perturbation `ctrl`: a = 1"))
+        .stdout(contains("State `t`: {\"a\": 1, \"b\": 1, \"c\": 0}"))
+        .stdout(contains("model penalty: `1` out of `3`"))
+        .stdout(ends_with("1\n"));
+}

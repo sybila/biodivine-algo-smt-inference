@@ -1,9 +1,9 @@
 use super::{Encoder, PerturbationEncoder, SidecarChecks, WildTypeEncoder};
-use crate::bn_inference::InferenceProblem;
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{
     RegulatorIsEssential, RegulatorIsMonotone, SoftConstraint, ValueComparison,
 };
+use crate::bn_inference::{InferenceProblem, PerturbationValue};
 use crate::smt_solver::extensions::bounded_int::BoundedIntExtension;
 use crate::smt_solver::extensions::monotonicity::{
     MonotonicityEncoding, build_monotonicity_extension,
@@ -97,12 +97,16 @@ impl WildTypeEncoder {
     ///
     /// Fully specified monotonicity and essentiality constraints queue a `SidecarQuery`
     /// for [`Self::check_sidecars`].
+    ///
+    /// Each inferred perturbation value gets its own symbol here. Fails if a perturbation
+    /// names an unknown variable or a fixed value outside the variable's domain.
     pub fn prepare(
         problem: InferenceProblem,
         propagate_observations: bool,
         monotonicity: MonotonicityEncoding,
         optimize_boolean_quantifiers: bool,
     ) -> Result<Self, anyhow::Error> {
+        problem.validate_perturbations()?;
         let mut monotonicity =
             build_monotonicity_extension(monotonicity, optimize_boolean_quantifiers);
         let mut encoder = WildTypeEncoder {
@@ -120,6 +124,7 @@ impl WildTypeEncoder {
                     (state, atoms)
                 })
                 .collect(),
+            perturbation_symbols: Self::mk_perturbation_symbols(&problem),
             problem,
             extensions: None,
             sidecars: SidecarChecks::Pending(Vec::new()),
@@ -172,6 +177,17 @@ impl WildTypeEncoder {
                     }
 
                     let func = atom.as_dyn_ref().decl();
+                    bounded_int_ext.declare_int(&func, Some(var_data.domain))?;
+                }
+            }
+        }
+
+        // Declare domains for inferred `Int` perturbation values:
+        for symbols in encoder.perturbation_symbols.values() {
+            for (var, symbol) in symbols {
+                let var_data = &encoder.problem[*var];
+                if var_data.is_int() {
+                    let func = symbol.as_dyn_ref().decl();
                     bounded_int_ext.declare_int(&func, Some(var_data.domain))?;
                 }
             }
@@ -316,13 +332,9 @@ impl WildTypeEncoder {
     /// for that name. Other constraints use this wild-type encoder.
     pub(crate) fn assert_into(&self, solver: &mut Solver) -> Result<(), anyhow::Error> {
         let mut encoders = BTreeMap::new();
-        for name in Vec::from_iter(self.problem.perturbations()) {
-            let perturbation = self
-                .problem
-                .get_perturbation(name.as_str())
-                .expect("Correctness violation: Unknown perturbation.")
-                .clone();
-            encoders.insert(name, PerturbationEncoder::new(self, perturbation)?);
+        for name in self.problem.perturbations() {
+            let encoder = self.perturbation_encoder(name.as_str());
+            encoders.insert(name, encoder);
         }
 
         for (constraint, perturbation) in self.problem.constraints() {
@@ -336,6 +348,66 @@ impl WildTypeEncoder {
             }
         }
         Ok(())
+    }
+
+    /// Encoder that applies the named perturbation on top of this wild-type encoder.
+    ///
+    /// # Panics
+    ///
+    /// The perturbation must exist in this [`WildTypeEncoder`].
+    pub fn perturbation_encoder(&self, perturbation: &str) -> PerturbationEncoder<'_> {
+        let values = self
+            .problem
+            .get_perturbation(perturbation)
+            .unwrap_or_else(|| panic!("Unknown perturbation `{perturbation}`."));
+        let symbols = self
+            .perturbation_symbols
+            .get(perturbation)
+            .unwrap_or_else(|| panic!("Unknown perturbation `{perturbation}`."));
+        PerturbationEncoder {
+            wild_type: self,
+            values,
+            symbols,
+        }
+    }
+
+    /// Symbol of the inferred value of `variable` in `perturbation`.
+    ///
+    /// Returns `None` for fixed values, unlisted variables, and unknown perturbations.
+    pub fn perturbation_value_symbol(
+        &self,
+        perturbation: &str,
+        variable: VariableId,
+    ) -> Option<&TypedAst> {
+        self.perturbation_symbols.get(perturbation)?.get(&variable)
+    }
+
+    /// A static helper which creates one free symbol for each inferred perturbation value.
+    /// Every declared perturbation gets an entry, which is empty when all its values are fixed.
+    ///
+    /// Symbol names use the perturbation's position in the sorted declarations and the
+    /// variable index, so user-provided names never end up in SMT symbols.
+    fn mk_perturbation_symbols(
+        problem: &InferenceProblem,
+    ) -> BTreeMap<String, BTreeMap<VariableId, TypedAst>> {
+        problem
+            .perturbations()
+            .enumerate()
+            .map(|(index, name)| {
+                let entries = problem
+                    .get_perturbation(name.as_str())
+                    .expect("Correctness violation: Unknown perturbation.");
+                let symbols = entries
+                    .iter()
+                    .filter(|(_, value)| **value == PerturbationValue::Inferred)
+                    .map(|(var, _)| {
+                        let symbol = format!("perturbation_{index}_value_{}", var.to_index());
+                        (*var, problem[*var].new_const(symbol.as_str()))
+                    })
+                    .collect();
+                (name, symbols)
+            })
+            .collect()
     }
 
     /// A static helper which creates one free atom for each variable value in a specific state.
