@@ -1,4 +1,4 @@
-use super::{Encoder, PerturbationEncoder, SidecarChecks, WildTypeEncoder};
+use super::{Encoder, PerturbationEncoder, ProblemEncoder, SidecarChecks};
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{
     RegulatorIsEssential, RegulatorIsMonotone, SoftConstraint, ValueComparison,
@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use z3::AstKind;
 use z3::ast::{Bool, Int};
 
-impl Encoder for WildTypeEncoder {
+impl Encoder for ProblemEncoder {
     fn problem(&self) -> &InferenceProblem {
         &self.problem
     }
@@ -84,7 +84,7 @@ impl Encoder for WildTypeEncoder {
     }
 }
 
-impl WildTypeEncoder {
+impl ProblemEncoder {
     /// Create function declarations and state atoms, then internally configure the bounded-int and
     /// monotonicity extensions. Does not construct a [`Solver`].
     ///
@@ -109,7 +109,7 @@ impl WildTypeEncoder {
         problem.validate_perturbations()?;
         let mut monotonicity =
             build_monotonicity_extension(monotonicity, optimize_boolean_quantifiers);
-        let mut encoder = WildTypeEncoder {
+        let mut encoder = ProblemEncoder {
             update_functions: problem
                 .variables()
                 .map(|var| {
@@ -302,11 +302,11 @@ impl WildTypeEncoder {
         match &self.sidecars {
             SidecarChecks::Pending(_) => {
                 bail!(
-                    "WildTypeEncoder::into_solver requires check_sidecars before building a solver"
+                    "ProblemEncoder::into_solver requires check_sidecars before building a solver"
                 );
             }
             SidecarChecks::Failed => {
-                bail!("WildTypeEncoder::into_solver requires sidecar checks to succeed");
+                bail!("ProblemEncoder::into_solver requires sidecar checks to succeed");
             }
             SidecarChecks::Passed => {}
         }
@@ -319,7 +319,7 @@ impl WildTypeEncoder {
             bail!("SoftConstraintStrategy::FORBIDDEN rejects problems that contain SoftConstraint");
         }
         let Some(extensions) = self.extensions.take() else {
-            bail!("WildTypeEncoder::into_solver can only be called once after prepare");
+            bail!("ProblemEncoder::into_solver can only be called once after prepare");
         };
         let mut solver = Solver::new(strategy, extensions)?;
         self.assert_into(&mut solver)?;
@@ -329,7 +329,7 @@ impl WildTypeEncoder {
     /// Assert every constraint into an already constructed [`Solver`].
     ///
     /// A constraint with a perturbation name is asserted through a [`PerturbationEncoder`]
-    /// for that name. Other constraints use this wild-type encoder.
+    /// for that name. Other constraints use the wild-type encoding of this encoder.
     pub(crate) fn assert_into(&self, solver: &mut Solver) -> Result<(), anyhow::Error> {
         let mut encoders = BTreeMap::new();
         for name in self.problem.perturbations() {
@@ -350,11 +350,11 @@ impl WildTypeEncoder {
         Ok(())
     }
 
-    /// Encoder that applies the named perturbation on top of this wild-type encoder.
+    /// Encoder that applies the named perturbation on top of the wild-type encoding.
     ///
     /// # Panics
     ///
-    /// The perturbation must exist in this [`WildTypeEncoder`].
+    /// The perturbation must exist in this [`ProblemEncoder`].
     pub fn perturbation_encoder(&self, perturbation: &str) -> PerturbationEncoder<'_> {
         let values = self
             .problem

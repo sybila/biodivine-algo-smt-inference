@@ -16,7 +16,7 @@ mod iteration;
 /// Test fixed and inferred perturbation values.
 mod perturbations;
 
-use crate::bn_inference::{InferenceProblem, WildTypeEncoder};
+use crate::bn_inference::{InferenceProblem, ProblemEncoder};
 use crate::smt_solver::SoftConstraintStrategy;
 use crate::smt_solver::Solver;
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
@@ -41,7 +41,7 @@ fn for_each_monotonicity_encoding(
 }
 
 /// A failed sidecar check stays failed, and `into_solver` refuses to build.
-fn assert_sidecars_block_solver(mut encoder: WildTypeEncoder) -> Result<(), anyhow::Error> {
+fn assert_sidecars_block_solver(mut encoder: ProblemEncoder) -> Result<(), anyhow::Error> {
     anyhow::ensure!(
         !encoder.check_sidecars()?,
         "expected a failed sidecar check"
@@ -72,8 +72,8 @@ fn prepare_solver_for_exact(
     problem: InferenceProblem,
     propagate_observations: bool,
     encoding: MonotonicityEncoding,
-) -> Result<(WildTypeEncoder, Solver), anyhow::Error> {
-    let mut encoder = WildTypeEncoder::prepare(problem, propagate_observations, encoding, true)?;
+) -> Result<(ProblemEncoder, Solver), anyhow::Error> {
+    let mut encoder = ProblemEncoder::prepare(problem, propagate_observations, encoding, true)?;
     anyhow::ensure!(
         encoder.check_sidecars()?,
         "sidecar checks must hold before into_solver"
@@ -94,8 +94,8 @@ fn prepare_solver_for_optimize(
     problem: InferenceProblem,
     propagate_observations: bool,
     encoding: MonotonicityEncoding,
-) -> Result<(WildTypeEncoder, Solver), anyhow::Error> {
-    let mut encoder = WildTypeEncoder::prepare(problem, propagate_observations, encoding, true)?;
+) -> Result<(ProblemEncoder, Solver), anyhow::Error> {
+    let mut encoder = ProblemEncoder::prepare(problem, propagate_observations, encoding, true)?;
     anyhow::ensure!(
         encoder.check_sidecars()?,
         "sidecar checks must hold before into_solver"

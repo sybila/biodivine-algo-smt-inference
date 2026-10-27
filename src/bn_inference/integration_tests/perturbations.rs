@@ -1,7 +1,7 @@
 use crate::bn_inference::constraints::StateIsFixedPoint;
 use crate::bn_inference::integration_tests::prepare_solver_for_exact;
 use crate::bn_inference::{
-    BlockingAtom, InferenceProblem, InferenceProblemIterator, PerturbationValue, WildTypeEncoder,
+    BlockingAtom, InferenceProblem, InferenceProblemIterator, PerturbationValue, ProblemEncoder,
 };
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation, RegulatoryGraph};
@@ -116,7 +116,7 @@ fn prepare_rejects_out_of_domain_fixed_value() -> Result<(), anyhow::Error> {
         BTreeMap::from([(a, PerturbationValue::Fixed(2))]),
     )?;
     let Err(err) =
-        WildTypeEncoder::prepare(problem, true, MonotonicityEncoding::InstantiatedEager, true)
+        ProblemEncoder::prepare(problem, true, MonotonicityEncoding::InstantiatedEager, true)
     else {
         panic!("Out-of-domain value must be rejected.");
     };

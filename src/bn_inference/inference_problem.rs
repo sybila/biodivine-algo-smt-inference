@@ -257,7 +257,7 @@ impl InferenceProblem {
     ///
     /// `perturbation` maps variables to the value that replaces their update function.
     /// An empty map is valid. Variables and fixed values are checked against the declared
-    /// domains by [`WildTypeEncoder::prepare`](crate::bn_inference::WildTypeEncoder::prepare).
+    /// domains by [`ProblemEncoder::prepare`](crate::bn_inference::ProblemEncoder::prepare).
     pub fn declare_variable_perturbation(
         &mut self,
         name: &str,

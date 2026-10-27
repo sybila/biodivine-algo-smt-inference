@@ -2,7 +2,7 @@ use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::check_perturbation_exists;
 use crate::bn_inference::constraints::check_state_exists;
 use crate::bn_inference::constraints::check_variable_name_exists;
-use crate::bn_inference::{Encoder, InferenceProblem, WildTypeEncoder};
+use crate::bn_inference::{Encoder, InferenceProblem, ProblemEncoder};
 use crate::smt_solver::Solver;
 use crate::smt_solver::utils::{TypedAst, extract_specific_function_applications};
 use anyhow::anyhow;
@@ -153,7 +153,7 @@ impl FromStr for BlockingAtom {
 ///
 /// These "blocking atoms" can correspond to state variables or point-wise update function
 /// definitions (see [`BlockingAtom`]). The iterator also needs a reference to
-/// [`WildTypeEncoder`] in order to generate blocking clauses from
+/// [`ProblemEncoder`] in order to generate blocking clauses from
 /// individual [`BlockingAtom`] instances.
 ///
 /// Note that the solver is permanently modified as additional blocking clauses are added
@@ -162,7 +162,7 @@ impl FromStr for BlockingAtom {
 /// up to the user of [`InferenceProblemIterator`] to implement.
 ///
 pub struct InferenceProblemIterator<'a> {
-    encoder: &'a WildTypeEncoder,
+    encoder: &'a ProblemEncoder,
     solver: Solver,
     // Note: Some atoms can "overlap" (e.g., `*/*` and `x/*`). This introduces some repetition
     // into individual blocking clauses, but is ultimately harmless in terms of correctness.
@@ -174,7 +174,7 @@ pub struct InferenceProblemIterator<'a> {
 
 impl<'a> InferenceProblemIterator<'a> {
     pub fn new(
-        encoder: &'a WildTypeEncoder,
+        encoder: &'a ProblemEncoder,
         solver: Solver,
         blocking_atoms: &[BlockingAtom],
     ) -> Result<Self, anyhow::Error> {

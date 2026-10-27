@@ -3,7 +3,7 @@ use log::info;
 use z3::SatResult;
 use z3::ast::Bool;
 
-/// An independent Z3 query run by [`super::WildTypeEncoder::check_sidecars`].
+/// An independent Z3 query run by [`super::ProblemEncoder::check_sidecars`].
 ///
 /// The query owns a formula and the SAT result that means the property holds:
 /// [`Self::holds_if_unsat`] when the query is used to look for a counterexample,

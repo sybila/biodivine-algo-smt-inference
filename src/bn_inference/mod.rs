@@ -4,7 +4,7 @@ pub use inference_problem::{InferenceProblem, PerturbationValue};
 pub(crate) mod encoding;
 pub use encoding::Encoder;
 pub use encoding::PerturbationEncoder;
-pub use encoding::WildTypeEncoder;
+pub use encoding::ProblemEncoder;
 
 mod inference_constraint;
 pub use inference_constraint::DynInferenceConstraint;

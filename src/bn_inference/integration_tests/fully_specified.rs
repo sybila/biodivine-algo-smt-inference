@@ -1,5 +1,5 @@
 use crate::bn_inference::InferenceProblem;
-use crate::bn_inference::WildTypeEncoder;
+use crate::bn_inference::ProblemEncoder;
 use crate::bn_inference::constraints::{StateIsFixedPoint, ValueComparison};
 use crate::bn_inference::integration_tests::{
     assert_sidecars_block_solver, for_each_monotonicity_encoding, prepare_solver_for_exact,
@@ -105,7 +105,7 @@ fn fully_specified_breaks_monotonicity() {
 
     for_each_monotonicity_encoding(|encoding| {
         let problem = InferenceProblem::from_partially_specified_network(&psbn).unwrap();
-        let encoder = WildTypeEncoder::prepare(problem, true, encoding, true).unwrap();
+        let encoder = ProblemEncoder::prepare(problem, true, encoding, true).unwrap();
         assert_sidecars_block_solver(encoder)?;
         Ok(())
     })
@@ -127,7 +127,7 @@ fn fully_specified_breaks_essentiality() {
 
     for_each_monotonicity_encoding(|encoding| {
         let problem = InferenceProblem::from_partially_specified_network(&psbn).unwrap();
-        let encoder = WildTypeEncoder::prepare(problem, true, encoding, true).unwrap();
+        let encoder = ProblemEncoder::prepare(problem, true, encoding, true).unwrap();
         assert_sidecars_block_solver(encoder)?;
         Ok(())
     })
@@ -147,7 +147,7 @@ fn into_solver_requires_sidecar_check() {
 
     let problem = InferenceProblem::from_partially_specified_network(&psbn).unwrap();
     let mut encoder =
-        WildTypeEncoder::prepare(problem, true, MonotonicityEncoding::InstantiatedEager, true)
+        ProblemEncoder::prepare(problem, true, MonotonicityEncoding::InstantiatedEager, true)
             .unwrap();
     let Err(err) = encoder.into_solver(SoftConstraintStrategy::HARD) else {
         panic!("into_solver must reject a skipped sidecar check");

@@ -1,7 +1,7 @@
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{check_regulator_exists, check_variable_exists};
 use crate::bn_inference::encoding::SidecarQuery;
-use crate::bn_inference::{Encoder, InferenceConstraint, InferenceProblem, WildTypeEncoder};
+use crate::bn_inference::{Encoder, InferenceConstraint, InferenceProblem, ProblemEncoder};
 use crate::smt_solver::Solver;
 use crate::smt_solver::extensions::bounded_int::BoundedIntExtension;
 use crate::smt_solver::utils::{AstType, TypedAst};
@@ -76,7 +76,7 @@ impl RegulatorIsEssential {
     /// a sidecar (a) simplifies the main query and (b) matches monotonicity.
     pub(crate) fn sidecar_query(
         &self,
-        encoder: &WildTypeEncoder,
+        encoder: &ProblemEncoder,
     ) -> Result<SidecarQuery, anyhow::Error> {
         let expression = encoder
             .update_function(self.target)
@@ -125,10 +125,10 @@ impl RegulatorIsEssential {
     /// target; fully specified updates are handled by [`Self::sidecar_query`] instead
     /// (do not need registration for new auxiliary atoms).
     ///
-    /// This is intended to be called from [`WildTypeEncoder::prepare`].
+    /// This is intended to be called from [`ProblemEncoder::prepare`].
     pub(crate) fn declare_auxiliary_ints(
         &self,
-        encoder: &WildTypeEncoder,
+        encoder: &ProblemEncoder,
         bounded_int_ext: &mut BoundedIntExtension,
     ) -> Result<(), anyhow::Error> {
         info!(
@@ -164,7 +164,7 @@ impl InferenceConstraint for RegulatorIsEssential {
     }
 
     fn assert_self(&self, encoder: &dyn Encoder, solver: &mut Solver) -> Result<(), anyhow::Error> {
-        // Fully specified targets are checked by [`WildTypeEncoder::check_sidecars`].
+        // Fully specified targets are checked by [`ProblemEncoder::check_sidecars`].
         if matches!(
             encoder.update_function(self.target),
             UpdateFunctionDefinition::FullySpecified(_)

@@ -2,7 +2,7 @@ use biodivine_algo_smt_inference::bn_inference::constraints::{
     SoftConstraint, StateIsFixedPoint, ValueComparison,
 };
 use biodivine_algo_smt_inference::bn_inference::{
-    BlockingAtom, InferenceProblem, InferenceProblemIterator, WildTypeEncoder,
+    BlockingAtom, InferenceProblem, InferenceProblemIterator, ProblemEncoder,
 };
 use biodivine_algo_smt_inference::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use biodivine_algo_smt_inference::smt_solver::{SoftConstraintStrategy, Solver};
@@ -123,7 +123,7 @@ fn parse_monotonicity_encoding(
 }
 
 fn print_solution_details(
-    encoder: &WildTypeEncoder,
+    encoder: &ProblemEncoder,
     solver: Option<&Solver>,
     model: &Model,
     psbn: &BooleanNetwork,
@@ -195,7 +195,7 @@ fn print_solution_details(
 }
 
 /// Print summary statistics about violated soft constraints (and the actual constraints).
-fn print_violated_clauses(encoder: &WildTypeEncoder, model: &Model) -> Result<(), anyhow::Error> {
+fn print_violated_clauses(encoder: &ProblemEncoder, model: &Model) -> Result<(), anyhow::Error> {
     #[derive(Default)]
     struct ViolationStats {
         total: BigRational,
@@ -248,7 +248,7 @@ fn print_violated_clauses(encoder: &WildTypeEncoder, model: &Model) -> Result<()
 ///
 /// TODO: This code should be simplified once we have a nicer way of handling priority classes.
 fn print_priority_class_bounds(
-    encoder: &WildTypeEncoder,
+    encoder: &ProblemEncoder,
     solver: &Solver,
 ) -> Result<(), anyhow::Error> {
     let mut priority_classes = BTreeSet::new();
@@ -356,7 +356,7 @@ fn main() -> Result<(), anyhow::Error> {
 
     info!("Inference problem initialized. Creating solver...");
 
-    let mut encoder = WildTypeEncoder::prepare(
+    let mut encoder = ProblemEncoder::prepare(
         inference_problem,
         args.propagate_observations.unwrap_or(true),
         monotonicity_encoding,

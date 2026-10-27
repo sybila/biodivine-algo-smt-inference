@@ -7,17 +7,18 @@ use std::collections::BTreeMap;
 
 /// Implementation of [`PerturbationEncoder`].
 mod perturbation_encoder;
+/// Implementation of [`ProblemEncoder`] responsible for decoding inferred SMT models.
+mod problem_decoder;
+/// Implementation of [`ProblemEncoder`] responsible for encoding an [`InferenceProblem`] into SMT.
+mod problem_encoder;
 mod sidecar;
-/// Implementation of [`WildTypeEncoder`] responsible for decoding inferred SMT models.
-mod wild_type_decoder;
-/// Implementation of [`WildTypeEncoder`] responsible for encoding an [`InferenceProblem`] into SMT.
-mod wild_type_encoder;
 
 pub(crate) use sidecar::SidecarQuery;
 
 /// Encoding methods constraints use while building assertions.
 ///
-/// [`WildTypeEncoder`] is the unperturbed implementor. A proxy implementor can change the encoding.
+/// [`ProblemEncoder`] implements the unperturbed ("wild type") encoding. A proxy implementor can
+/// change the encoding.
 /// For example, [`PerturbationEncoder`] does this for a permanent perturbation: clamped variables
 /// evaluate to a constant.
 pub trait Encoder {
@@ -39,10 +40,10 @@ pub trait Encoder {
     fn mk_update_function_call(&self, variable: VariableId, args: &[TypedAst]) -> TypedAst;
 }
 
-/// Result of [`WildTypeEncoder::check_sidecars`].
+/// Result of [`ProblemEncoder::check_sidecars`].
 enum SidecarChecks {
-    /// Queued by [`WildTypeEncoder::prepare`], including when there is nothing to run.
-    /// [`WildTypeEncoder::check_sidecars`] still has to be called.
+    /// Queued by [`ProblemEncoder::prepare`], including when there is nothing to run.
+    /// [`ProblemEncoder::check_sidecars`] still has to be called.
     Pending(Vec<SidecarQuery>),
     /// Every queued query held.
     Passed,
@@ -55,12 +56,14 @@ enum SidecarChecks {
 /// is also used to translate the elements of the resulting model back into an interpretable
 /// result.
 ///
-/// This is the unperturbed ("wild type") encoding. A [`PerturbationEncoder`] wraps it when
-/// a constraint is asserted under a permanent perturbation.
+/// It owns every SMT symbol of the problem: update functions, state atoms shared by all
+/// perturbations, and inferred perturbation values. Its own [`Encoder`] implementation is the
+/// unperturbed ("wild type") view. A [`PerturbationEncoder`] wraps it to provide the view of a
+/// constraint asserted under a permanent perturbation.
 ///
-/// Construct with [`WildTypeEncoder::prepare`], then continue with
-/// [`WildTypeEncoder::check_sidecars`] and [`WildTypeEncoder::into_solver`].
-pub struct WildTypeEncoder {
+/// Construct with [`ProblemEncoder::prepare`], then continue with
+/// [`ProblemEncoder::check_sidecars`] and [`ProblemEncoder::into_solver`].
+pub struct ProblemEncoder {
     /// Referencing the associated inference problem.
     pub problem: InferenceProblem,
     /// Update function definitions of model variables.
@@ -85,17 +88,18 @@ pub struct WildTypeEncoder {
     perturbation_symbols: BTreeMap<String, BTreeMap<VariableId, TypedAst>>,
 }
 
-/// A wrapper around [`WildTypeEncoder`] that overrides the update functions of certain variables
+/// A wrapper around [`ProblemEncoder`] that overrides the update functions of certain variables
 /// with a value, implementing a permanent perturbation (over-expression or knockout).
 ///
-/// A fixed value becomes a constant. An inferred value becomes a symbol owned by the wild-type
-/// encoder and shared by all constraints under the same perturbation. Symbolic states are shared
-/// with the wild-type encoder, so the perturbation only changes calls to an update function.
+/// A fixed value becomes a constant. An inferred value becomes a symbol owned by the
+/// [`ProblemEncoder`] and shared by all constraints under the same perturbation. Symbolic states
+/// are shared with the wild type, so the perturbation only changes calls to an update function.
+/// Unclamped variables fall back to the wild-type update.
 /// Regulation perturbations are not supported.
 ///
-/// Construct with [`WildTypeEncoder::perturbation_encoder`].
+/// Construct with [`ProblemEncoder::perturbation_encoder`].
 pub struct PerturbationEncoder<'a> {
-    wild_type: &'a WildTypeEncoder,
+    wild_type: &'a ProblemEncoder,
     values: &'a BTreeMap<VariableId, PerturbationValue>,
     symbols: &'a BTreeMap<VariableId, TypedAst>,
 }
