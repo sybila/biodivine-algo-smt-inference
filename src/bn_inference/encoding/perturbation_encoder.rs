@@ -1,20 +1,9 @@
-use super::WildTypeEncoder;
-use crate::bn_inference::{Encoder, InferenceProblem, UpdateFunctionDefinition};
+use super::{Encoder, PerturbationEncoder, WildTypeEncoder};
+use crate::bn_inference::{InferenceProblem, UpdateFunctionDefinition};
 use crate::smt_solver::utils::TypedAst;
 use anyhow::bail;
 use biodivine_lib_param_bn::VariableId;
 use std::collections::BTreeMap;
-
-/// A wrapper around [`WildTypeEncoder`] that overrides the update functions of certain variables
-/// with constants, implementing a permanent perturbation (over-expression or knockout).
-///
-/// Each constant must fall within the domain of its variable. Symbolic states are shared with
-/// the wild-type encoder, so the perturbation only changes calls to an update function.
-/// Regulation perturbations are not supported.
-pub struct PerturbationEncoder<'a> {
-    wild_type: &'a WildTypeEncoder,
-    perturbation: BTreeMap<VariableId, u32>,
-}
 
 impl<'a> PerturbationEncoder<'a> {
     pub fn new(

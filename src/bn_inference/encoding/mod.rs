@@ -5,11 +5,14 @@ use crate::smt_solver::utils::TypedAst;
 use biodivine_lib_param_bn::VariableId;
 use std::collections::BTreeMap;
 
-mod decode;
-mod encode;
+/// Implementation of [`PerturbationEncoder`].
 mod perturbation_encoder;
 mod sidecar;
-pub use perturbation_encoder::PerturbationEncoder;
+/// Implementation of [`WildTypeEncoder`] responsible for decoding inferred SMT models.
+mod wild_type_decoder;
+/// Implementation of [`WildTypeEncoder`] responsible for encoding an [`InferenceProblem`] into SMT.
+mod wild_type_encoder;
+
 pub(crate) use sidecar::SidecarQuery;
 
 /// Encoding methods constraints use while building assertions.
@@ -68,4 +71,15 @@ pub struct WildTypeEncoder {
     extensions: Option<Vec<DynSolverExtension>>,
     /// Sidecar checks queued by [`Self::prepare`]. [`Self::into_solver`] requires [`SidecarChecks::Passed`].
     sidecars: SidecarChecks,
+}
+
+/// A wrapper around [`WildTypeEncoder`] that overrides the update functions of certain variables
+/// with constants, implementing a permanent perturbation (over-expression or knockout).
+///
+/// Each constant must fall within the domain of its variable. Symbolic states are shared with
+/// the wild-type encoder, so the perturbation only changes calls to an update function.
+/// Regulation perturbations are not supported.
+pub struct PerturbationEncoder<'a> {
+    wild_type: &'a WildTypeEncoder,
+    perturbation: BTreeMap<VariableId, u32>,
 }
