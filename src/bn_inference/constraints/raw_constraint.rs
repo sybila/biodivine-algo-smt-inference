@@ -1,6 +1,6 @@
 use crate::bn_inference::SimpleInferenceConstraint;
 use crate::bn_inference::impl_simple_as_inference_constraint;
-use crate::bn_inference::{InferenceProblem, InferenceProblemEncoder};
+use crate::bn_inference::{Encoder, InferenceProblem};
 use anyhow::Error;
 use z3::ast::Bool;
 
@@ -15,7 +15,7 @@ impl SimpleInferenceConstraint for RawConstraint {
         Ok(())
     }
 
-    fn mk_assertion(&self, _encoder: &InferenceProblemEncoder) -> Result<Bool, Error> {
+    fn mk_assertion(&self, _encoder: &dyn Encoder) -> Result<Bool, Error> {
         Ok(self.0.clone())
     }
 }

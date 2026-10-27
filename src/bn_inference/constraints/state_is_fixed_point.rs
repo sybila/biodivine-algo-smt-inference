@@ -1,6 +1,6 @@
 use crate::bn_inference::constraints::{ConstraintStrings, check_state_exists, sorted_map};
 use crate::bn_inference::impl_simple_as_inference_constraint;
-use crate::bn_inference::{InferenceProblem, InferenceProblemEncoder, SimpleInferenceConstraint};
+use crate::bn_inference::{Encoder, InferenceProblem, SimpleInferenceConstraint};
 use anyhow::Error;
 use biodivine_lib_param_bn::ModelAnnotation;
 use z3::ast::Bool;
@@ -42,11 +42,11 @@ impl SimpleInferenceConstraint for StateIsFixedPoint {
         check_state_exists(problem, self.state.as_str())
     }
 
-    fn mk_assertion(&self, encoder: &InferenceProblemEncoder) -> Result<Bool, Error> {
+    fn mk_assertion(&self, encoder: &dyn Encoder) -> Result<Bool, Error> {
         let mut conjunction = Vec::new();
-        for var in encoder.problem.variables() {
+        for var in encoder.problem().variables() {
             let var_atom = encoder.state_atom(&self.state, var);
-            let args = encoder.problem[var]
+            let args = encoder.problem()[var]
                 .regulators_iter()
                 .map(|regulator| encoder.state_atom(&self.state, regulator).clone())
                 .collect::<Vec<_>>();

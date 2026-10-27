@@ -1,7 +1,7 @@
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{check_regulator_exists, check_variable_exists};
 use crate::bn_inference::encoding::SidecarQuery;
-use crate::bn_inference::{InferenceConstraint, InferenceProblem, InferenceProblemEncoder};
+use crate::bn_inference::{Encoder, InferenceConstraint, InferenceProblem, WildTypeEncoder};
 use crate::smt_solver::Solver;
 use crate::smt_solver::extensions::bounded_int::BoundedIntExtension;
 use crate::smt_solver::utils::{AstType, TypedAst};
@@ -49,17 +49,17 @@ impl RegulatorIsEssential {
     }
 
     /// Create the auxiliary atom for the argument of the target function (left side).
-    fn mk_arg_atom(&self, encoder: &InferenceProblemEncoder, arg_index: usize) -> TypedAst {
-        let regulators: Vec<_> = encoder.problem[self.target].regulators_iter().collect();
+    fn mk_arg_atom(&self, encoder: &dyn Encoder, arg_index: usize) -> TypedAst {
+        let regulators: Vec<_> = encoder.problem()[self.target].regulators_iter().collect();
         let reg = regulators[arg_index];
-        encoder.problem[reg]
+        encoder.problem()[reg]
             .ast_type()
             .new_const(self.arg_name(arg_index))
     }
 
     /// Create the auxiliary atom for the regulator of the target function (right side).
-    fn mk_prime_atom(&self, encoder: &InferenceProblemEncoder) -> TypedAst {
-        encoder.problem[self.regulator]
+    fn mk_prime_atom(&self, encoder: &dyn Encoder) -> TypedAst {
+        encoder.problem()[self.regulator]
             .ast_type()
             .new_const(self.prime_name())
     }
@@ -76,7 +76,7 @@ impl RegulatorIsEssential {
     /// a sidecar (a) simplifies the main query and (b) matches monotonicity.
     pub(crate) fn sidecar_query(
         &self,
-        encoder: &InferenceProblemEncoder,
+        encoder: &WildTypeEncoder,
     ) -> Result<SidecarQuery, anyhow::Error> {
         let expression = encoder
             .update_function(self.target)
@@ -125,10 +125,10 @@ impl RegulatorIsEssential {
     /// target; fully specified updates are handled by [`Self::sidecar_query`] instead
     /// (do not need registration for new auxiliary atoms).
     ///
-    /// This is intended to be called from [`InferenceProblemEncoder::prepare`].
+    /// This is intended to be called from [`WildTypeEncoder::prepare`].
     pub(crate) fn declare_auxiliary_ints(
         &self,
-        encoder: &InferenceProblemEncoder,
+        encoder: &WildTypeEncoder,
         bounded_int_ext: &mut BoundedIntExtension,
     ) -> Result<(), anyhow::Error> {
         info!(
@@ -163,12 +163,8 @@ impl InferenceConstraint for RegulatorIsEssential {
         Ok(())
     }
 
-    fn assert_self(
-        &self,
-        encoder: &InferenceProblemEncoder,
-        solver: &mut Solver,
-    ) -> Result<(), anyhow::Error> {
-        // Fully specified targets are checked by [`InferenceProblemEncoder::check_sidecars`].
+    fn assert_self(&self, encoder: &dyn Encoder, solver: &mut Solver) -> Result<(), anyhow::Error> {
+        // Fully specified targets are checked by [`WildTypeEncoder::check_sidecars`].
         if matches!(
             encoder.update_function(self.target),
             UpdateFunctionDefinition::FullySpecified(_)
@@ -176,9 +172,9 @@ impl InferenceConstraint for RegulatorIsEssential {
             return Ok(());
         }
 
-        let target_data = &encoder.problem[self.target];
-        let regulator_data = &encoder.problem[self.regulator];
-        let argument_index = encoder.problem[self.target]
+        let target_data = &encoder.problem()[self.target];
+        let regulator_data = &encoder.problem()[self.regulator];
+        let argument_index = encoder.problem()[self.target]
             .regulator_index(self.regulator)
             .unwrap_or_else(|| unreachable!()); // Must fail during validation.
 

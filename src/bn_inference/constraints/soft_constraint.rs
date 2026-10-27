@@ -1,6 +1,6 @@
 use crate::bn_inference::SimpleInferenceConstraint;
 use crate::bn_inference::constraints::ConstraintStrings;
-use crate::bn_inference::{InferenceConstraint, InferenceProblem, InferenceProblemEncoder};
+use crate::bn_inference::{Encoder, InferenceConstraint, InferenceProblem};
 use crate::smt_solver::Solver;
 use anyhow::Error;
 use biodivine_lib_param_bn::ModelAnnotation;
@@ -82,11 +82,7 @@ impl InferenceConstraint for SoftConstraint {
         self.constraint.validate(problem)
     }
 
-    fn assert_self(
-        &self,
-        encoder: &InferenceProblemEncoder,
-        solver: &mut Solver,
-    ) -> Result<(), Error> {
+    fn assert_self(&self, encoder: &dyn Encoder, solver: &mut Solver) -> Result<(), Error> {
         let assertion = self.constraint.mk_assertion(encoder)?;
         info!(
             "Asserting soft constraint `{:?}` with `weight={}` and `priority_class={:?}`",

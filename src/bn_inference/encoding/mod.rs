@@ -10,10 +10,33 @@ mod encode;
 mod sidecar;
 pub(crate) use sidecar::SidecarQuery;
 
-/// Result of [`InferenceProblemEncoder::check_sidecars`].
+/// Encoding methods constraints use while building assertions.
+///
+/// [`WildTypeEncoder`] is the unperturbed implementor. Another implementor can wrap it and
+/// change how an update is evaluated.
+pub trait Encoder {
+    /// The [`InferenceProblem`] being encoded.
+    fn problem(&self) -> &InferenceProblem;
+
+    /// Atom for `variable` in a symbolic `state`.
+    ///
+    /// Usually a free constant. Observation propagation can replace it with a numeral.
+    fn state_atom(&self, state: &str, variable: VariableId) -> &TypedAst;
+
+    /// Metadata for the update function of `variable`.
+    fn update_function(&self, variable: VariableId) -> &UpdateFunctionDefinition;
+
+    /// Apply the update function of `variable` to `args`.
+    ///
+    /// The result follows that variable's update, and an implementor may replace it
+    /// (for example with a constant).
+    fn mk_update_function_call(&self, variable: VariableId, args: &[TypedAst]) -> TypedAst;
+}
+
+/// Result of [`WildTypeEncoder::check_sidecars`].
 enum SidecarChecks {
-    /// Queued by [`InferenceProblemEncoder::prepare`], including when there is nothing to run.
-    /// [`InferenceProblemEncoder::check_sidecars`] still has to be called.
+    /// Queued by [`WildTypeEncoder::prepare`], including when there is nothing to run.
+    /// [`WildTypeEncoder::check_sidecars`] still has to be called.
     Pending(Vec<SidecarQuery>),
     /// Every queued query held.
     Passed,
@@ -26,9 +49,9 @@ enum SidecarChecks {
 /// is also used to translate the elements of the resulting model back into an interpretable
 /// result.
 ///
-/// Construct with [`InferenceProblemEncoder::prepare`], then
-/// [`InferenceProblemEncoder::check_sidecars`] and [`InferenceProblemEncoder::into_solver`].
-pub struct InferenceProblemEncoder {
+/// Construct with [`WildTypeEncoder::prepare`], then continue with
+/// [`WildTypeEncoder::check_sidecars`] and [`WildTypeEncoder::into_solver`].
+pub struct WildTypeEncoder {
     /// Referencing the associated inference problem.
     pub problem: InferenceProblem,
     /// Update function definitions of model variables.

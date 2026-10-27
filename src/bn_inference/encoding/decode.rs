@@ -1,4 +1,4 @@
-use super::InferenceProblemEncoder;
+use super::{Encoder, WildTypeEncoder};
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::smt_solver::Solver;
 use crate::smt_solver::extensions::monotonicity::{
@@ -22,12 +22,12 @@ fn monotonicity_extension(solver: &Solver) -> Option<&dyn MonotonicityExtension>
         .find_map(|ext| monotonicity_extension_from_solver(ext.as_ref()))
 }
 
-impl InferenceProblemEncoder {
+impl WildTypeEncoder {
     /// Extract the valuation of variables in the given state according to the provided Z3 model.
     ///
     /// # Panics
     ///
-    /// The state must exist in this [`InferenceProblemEncoder`].
+    /// The state must exist in this [`WildTypeEncoder`].
     pub fn decode_state(&self, state: &str, model: &Model) -> BTreeMap<VariableId, u32> {
         let atoms = self
             .state_atoms

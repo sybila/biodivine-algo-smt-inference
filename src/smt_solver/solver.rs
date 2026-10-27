@@ -255,7 +255,7 @@ impl Solver {
     ///
     /// The method fails if [`SoftConstraintStrategy::FORBIDDEN`] is selected, or if
     /// [`SoftConstraintStrategy::ENFORCED`] is selected but the inner solver is not
-    /// [`z3::Optimize`]. Those failures happen before the solver is modified, so it can
+    /// [`z3::Optimize`]. Those failures happen before the solver is modified, so it can theoretically
     /// still be used. Just as [`Solver::assert`], the method can also fail if an extension
     /// rejects the assert, in which case the solver is considered to be in an invalid state
     /// and should not be used anymore.

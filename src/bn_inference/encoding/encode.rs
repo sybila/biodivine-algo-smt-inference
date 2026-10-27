@@ -1,4 +1,4 @@
-use super::{InferenceProblemEncoder, SidecarChecks};
+use super::{Encoder, SidecarChecks, WildTypeEncoder};
 use crate::bn_inference::InferenceProblem;
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{
@@ -18,7 +18,73 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use z3::AstKind;
 use z3::ast::{Bool, Int};
 
-impl InferenceProblemEncoder {
+impl Encoder for WildTypeEncoder {
+    fn problem(&self) -> &InferenceProblem {
+        &self.problem
+    }
+
+    fn state_atom(&self, state: &str, variable: VariableId) -> &TypedAst {
+        let atoms = self
+            .state_atoms
+            .get(state)
+            .unwrap_or_else(|| panic!("Unknown state `{state}`."));
+        atoms
+            .get(&variable)
+            .unwrap_or_else(|| panic!("Unknown variable `{variable:?}`."))
+    }
+
+    fn update_function(&self, variable: VariableId) -> &UpdateFunctionDefinition {
+        self.update_functions
+            .get(&variable)
+            .unwrap_or_else(|| panic!("Variable `{variable:?}` not found."))
+    }
+
+    fn mk_update_function_call(&self, variable: VariableId, args: &[TypedAst]) -> TypedAst {
+        let function = self.update_function(variable);
+
+        // Check that the type is correct.
+        let variable = &self.problem[variable];
+        assert_eq!(
+            variable.regulators.len(),
+            args.len(),
+            "Expected {} arguments, but got {}.",
+            variable.regulators.len(),
+            args.len()
+        );
+        for (arg, var) in args.iter().zip(variable.regulators.iter()) {
+            assert_eq!(
+                arg.sort_kind(),
+                self.problem[*var].sort_kind(),
+                "Expected variable {var:?} to have type `{:?}`.",
+                arg.sort_kind()
+            );
+        }
+
+        // Make the function call and wrap it into `TypedAst`.
+        match function {
+            UpdateFunctionDefinition::Uninterpreted(declaration) => TypedAst::cast_dynamic(
+                variable.ast_type(),
+                declaration.apply(&args.iter().dyn_vec()),
+            ),
+            UpdateFunctionDefinition::FullySpecified(expression) => {
+                let substitutions = Iterator::zip(variable.regulators.iter(), args.iter())
+                    .map(|(var, ast)| {
+                        let ast: Bool = match ast {
+                            // For `Int` variables, require them to be non-zero:
+                            TypedAst::Int(value) => value.ge(Int::from_u64(1)),
+                            // For `Bool` variables, just use them directly:
+                            TypedAst::Bool(value) => value.clone(),
+                        };
+                        (*var, ast)
+                    })
+                    .collect::<HashMap<_, _>>();
+                TypedAst::from_fn_update(expression, &substitutions)
+            }
+        }
+    }
+}
+
+impl WildTypeEncoder {
     /// Create function declarations and state atoms, then internally configure the bounded-int and
     /// monotonicity extensions. Does not construct a [`Solver`].
     ///
@@ -39,7 +105,7 @@ impl InferenceProblemEncoder {
     ) -> Result<Self, anyhow::Error> {
         let mut monotonicity =
             build_monotonicity_extension(monotonicity, optimize_boolean_quantifiers);
-        let mut encoder = InferenceProblemEncoder {
+        let mut encoder = WildTypeEncoder {
             update_functions: problem
                 .variables()
                 .map(|var| {
@@ -219,11 +285,11 @@ impl InferenceProblemEncoder {
         match &self.sidecars {
             SidecarChecks::Pending(_) => {
                 bail!(
-                    "InferenceProblemEncoder::into_solver requires check_sidecars before building a solver"
+                    "WildTypeEncoder::into_solver requires check_sidecars before building a solver"
                 );
             }
             SidecarChecks::Failed => {
-                bail!("InferenceProblemEncoder::into_solver requires sidecar checks to succeed");
+                bail!("WildTypeEncoder::into_solver requires sidecar checks to succeed");
             }
             SidecarChecks::Passed => {}
         }
@@ -236,7 +302,7 @@ impl InferenceProblemEncoder {
             bail!("SoftConstraintStrategy::FORBIDDEN rejects problems that contain SoftConstraint");
         }
         let Some(extensions) = self.extensions.take() else {
-            bail!("InferenceProblemEncoder::into_solver can only be called once after prepare");
+            bail!("WildTypeEncoder::into_solver can only be called once after prepare");
         };
         let mut solver = Solver::new(strategy, extensions)?;
         self.assert_into(&mut solver)?;
@@ -265,17 +331,6 @@ impl InferenceProblemEncoder {
             .collect()
     }
 
-    /// Retrieve the update function definition of the given variable.
-    ///
-    /// # Panics
-    ///
-    /// Fails if the variable is not valid in this [`InferenceProblemEncoder`].
-    pub fn update_function(&self, variable: VariableId) -> &UpdateFunctionDefinition {
-        self.update_functions
-            .get(&variable)
-            .unwrap_or_else(|| panic!("Variable `{variable:?}` not found."))
-    }
-
     /// Retrieve a set of names of all fn declaration that are valid uninterpreted update
     /// functions.
     ///
@@ -288,68 +343,5 @@ impl InferenceProblemEncoder {
             .filter_map(|func| func.as_uninterpreted())
             .map(|func| func.name())
             .collect()
-    }
-
-    /// Retrieve the atom encoding the value of a particular variable in the given `state`.
-    pub fn state_atom(&self, state: &str, variable: VariableId) -> &TypedAst {
-        let atoms = self
-            .state_atoms
-            .get(state)
-            .unwrap_or_else(|| panic!("Unknown state `{state}`."));
-        atoms
-            .get(&variable)
-            .unwrap_or_else(|| panic!("Unknown variable `{variable:?}`."))
-    }
-
-    /// Create a function application that calls the update function of the given variable
-    /// on the provided arguments. The result can be either a function application if the
-    /// function is uninterpreted, or an explicit expression if the function is fully defined.
-    ///
-    /// # Panics
-    ///
-    /// If the number of arguments or argument types do not match what is expected for
-    /// the update function, or if the given variable does not exist at all.
-    pub fn mk_update_function_call(&self, variable: VariableId, args: &[TypedAst]) -> TypedAst {
-        let function = self.update_function(variable);
-
-        // Check that the type is correct.
-        let variable = &self.problem[variable];
-        assert_eq!(
-            variable.regulators.len(),
-            args.len(),
-            "Expected {} arguments, but got {}.",
-            variable.regulators.len(),
-            args.len()
-        );
-        for (arg, var) in args.iter().zip(variable.regulators.iter()) {
-            assert_eq!(
-                arg.sort_kind(),
-                self.problem[*var].sort_kind(),
-                "Expected variable {var:?} to have type `{:?}`.",
-                arg.sort_kind()
-            );
-        }
-
-        // Make the function call and wrap it into `TypedAst`.
-        match function {
-            UpdateFunctionDefinition::Uninterpreted(declaration) => TypedAst::cast_dynamic(
-                variable.ast_type(),
-                declaration.apply(&args.iter().dyn_vec()),
-            ),
-            UpdateFunctionDefinition::FullySpecified(expression) => {
-                let substitutions = Iterator::zip(variable.regulators.iter(), args.iter())
-                    .map(|(var, ast)| {
-                        let ast: Bool = match ast {
-                            // For `Int` variables, require them to be non-zero:
-                            TypedAst::Int(value) => value.ge(Int::from_u64(1)),
-                            // For `Bool` variables, just use them directly:
-                            TypedAst::Bool(value) => value.clone(),
-                        };
-                        (*var, ast)
-                    })
-                    .collect::<HashMap<_, _>>();
-                TypedAst::from_fn_update(expression, &substitutions)
-            }
-        }
     }
 }

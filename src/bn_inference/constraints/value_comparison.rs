@@ -1,7 +1,7 @@
 use crate::bn_inference::constraints::{ConstraintStrings, check_variable_domain};
 use crate::bn_inference::constraints::{check_state_exists, check_variable_exists, sorted_map};
 use crate::bn_inference::impl_simple_as_inference_constraint;
-use crate::bn_inference::{InferenceProblem, InferenceProblemEncoder, SimpleInferenceConstraint};
+use crate::bn_inference::{Encoder, InferenceProblem, SimpleInferenceConstraint};
 use crate::smt_solver::{AstType, TypedAst};
 use anyhow::anyhow;
 use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation, VariableId};
@@ -69,7 +69,7 @@ impl ComparedValue {
     /// to integers if necessary, but otherwise preserving type safety.
     pub fn as_ast(
         &self,
-        encoder: &InferenceProblemEncoder,
+        encoder: &dyn Encoder,
         my_type: AstType,
         other_type: AstType,
     ) -> Result<TypedAst, anyhow::Error> {
@@ -93,7 +93,7 @@ impl ComparedValue {
                         "Invalid comparison: `{self}` has type `{my_type}`, but need to be `{other_type}`."
                     );
                 }
-                let args = encoder.problem[*variable]
+                let args = encoder.problem()[*variable]
                     .regulators_iter()
                     .map(|regulator| encoder.state_atom(state, regulator).clone())
                     .collect::<Vec<_>>();
@@ -290,9 +290,9 @@ impl SimpleInferenceConstraint for ValueComparison {
         Ok(())
     }
 
-    fn mk_assertion(&self, encoder: &InferenceProblemEncoder) -> Result<Bool, anyhow::Error> {
-        let left_type = self.left.get_ast_type(&encoder.problem);
-        let right_type = self.right.get_ast_type(&encoder.problem);
+    fn mk_assertion(&self, encoder: &dyn Encoder) -> Result<Bool, anyhow::Error> {
+        let left_type = self.left.get_ast_type(encoder.problem());
+        let right_type = self.right.get_ast_type(encoder.problem());
 
         let left_ast = self.left.as_ast(encoder, left_type, right_type)?;
         let right_ast = self.right.as_ast(encoder, right_type, left_type)?;

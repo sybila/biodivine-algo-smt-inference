@@ -2,7 +2,8 @@ mod inference_problem;
 pub use inference_problem::InferenceProblem;
 
 pub(crate) mod encoding;
-pub use encoding::InferenceProblemEncoder;
+pub use encoding::Encoder;
+pub use encoding::WildTypeEncoder;
 
 mod inference_constraint;
 pub use inference_constraint::DynInferenceConstraint;
