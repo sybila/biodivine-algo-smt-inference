@@ -185,11 +185,11 @@ impl ProblemEncoder {
         }
 
         // Declare domains for inferred `Int` perturbation atoms:
-        for symbols in encoder.perturbation_symbols.values() {
-            for (element, symbols) in symbols {
+        for pert_symbols in encoder.perturbation_symbols.values() {
+            for (element, pert_symbol) in pert_symbols {
                 let var_data = &encoder.problem[element.value_variable()];
                 if var_data.is_int()
-                    && let Some(atom) = &symbols.atom
+                    && let Some(atom) = &pert_symbol.atom
                 {
                     let func = atom.as_dyn_ref().decl();
                     bounded_int_ext.declare_int(&func, Some(var_data.domain))?;
@@ -341,8 +341,11 @@ impl ProblemEncoder {
             encoders.insert(name, encoder);
         }
 
+        // TODO: perhaps group constraints by perturbation, and assert them in one go?
+        //       That would allow for reusing the same perturbation encoder for multiple constraints.
         for (constraint, perturbation) in self.problem.constraints() {
             if let Some(name) = perturbation {
+                // Prepare a temporary encoder for this perturbation, which is applied on top of the wild-type encoding.
                 let perturbation_encoder = encoders
                     .get(name)
                     .expect("Correctness violation: Unknown perturbation.");
@@ -392,6 +395,7 @@ impl ProblemEncoder {
     }
 
     /// Boolean constant that is true when the candidate `element` is perturbed in `perturbation`.
+    /// Only relevant for candidate perturbations.
     ///
     /// Returns `None` for elements that must be perturbed, unlisted elements, and unknown
     /// perturbations.
@@ -415,8 +419,7 @@ impl ProblemEncoder {
     /// `perturbation_{name}_selector_{v}`. Regulation ones use
     /// `perturbation_{name}_regulation_value_{r}_{t}` and
     /// `perturbation_{name}_regulation_selector_{r}_{t}`. Here `name` is the declared
-    /// perturbation name, and `v`, `r`, `t` are `VariableId::to_index()`. The `perturbation_`
-    /// prefix avoids collisions with `state_*` and `update_*`.
+    /// perturbation name, and `v`, `r`, `t` are `VariableId::to_index()`.
     fn mk_perturbation_symbols(
         problem: &InferenceProblem,
     ) -> BTreeMap<String, BTreeMap<PerturbedElement, PerturbationSymbol>> {

@@ -24,9 +24,9 @@ pub struct InferenceProblem {
     /// Collection of "named states" that can be referenced by inference constraints
     /// to assert model properties.
     declared_abstract_states: BTreeSet<String>,
-    /// Named perturbations. Each map fixes selected elements (variable outputs, or one regulator
-    /// argument of one update function) to a constant or inferred value while a constraint that
-    /// names the perturbation is encoded. Candidates are perturbed only if the solver decides so.
+    /// Named perturbations. Each map fixes selected elements (variable outputs, or a regulator
+    /// argument of an update function) to a constant or inferred value. Some perturbations may
+    /// be candidates: the solver decides whether to apply them.
     declared_perturbations: BTreeMap<String, BTreeMap<PerturbedElement, PerturbationEntry>>,
     /// Constraints that the inferred model must satisfy, each with an optional perturbation name.
     ///
@@ -249,8 +249,7 @@ impl InferenceProblem {
     /// `perturbation` maps perturbed elements (a variable's update output, or one regulator
     /// argument of one update function) to the replacement value, and whether the replacement
     /// is always applied or only if the solver chooses it. An empty map is valid. Elements and
-    /// fixed values are checked by [`Self::validate_perturbations`], which
-    /// [`ProblemEncoder::prepare`](crate::bn_inference::ProblemEncoder::prepare) calls.
+    /// fixed values have to be checked by [`Self::validate_perturbations`].
     pub fn declare_perturbation(
         &mut self,
         name: &str,

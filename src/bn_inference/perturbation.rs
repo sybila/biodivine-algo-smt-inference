@@ -5,13 +5,10 @@ use std::str::FromStr;
 /// What a perturbation entry perturbs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PerturbedElement {
-    /// The output of the variable's update function is replaced by the value
-    /// (`perturbation : <name> : <must|may> : variable : <variable> : <value>` in the input).
+    /// The output of the variable's update function is replaced by the value.
     Variable(VariableId),
-    /// The `regulator` argument of the `target` update function is replaced by the value
-    /// (`perturbation : <name> : <must|may> : regulation : <regulator> : <target> : <value>` in
-    /// the input).
-    /// Other readers of `regulator` are unchanged.
+    /// The `regulator` argument of the `target` update function is replaced by the value.
+    /// Other readers of `regulator` are unchanged by this.
     Regulation {
         regulator: VariableId,
         target: VariableId,
@@ -30,9 +27,7 @@ impl PerturbedElement {
 
     /// Human-readable name: `a` for a variable and `a -> b` for a regulation.
     ///
-    /// # Panics
-    ///
-    /// The variables must exist in `problem`.
+    /// Panics if the element does not exist in `problem`.
     pub fn name(&self, problem: &InferenceProblem) -> String {
         match self {
             PerturbedElement::Variable(variable) => problem[*variable].name.clone(),
@@ -73,11 +68,10 @@ impl FromStr for PerturbationValue {
 /// Perturbation mode: a given perturbation either `must` or `may` perturb an element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PerturbationMode {
-    /// The element must be perturbed (`perturbation : <name> : must : …` in the input).
+    /// The element must be affected by the perturbation.
     Must,
-    /// The element may be perturbed, and the solver decides whether it is
-    /// (`perturbation : <name> : may : …` in the input). All constraints under the same
-    /// perturbation share the decision.
+    /// The element may be affected by the perturbation, and the solver decides whether it is.
+    /// All constraints under the same perturbation share the decision.
     May,
 }
 

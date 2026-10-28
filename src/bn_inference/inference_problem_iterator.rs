@@ -81,9 +81,8 @@ pub enum BlockingAtom {
     /// is perturbed. A fixed value that must be perturbed is never blocked.
     PerturbationVariable(String, String),
 
-    /// Block how a perturbation perturbs one regulation
-    /// (represented as `@perturbation/regulator->target`). Same rules as
-    /// [`BlockingAtom::PerturbationVariable`].
+    /// Block how a perturbation perturbs one regulation (represented as `@perturbation/regulator->target`).
+    /// Same rules as for [`BlockingAtom::PerturbationVariable`].
     PerturbationRegulation(String, String, String),
 }
 

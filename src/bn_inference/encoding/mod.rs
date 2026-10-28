@@ -18,10 +18,9 @@ pub(crate) use sidecar::SidecarQuery;
 
 /// Encoding methods constraints use while building assertions.
 ///
-/// [`ProblemEncoder`] implements the unperturbed ("wild type") encoding. A proxy implementor can
-/// change the encoding.
-/// For example, [`PerturbationEncoder`] does this for a permanent perturbation: perturbed variables
-/// evaluate to a constant.
+/// [`ProblemEncoder`] implements the unperturbed ("wild type") encoding. A proxy implementor
+/// can change the encoding. For example, [`PerturbationEncoder`] does this for a permanent
+/// perturbation: perturbed variables evaluate to a constant.
 pub trait Encoder {
     /// The [`InferenceProblem`] being encoded.
     fn problem(&self) -> &InferenceProblem;
@@ -83,11 +82,10 @@ pub struct ProblemEncoder {
     extensions: Option<Vec<DynSolverExtension>>,
     /// Sidecar checks queued by [`Self::prepare`]. [`Self::into_solver`] requires [`SidecarChecks::Passed`].
     sidecars: SidecarChecks,
-    /// SMT constants of each perturbed element, per declared perturbation
-    /// ([`PerturbationSymbol`]: inferred-value atom and optional candidate selector).
-    /// These must exist before the [`Solver`](crate::smt_solver::Solver) so their domains can be
-    /// declared, and they must outlive every short-lived [`PerturbationEncoder`] that
-    /// references them.
+    /// SMT symbols for each perturbed element, per declared perturbation ([`PerturbationSymbol`] has
+    /// the inferred-value atom and optional candidate selector).
+    /// These must exist before the `Solver` so their domains can be declared, and they must outlive
+    /// every short-lived [`PerturbationEncoder`] that references them.
     perturbation_symbols: BTreeMap<String, BTreeMap<PerturbedElement, PerturbationSymbol>>,
 }
 
@@ -107,13 +105,12 @@ pub(crate) struct PerturbationSymbol {
 /// replaces regulator arguments of certain update functions with a value (regulation
 /// perturbation, e.g., an edge knockout).
 ///
-/// A fixed value becomes a constant. An inferred value becomes a free SMT symbol (atom)
+/// A fixed value becomes a constant. A symbolic value (`?`) becomes a free SMT symbol (atom)
 /// owned by the [`ProblemEncoder`] and shared by all constraints under the same perturbation.
 ///
-/// A candidate becomes `ite(selector, clamp, wild-type update)`, where the selector is a
-/// Boolean constant also owned by the [`ProblemEncoder`]. Symbolic states are shared with the
-/// wild type, so the perturbation only changes calls to an update function. Unlisted variables
-/// fall back to the wild-type update.
+/// A candidate perturbation entry becomes `ite(selector, value, wild-type update)`, where the
+/// selector is a Boolean constant also owned by the [`ProblemEncoder`]. Symbolic states are shared
+/// with the wild type, so the perturbation only changes calls to an update function.
 ///
 /// A perturbed regulation `r -> t` replaces the `r` argument of every `f_t` call with the
 /// value (or `ite(selector, value, argument)` for a candidate) before the call is built. Other
