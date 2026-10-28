@@ -569,98 +569,126 @@ impl InferenceProblem {
         Ok(())
     }
 
-    /// Read `perturbation : declare` names and entries, then the `perturbation : candidate`,
-    /// `perturbation : regulation`, and `perturbation : regulation_candidate` entries of the
-    /// declared perturbations.
+    /// Read the perturbation names from `perturbation : declare`, then the entries of each
+    /// name from `perturbation : <name> : <must|may> : <variable|regulation> : …`.
     fn initialize_perturbation_declarations(
         &mut self,
         annotation: &ModelAnnotation,
     ) -> Result<(), anyhow::Error> {
-        let section = |key: &'static str| [ConstraintStrings::PERTURBATION, key];
-        let declare = section(ConstraintStrings::DECLARE);
-        let names = annotation
-            .get_value(&declare)
+        let Some(root) = annotation.get_child(&[ConstraintStrings::PERTURBATION]) else {
+            return Ok(());
+        };
+        if let Some(value) = root.value() {
+            anyhow::bail!(
+                "Unexpected value `{value}` in `perturbation`; expected `perturbation : declare : <name>` or `perturbation : <name> : …`"
+            );
+        }
+
+        let names = root
+            .get_value(&[ConstraintStrings::DECLARE])
             .map(|it| it.lines().collect::<Vec<_>>())
             .unwrap_or_default();
-
-        // The other sections can only extend a declared perturbation.
-        let extensions = [
-            ConstraintStrings::CANDIDATE,
-            ConstraintStrings::REGULATION,
-            ConstraintStrings::REGULATION_CANDIDATE,
-        ];
-        for key in extensions {
-            let Some(node) = annotation.get_child(&section(key)) else {
-                continue;
-            };
-            let mut used_names = node.children().keys().cloned().collect::<BTreeSet<_>>();
-            used_names.extend(
-                node.value()
-                    .into_iter()
-                    .flat_map(|v| v.lines().map(String::from)),
+        if names.contains(&ConstraintStrings::DECLARE) {
+            anyhow::bail!("Perturbation name `declare` is reserved");
+        }
+        if let Some(declare) = root.get_child(&[ConstraintStrings::DECLARE])
+            && let Some(name) = sorted_map(declare.children()).into_keys().next()
+        {
+            anyhow::bail!(
+                "`perturbation : declare : {name}` takes no entries; list them as `perturbation : {name} : <must|may> : <variable|regulation> : …`"
             );
-            for name in used_names {
-                if !names.contains(&name.as_str()) {
-                    anyhow::bail!(
-                        "Perturbation `{name}` is used in `perturbation : {key}` but is not declared with `perturbation : declare : {name}`"
-                    );
-                }
+        }
+
+        for key in sorted_map(root.children()).into_keys() {
+            if key == ConstraintStrings::DECLARE || names.contains(&key.as_str()) {
+                continue;
             }
+            anyhow::bail!(
+                "`perturbation : {key}` is not a declared perturbation; declare it with `perturbation : declare : {key}`"
+            );
         }
 
         for name in names {
             let mut perturbation = BTreeMap::new();
-            let mut insert = |element: PerturbedElement,
-                              entry: PerturbationEntry,
-                              problem: &InferenceProblem|
-             -> Result<(), anyhow::Error> {
-                if perturbation.insert(element, entry).is_some() {
-                    anyhow::bail!(
-                        "`{}` in perturbation `{name}` is both declared and a candidate",
-                        element.name(problem)
-                    );
-                }
-                Ok(())
-            };
-
-            for (key, mode) in [
-                (ConstraintStrings::DECLARE, PerturbationMode::Must),
-                (ConstraintStrings::CANDIDATE, PerturbationMode::May),
-            ] {
-                let Some(entries) = annotation.get_child(&[section(key)[0], key, name]) else {
-                    continue;
-                };
-                for (variable, value) in self.parse_perturbation_entries(name, entries)? {
-                    let entry = PerturbationEntry { value, mode };
-                    insert(PerturbedElement::Variable(variable), entry, self)?;
-                }
+            if let Some(node) = root.get_child(&[name]) {
+                self.parse_perturbation(name, node, &mut perturbation)?;
             }
-
-            for (key, mode) in [
-                (ConstraintStrings::REGULATION, PerturbationMode::Must),
-                (
-                    ConstraintStrings::REGULATION_CANDIDATE,
-                    PerturbationMode::May,
-                ),
-            ] {
-                let Some(regulators) = annotation.get_child(&[section(key)[0], key, name]) else {
-                    continue;
-                };
-                for (regulator_name, targets) in sorted_map(regulators.children()) {
-                    let Some(regulator) = self.find_variable(regulator_name) else {
-                        anyhow::bail!(
-                            "Variable `{regulator_name}` in perturbation `{name}` does not exist"
-                        );
-                    };
-                    for (target, value) in self.parse_perturbation_entries(name, targets)? {
-                        let element = PerturbedElement::Regulation { regulator, target };
-                        insert(element, PerturbationEntry { value, mode }, self)?;
-                    }
-                }
-            }
-
             // A perturbation without entries is useless, but valid.
             self.declare_perturbation(name, perturbation)?;
+        }
+        Ok(())
+    }
+
+    /// Parse the `<must|may> : <variable|regulation> : …` entries of the perturbation `name`.
+    fn parse_perturbation(
+        &self,
+        name: &str,
+        node: &ModelAnnotation,
+        perturbation: &mut BTreeMap<PerturbedElement, PerturbationEntry>,
+    ) -> Result<(), anyhow::Error> {
+        if let Some(value) = node.value() {
+            anyhow::bail!(
+                "Unexpected value `{value}` in `perturbation : {name}`; expected `must` or `may`"
+            );
+        }
+        for (mode_key, mode_node) in sorted_map(node.children()) {
+            let mode = match mode_key.as_str() {
+                ConstraintStrings::MUST => PerturbationMode::Must,
+                ConstraintStrings::MAY => PerturbationMode::May,
+                other => anyhow::bail!(
+                    "Unknown key `{other}` in `perturbation : {name}`; expected `must` or `may`"
+                ),
+            };
+            if let Some(value) = mode_node.value() {
+                anyhow::bail!(
+                    "Unexpected value `{value}` in `perturbation : {name} : {mode_key}`; expected `variable` or `regulation`"
+                );
+            }
+            for (kind_key, kind_node) in sorted_map(mode_node.children()) {
+                let path = format!("perturbation : {name} : {mode_key} : {kind_key}");
+                if let Some(value) = kind_node.value() {
+                    anyhow::bail!(
+                        "Unexpected value `{value}` in `{path}`; a key and a value are expected"
+                    );
+                }
+                let mut insert = |element: PerturbedElement, value: PerturbationValue| {
+                    let entry = PerturbationEntry { value, mode };
+                    if perturbation.insert(element, entry).is_some() {
+                        anyhow::bail!(
+                            "`{}` in perturbation `{name}` is listed under both `must` and `may`",
+                            element.name(self)
+                        );
+                    }
+                    Ok(())
+                };
+                match kind_key.as_str() {
+                    ConstraintStrings::VARIABLE => {
+                        for (variable, value) in self.parse_perturbation_entries(name, kind_node)? {
+                            insert(PerturbedElement::Variable(variable), value)?;
+                        }
+                    }
+                    ConstraintStrings::REGULATION => {
+                        for (regulator_name, targets) in sorted_map(kind_node.children()) {
+                            let Some(regulator) = self.find_variable(regulator_name) else {
+                                anyhow::bail!(
+                                    "Variable `{regulator_name}` in perturbation `{name}` does not exist"
+                                );
+                            };
+                            if let Some(value) = targets.value() {
+                                anyhow::bail!(
+                                    "Regulation from `{regulator_name}` in `{path}` has value `{value}` but no target; use `{path} : <regulator> : <target> : <value>`"
+                                );
+                            }
+                            for (target, value) in self.parse_perturbation_entries(name, targets)? {
+                                insert(PerturbedElement::Regulation { regulator, target }, value)?;
+                            }
+                        }
+                    }
+                    other => anyhow::bail!(
+                        "Unknown key `{other}` in `perturbation : {name} : {mode_key}`; expected `variable` or `regulation`"
+                    ),
+                }
+            }
         }
         Ok(())
     }
@@ -676,6 +704,11 @@ impl InferenceProblem {
             let Some(variable) = self.find_variable(child_name) else {
                 anyhow::bail!("Variable `{child_name}` in perturbation `{name}` does not exist");
             };
+            if !child_annotation.children().is_empty() {
+                anyhow::bail!(
+                    "Variable `{child_name}` in perturbation `{name}` has more keys than expected; a regulation is listed under `regulation`"
+                );
+            }
             let value = child_annotation.value().cloned().unwrap_or_default();
             let Ok(value) = value.parse::<PerturbationValue>() else {
                 anyhow::bail!(

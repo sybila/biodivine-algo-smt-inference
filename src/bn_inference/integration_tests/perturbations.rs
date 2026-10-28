@@ -3,8 +3,8 @@ use crate::bn_inference::integration_tests::{
     for_each_monotonicity_encoding, prepare_solver_for_exact,
 };
 use crate::bn_inference::{
-    BlockingAtom, InferenceProblem, InferenceProblemIterator, PerturbationEntry, PerturbationMode,
-    PerturbationValue, PerturbedElement, ProblemEncoder,
+    BlockingAtom, InferenceProblem, InferenceProblemIterator, PerturbationEntry, PerturbationValue,
+    PerturbedElement, ProblemEncoder,
 };
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation, RegulatoryGraph};
@@ -63,80 +63,245 @@ fn enumerate_values_with(
     Ok(result)
 }
 
-/// `declare` lines map `?` to inferred values and numeric literals to fixed perturbation entries.
+/// Negative feedback loop. The regulations force `b = a` and `a = !b`, so the wild type has
+/// no fixed point.
+const NEGATIVE_LOOP: &str = r#"
+a -> b
+b -| a
+"#;
+
+/// Positive feedback loop. The regulations force `b = a` and `a = b`, so the wild type has
+/// the fixed points `00` and `11`.
+const POSITIVE_LOOP: &str = r#"
+a -> b
+b -> a
+"#;
+
+/// Count the models unique in `projection`.
+fn count_solutions(
+    problem: InferenceProblem,
+    projection: &[BlockingAtom],
+) -> Result<usize, anyhow::Error> {
+    let (encoder, solver) =
+        prepare_solver_for_exact(problem, true, MonotonicityEncoding::InstantiatedEager)?;
+    let mut count = 0;
+    for model in InferenceProblemIterator::new(&encoder, solver, projection)? {
+        model?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+/// Parse the model and run [`ProblemEncoder::prepare`], which validates perturbations.
+fn prepare_from_aeon(model: &str) -> Result<ProblemEncoder, anyhow::Error> {
+    ProblemEncoder::prepare(
+        problem_from_aeon(model)?,
+        true,
+        MonotonicityEncoding::InstantiatedEager,
+        true,
+    )
+}
+
+// Parsing and validation.
+
+/// `perturbation : <name> : <must|may> : <variable|regulation> : …` is parsed for every mode
+/// and kind, and a declared name without entries is valid.
 #[test]
-fn parse_inferred_and_fixed_values() -> Result<(), anyhow::Error> {
+fn parse_unified_layout() -> Result<(), anyhow::Error> {
     let model = format!(
         "{COMPLETE_NETWORK}
 #! perturbation : declare : ctrl
-#! perturbation : declare : ctrl : a : ?
-#! perturbation : declare : ctrl : b : 0
+#! perturbation : declare : empty
+#! perturbation : ctrl : must : variable : a : 1
+#! perturbation : ctrl : may : variable : b : ?
+#! perturbation : ctrl : must : regulation : a : b : 0
+#! perturbation : ctrl : may : regulation : b : a : ?
 "
     );
     let problem = problem_from_aeon(&model)?;
     let a = problem.find_variable("a").unwrap();
     let b = problem.find_variable("b").unwrap();
-    let entries = problem.get_perturbation("ctrl").unwrap();
-    assert_eq!(
-        entries[&PerturbedElement::Variable(a)],
-        PerturbationEntry::must(PerturbationValue::Inferred)
-    );
-    assert_eq!(
-        entries[&PerturbedElement::Variable(b)],
-        PerturbationEntry::must(PerturbationValue::Fixed(0))
-    );
+    let expected = BTreeMap::from([
+        (
+            PerturbedElement::Variable(a),
+            PerturbationEntry::must(PerturbationValue::Fixed(1)),
+        ),
+        (
+            PerturbedElement::Variable(b),
+            PerturbationEntry::may(PerturbationValue::Inferred),
+        ),
+        (
+            PerturbedElement::Regulation {
+                regulator: a,
+                target: b,
+            },
+            PerturbationEntry::must(PerturbationValue::Fixed(0)),
+        ),
+        (
+            PerturbedElement::Regulation {
+                regulator: b,
+                target: a,
+            },
+            PerturbationEntry::may(PerturbationValue::Inferred),
+        ),
+    ]);
+    assert_eq!(problem.get_perturbation("ctrl"), Some(&expected));
+    assert_eq!(problem.get_perturbation("empty"), Some(&BTreeMap::new()));
     Ok(())
 }
 
-/// Malformed perturbation values and unknown variable names are rejected when parsing the model.
+/// Malformed annotations are rejected while parsing, with a message that names the problem.
 #[test]
-fn parse_rejects_malformed_values() {
-    for (value, message) in [
-        ("??", "is not a number or `?`"),
-        ("-1", "is not a number or `?`"),
-        ("?x", "is not a number or `?`"),
+fn parse_rejects_malformed_perturbations() {
+    for (lines, message) in [
+        // Names.
+        (
+            "#! perturbation : declare : ctrl
+#! perturbation : declare : ctrl",
+            "is declared more than once",
+        ),
+        (
+            "#! perturbation : declare : declare",
+            "Perturbation name `declare` is reserved",
+        ),
+        (
+            "#! perturbation : declare : ctrl
+#! perturbation : declare : ctrl : a : 1",
+            "`perturbation : declare : ctrl` takes no entries",
+        ),
+        (
+            "#! perturbation : declare : ctrl
+#! perturbation : other : must : variable : a : 1",
+            "`perturbation : other` is not a declared perturbation",
+        ),
+        // Keys and values at the wrong level.
+        (
+            "#! perturbation : declare : ctrl
+#! perturbation : ctrl : always : variable : a : 1",
+            "Unknown key `always` in `perturbation : ctrl`; expected `must` or `may`",
+        ),
+        (
+            "#! perturbation : declare : ctrl
+#! perturbation : ctrl : must : var : a : 1",
+            "Unknown key `var` in `perturbation : ctrl : must`; expected `variable` or `regulation`",
+        ),
+        (
+            "#! perturbation : declare : ctrl
+#! perturbation : ctrl : a",
+            "Unexpected value `a` in `perturbation : ctrl`",
+        ),
+        (
+            "#! perturbation : declare : ctrl
+#! perturbation : ctrl : must : a",
+            "Unexpected value `a` in `perturbation : ctrl : must`",
+        ),
+        (
+            "#! perturbation : declare : ctrl
+#! perturbation : ctrl : must : variable : a",
+            "Unexpected value `a` in `perturbation : ctrl : must : variable`",
+        ),
+        (
+            "#! perturbation : declare : ctrl
+#! perturbation : ctrl : must : regulation : a : 1",
+            "has value `1` but no target",
+        ),
+        (
+            "#! perturbation : declare : ctrl
+#! perturbation : ctrl : must : variable : a : b : 1",
+            "a regulation is listed under `regulation`",
+        ),
+        // Entries.
+        (
+            "#! perturbation : declare : ctrl
+#! perturbation : ctrl : must : variable : c : 1",
+            "Variable `c` in perturbation `ctrl` does not exist",
+        ),
+        (
+            "#! perturbation : declare : ctrl
+#! perturbation : ctrl : must : regulation : c : b : 1",
+            "Variable `c` in perturbation `ctrl` does not exist",
+        ),
+        (
+            "#! perturbation : declare : ctrl
+#! perturbation : ctrl : must : regulation : a : c : 1",
+            "Variable `c` in perturbation `ctrl` does not exist",
+        ),
+        (
+            "#! perturbation : declare : ctrl
+#! perturbation : ctrl : must : variable : a : ??",
+            "is not a number or `?`",
+        ),
+        (
+            "#! perturbation : declare : ctrl
+#! perturbation : ctrl : must : variable : a : -1",
+            "is not a number or `?`",
+        ),
+        (
+            "#! perturbation : declare : ctrl
+#! perturbation : ctrl : must : variable : a : ?x",
+            "is not a number or `?`",
+        ),
+        (
+            "#! perturbation : declare : ctrl
+#! perturbation : ctrl : must : variable : a : 1
+#! perturbation : ctrl : may : variable : a : 0",
+            "is listed under both `must` and `may`",
+        ),
     ] {
-        let model = format!(
-            "{COMPLETE_NETWORK}
-#! perturbation : declare : ctrl
-#! perturbation : declare : ctrl : a : {value}
-"
-        );
+        let model = format!("{COMPLETE_NETWORK}\n{lines}\n");
         let Err(err) = problem_from_aeon(&model) else {
-            panic!("Value `{value}` must be rejected.");
+            panic!("Input must be rejected:\n{lines}");
+        };
+        assert!(err.to_string().contains(message), "{err}");
+    }
+}
+
+/// `prepare` validates parsed and programmatic perturbations against the network: domains,
+/// existing regulations, and regulations that the perturbed output of their target overrides.
+#[test]
+fn prepare_rejects_invalid_perturbations() -> Result<(), anyhow::Error> {
+    for (lines, message) in [
+        (
+            "#! perturbation : declare : ctrl
+#! perturbation : ctrl : must : variable : a : 2",
+            "is out of bounds",
+        ),
+        (
+            "#! perturbation : declare : ctrl
+#! perturbation : ctrl : must : regulation : a : b : 2",
+            "is out of bounds",
+        ),
+        (
+            "#! perturbation : declare : ctrl
+#! perturbation : ctrl : must : regulation : a : a : 1",
+            "is not a regulation of the network",
+        ),
+        (
+            "#! perturbation : declare : ctrl
+#! perturbation : ctrl : must : variable : b : 1
+#! perturbation : ctrl : must : regulation : a : b : 1",
+            "has no effect, because `b` must be perturbed",
+        ),
+    ] {
+        let model = format!("{NEGATIVE_LOOP}\n{lines}\n");
+        let Err(err) = prepare_from_aeon(&model) else {
+            panic!("Input must be rejected:\n{lines}");
         };
         assert!(err.to_string().contains(message), "{err}");
     }
 
+    // A candidate target is allowed: when it stays unperturbed, its update sees the regulation.
     let model = format!(
-        "{COMPLETE_NETWORK}
+        "{NEGATIVE_LOOP}
 #! perturbation : declare : ctrl
-#! perturbation : declare : ctrl : c : ?
+#! perturbation : ctrl : may : variable : b : 1
+#! perturbation : ctrl : must : regulation : a : b : 1
 "
     );
-    let Err(err) = problem_from_aeon(&model) else {
-        panic!("Unknown variable must be rejected.");
-    };
-    assert!(err.to_string().contains("does not exist"), "{err}");
-}
+    prepare_from_aeon(&model)?;
 
-/// Declaring the same perturbation name twice returns an error.
-#[test]
-fn declare_rejects_duplicate_perturbation() -> Result<(), anyhow::Error> {
-    let mut problem = problem_from_aeon(COMPLETE_NETWORK)?;
-    problem.declare_perturbation("ctrl", BTreeMap::new())?;
-    let err = problem
-        .declare_perturbation("ctrl", BTreeMap::new())
-        .unwrap_err();
-    assert!(err.to_string().contains("more than once"), "{err}");
-    Ok(())
-}
-
-/// `ProblemEncoder::prepare` rejects fixed perturbation values outside the variable domain.
-#[test]
-fn prepare_rejects_out_of_domain_fixed_value() -> Result<(), anyhow::Error> {
-    // Programmatic declarations skip the parser, so `prepare` must check domains.
-    let mut problem = problem_from_aeon(COMPLETE_NETWORK)?;
+    // Programmatic declarations skip the parser, so `prepare` must check them as well.
+    let mut problem = problem_from_aeon(NEGATIVE_LOOP)?;
     let a = problem.find_variable("a").unwrap();
     problem.declare_perturbation(
         "ctrl",
@@ -154,6 +319,44 @@ fn prepare_rejects_out_of_domain_fixed_value() -> Result<(), anyhow::Error> {
     Ok(())
 }
 
+/// `@…` projection strings parse to perturbation blocking atoms and validate against the
+/// listed variables and regulations.
+#[test]
+fn perturbation_blocking_atoms() -> Result<(), anyhow::Error> {
+    let atom = |input: &str| BlockingAtom::from_str(input);
+    assert_eq!(atom("@*/*")?, BlockingAtom::AllPerturbations);
+    assert_eq!(
+        atom("@ctrl/*")?,
+        BlockingAtom::Perturbation("ctrl".to_string())
+    );
+    assert_eq!(
+        atom("@ctrl/a")?,
+        BlockingAtom::PerturbationVariable("ctrl".to_string(), "a".to_string())
+    );
+    assert_eq!(
+        atom("@ctrl/a->b")?,
+        BlockingAtom::PerturbationRegulation("ctrl".to_string(), "a".to_string(), "b".to_string())
+    );
+    assert!(atom("@*/a").is_err());
+
+    let model = format!(
+        "{COMPLETE_NETWORK}
+#! perturbation : declare : ctrl
+#! perturbation : ctrl : must : variable : a : ?
+#! perturbation : ctrl : must : regulation : a : b : ?
+"
+    );
+    let problem = problem_from_aeon(&model)?;
+    atom("@ctrl/a")?.validate(&problem)?;
+    atom("@ctrl/a->b")?.validate(&problem)?;
+    for unlisted in ["@ctrl/b", "@ctrl/b->a", "@ctrl/a->c", "@other/*"] {
+        assert!(atom(unlisted)?.validate(&problem).is_err(), "{unlisted}");
+    }
+    Ok(())
+}
+
+// Solver behaviour.
+
 /// State observations under a perturbed fixed point force an inferred `?` value to a single bit.
 #[test]
 fn boolean_inferred_value_is_forced() -> Result<(), anyhow::Error> {
@@ -163,7 +366,7 @@ fn boolean_inferred_value_is_forced() -> Result<(), anyhow::Error> {
         "{COMPLETE_NETWORK}
 #! state : declare : s
 #! perturbation : declare : ctrl
-#! perturbation : declare : ctrl : a : ?
+#! perturbation : ctrl : must : variable : a : ?
 #! perturbed : ctrl : state : fixed_point : s :
 #! comparison : equal : `s/a` : 1 :
 "
@@ -184,7 +387,7 @@ fn boolean_inferred_value_enumerates_both_values() -> Result<(), anyhow::Error> 
         "{COMPLETE_NETWORK}
 #! state : declare : s
 #! perturbation : declare : ctrl
-#! perturbation : declare : ctrl : a : ?
+#! perturbation : ctrl : must : variable : a : ?
 #! perturbed : ctrl : state : fixed_point : s :
 "
     );
@@ -218,7 +421,7 @@ $b: a
 #! comparison : equal : `s/b` : 0 :
 #! comparison : equal : `$b/s` : 1 :
 #! perturbation : declare : ctrl
-#! perturbation : declare : ctrl : b : ?
+#! perturbation : ctrl : must : variable : b : ?
 #! perturbed : ctrl : state : fixed_point : s :
 "#;
     let values = enumerate_values(
@@ -261,148 +464,6 @@ fn multivalued_inferred_value_respects_domain() -> Result<(), anyhow::Error> {
     Ok(())
 }
 
-/// `@…` projection strings parse to perturbation blocking atoms and validate against the problem.
-#[test]
-fn perturbation_blocking_atoms() -> Result<(), anyhow::Error> {
-    assert_eq!(
-        BlockingAtom::from_str("@*/*")?,
-        BlockingAtom::AllPerturbations
-    );
-    assert_eq!(
-        BlockingAtom::from_str("@ctrl/*")?,
-        BlockingAtom::Perturbation("ctrl".to_string())
-    );
-    assert_eq!(
-        BlockingAtom::from_str("@ctrl/a")?,
-        BlockingAtom::PerturbationVariable("ctrl".to_string(), "a".to_string())
-    );
-    assert!(BlockingAtom::from_str("@*/a").is_err());
-
-    let model = format!(
-        "{COMPLETE_NETWORK}
-#! perturbation : declare : ctrl
-#! perturbation : declare : ctrl : a : ?
-"
-    );
-    let problem = problem_from_aeon(&model)?;
-    BlockingAtom::from_str("@ctrl/a")?.validate(&problem)?;
-    assert!(
-        BlockingAtom::from_str("@ctrl/b")?
-            .validate(&problem)
-            .is_err()
-    );
-    assert!(
-        BlockingAtom::from_str("@other/*")?
-            .validate(&problem)
-            .is_err()
-    );
-    Ok(())
-}
-
-/// Negative feedback loop. The regulations force `b = a` and `a = !b`, so the wild type has
-/// no fixed point.
-const NEGATIVE_LOOP: &str = r#"
-a -> b
-b -| a
-"#;
-
-/// Positive feedback loop. The regulations force `b = a` and `a = b`, so the wild type has
-/// the fixed points `00` and `11`.
-const POSITIVE_LOOP: &str = r#"
-a -> b
-b -> a
-"#;
-
-/// Count the models unique in `projection`.
-fn count_solutions(
-    problem: InferenceProblem,
-    projection: &[BlockingAtom],
-) -> Result<usize, anyhow::Error> {
-    let (encoder, solver) =
-        prepare_solver_for_exact(problem, true, MonotonicityEncoding::InstantiatedEager)?;
-    let mut count = 0;
-    for model in InferenceProblemIterator::new(&encoder, solver, projection)? {
-        model?;
-        count += 1;
-    }
-    Ok(count)
-}
-
-/// `candidate` lines use `May` mode; a perturbation may consist of candidates only.
-#[test]
-fn parse_candidates() -> Result<(), anyhow::Error> {
-    let model = format!(
-        "{COMPLETE_NETWORK}
-#! perturbation : declare : ctrl
-#! perturbation : declare : ctrl : b : 0
-#! perturbation : candidate : ctrl : a : ?
-"
-    );
-    let problem = problem_from_aeon(&model)?;
-    let a = problem.find_variable("a").unwrap();
-    let b = problem.find_variable("b").unwrap();
-    let entries = problem.get_perturbation("ctrl").unwrap();
-    assert_eq!(
-        entries[&PerturbedElement::Variable(a)].mode,
-        PerturbationMode::May
-    );
-    assert_eq!(
-        entries[&PerturbedElement::Variable(a)].value,
-        PerturbationValue::Inferred
-    );
-    assert_eq!(
-        entries[&PerturbedElement::Variable(b)],
-        PerturbationEntry::must(PerturbationValue::Fixed(0))
-    );
-
-    // A perturbation with only candidates is valid.
-    let model = format!(
-        "{COMPLETE_NETWORK}
-#! perturbation : declare : ctrl
-#! perturbation : candidate : ctrl : a : 1
-"
-    );
-    let problem = problem_from_aeon(&model)?;
-    assert_eq!(
-        problem.get_perturbation("ctrl").unwrap()[&PerturbedElement::Variable(a)],
-        PerturbationEntry::may(PerturbationValue::Fixed(1))
-    );
-    Ok(())
-}
-
-/// Undeclared perturbation, declare/candidate clash, unknown variable, and bad values are rejected.
-#[test]
-fn parse_rejects_malformed_candidates() {
-    for (lines, message) in [
-        (
-            "#! perturbation : candidate : ctrl : a : 1",
-            "is not declared with `perturbation : declare : ctrl`",
-        ),
-        (
-            "#! perturbation : declare : ctrl
-#! perturbation : declare : ctrl : a : 1
-#! perturbation : candidate : ctrl : a : 0",
-            "is both declared and a candidate",
-        ),
-        (
-            "#! perturbation : declare : ctrl
-#! perturbation : candidate : ctrl : c : 1",
-            "does not exist",
-        ),
-        (
-            "#! perturbation : declare : ctrl
-#! perturbation : candidate : ctrl : a : maybe",
-            "is not a number or `?`",
-        ),
-    ] {
-        let model = format!("{COMPLETE_NETWORK}\n{lines}\n");
-        let Err(err) = problem_from_aeon(&model) else {
-            panic!("Input must be rejected:\n{lines}");
-        };
-        assert!(err.to_string().contains(message), "{err}");
-    }
-}
-
 /// A fixed-value candidate must be activated when the wild type has no satisfying fixed point.
 #[test]
 fn fixed_candidate_must_be_perturbed() -> Result<(), anyhow::Error> {
@@ -412,7 +473,7 @@ fn fixed_candidate_must_be_perturbed() -> Result<(), anyhow::Error> {
         "{NEGATIVE_LOOP}
 #! state : declare : t
 #! perturbation : declare : ctrl
-#! perturbation : candidate : ctrl : a : 1
+#! perturbation : ctrl : may : variable : a : 1
 #! perturbed : ctrl : state : fixed_point : t :
 #! comparison : equal : `t/b` : 1 :
 "
@@ -425,7 +486,10 @@ fn fixed_candidate_must_be_perturbed() -> Result<(), anyhow::Error> {
     assert_eq!(values, vec![BTreeMap::from([("a".to_string(), Some(1))])]);
 
     // Fixing `a` to 0 gives `t[b] = 0` instead, and not perturbing it leaves no fixed point.
-    let model = model.replace("candidate : ctrl : a : 1", "candidate : ctrl : a : 0");
+    let model = model.replace(
+        "ctrl : may : variable : a : 1",
+        "ctrl : may : variable : a : 0",
+    );
     let values = enumerate_values(
         problem_from_aeon(&model)?,
         "ctrl",
@@ -443,7 +507,7 @@ fn inferred_candidate_must_be_perturbed() -> Result<(), anyhow::Error> {
         "{NEGATIVE_LOOP}
 #! state : declare : t
 #! perturbation : declare : ctrl
-#! perturbation : candidate : ctrl : a : ?
+#! perturbation : ctrl : may : variable : a : ?
 #! perturbed : ctrl : state : fixed_point : t :
 #! comparison : equal : `t/b` : 1 :
 "
@@ -465,7 +529,7 @@ fn candidate_must_stay_unperturbed() -> Result<(), anyhow::Error> {
         "{POSITIVE_LOOP}
 #! state : declare : t
 #! perturbation : declare : ctrl
-#! perturbation : candidate : ctrl : a : 0
+#! perturbation : ctrl : may : variable : a : 0
 #! perturbed : ctrl : state : fixed_point : t :
 #! comparison : equal : `t/a` : 1 :
 "
@@ -490,7 +554,7 @@ fn unperturbed_candidate_value_adds_no_duplicates() -> Result<(), anyhow::Error>
 #! state : declare : t
 #! state : declare : u
 #! perturbation : declare : ctrl
-#! perturbation : candidate : ctrl : a : ?
+#! perturbation : ctrl : may : variable : a : ?
 #! perturbed : ctrl : state : fixed_point : t :
 #! perturbed : ctrl : state : fixed_point : u :
 #! comparison : equal : `t/a` : 1 :
@@ -530,119 +594,11 @@ fn perturbed_candidate_adds_no_unused_function_points() -> Result<(), anyhow::Er
         count_solutions(problem_from_aeon(&model(perturbation))?, &projection)
     };
 
-    let perturbed = count("#! perturbation : declare : ctrl : a : 1")?;
+    let perturbed = count("#! perturbation : ctrl : must : variable : a : 1")?;
     let unperturbed = count("")?;
-    let candidate = count("#! perturbation : candidate : ctrl : a : 1")?;
+    let candidate = count("#! perturbation : ctrl : may : variable : a : 1")?;
     assert_eq!(candidate, perturbed + unperturbed);
     Ok(())
-}
-
-/// Parse the model and run [`ProblemEncoder::prepare`], which validates perturbations.
-fn prepare_from_aeon(model: &str) -> Result<ProblemEncoder, anyhow::Error> {
-    ProblemEncoder::prepare(
-        problem_from_aeon(model)?,
-        true,
-        MonotonicityEncoding::InstantiatedEager,
-        true,
-    )
-}
-
-/// `regulation` lines map to required and `regulation_candidate` lines to optional
-/// regulation perturbations, keyed by `(regulator, target)`.
-#[test]
-fn parse_regulations() -> Result<(), anyhow::Error> {
-    let model = format!(
-        "{COMPLETE_NETWORK}
-#! perturbation : declare : ctrl
-#! perturbation : regulation : ctrl : a : b : 0
-#! perturbation : regulation_candidate : ctrl : b : a : ?
-"
-    );
-    let problem = problem_from_aeon(&model)?;
-    let a = problem.find_variable("a").unwrap();
-    let b = problem.find_variable("b").unwrap();
-    let entries = problem.get_perturbation("ctrl").unwrap();
-    assert_eq!(
-        entries[&PerturbedElement::Regulation {
-            regulator: a,
-            target: b
-        }],
-        PerturbationEntry::must(PerturbationValue::Fixed(0))
-    );
-    assert_eq!(
-        entries[&PerturbedElement::Regulation {
-            regulator: b,
-            target: a
-        }],
-        PerturbationEntry::may(PerturbationValue::Inferred)
-    );
-    assert_eq!(entries.len(), 2);
-    Ok(())
-}
-
-/// Invalid regulation perturbations fail either while parsing or in `prepare`.
-#[test]
-fn rejects_malformed_regulations() {
-    let network = "a -> b\nb -| a\n";
-    for (lines, message) in [
-        (
-            "#! perturbation : regulation : ctrl : a : b : 1",
-            "is not declared with `perturbation : declare : ctrl`",
-        ),
-        (
-            "#! perturbation : declare : ctrl
-#! perturbation : regulation : ctrl : a : b : 1
-#! perturbation : regulation_candidate : ctrl : a : b : 0",
-            "is both declared and a candidate",
-        ),
-        (
-            "#! perturbation : declare : ctrl
-#! perturbation : regulation : ctrl : c : b : 1",
-            "does not exist",
-        ),
-        (
-            "#! perturbation : declare : ctrl
-#! perturbation : regulation : ctrl : a : c : 1",
-            "does not exist",
-        ),
-        (
-            "#! perturbation : declare : ctrl
-#! perturbation : regulation : ctrl : a : b : x",
-            "is not a number or `?`",
-        ),
-        (
-            "#! perturbation : declare : ctrl
-#! perturbation : regulation : ctrl : a : a : 1",
-            "is not a regulation of the network",
-        ),
-        (
-            "#! perturbation : declare : ctrl
-#! perturbation : declare : ctrl : b : 1
-#! perturbation : regulation : ctrl : a : b : 1",
-            "has no effect, because `b` must be perturbed",
-        ),
-        (
-            "#! perturbation : declare : ctrl
-#! perturbation : regulation : ctrl : a : b : 2",
-            "is out of bounds",
-        ),
-    ] {
-        let model = format!("{network}\n{lines}\n");
-        let Err(err) = prepare_from_aeon(&model) else {
-            panic!("Input must be rejected:\n{lines}");
-        };
-        assert!(err.to_string().contains(message), "{err}");
-    }
-
-    // A candidate target is allowed: when it stays unperturbed, its update sees the regulation.
-    let model = format!(
-        "{network}
-#! perturbation : declare : ctrl
-#! perturbation : candidate : ctrl : b : 1
-#! perturbation : regulation : ctrl : a : b : 1
-"
-    );
-    prepare_from_aeon(&model).unwrap();
 }
 
 /// Negative loop: the wild type has no fixed point. Replacing `a` by 1 in `f_b` gives
@@ -660,7 +616,9 @@ fn regulation_knockout_creates_fixed_point() -> Result<(), anyhow::Error> {
         )
     };
     for_each_monotonicity_encoding(|encoding| {
-        let problem = problem_from_aeon(&model("#! perturbation : regulation : ctrl : a : b : 1"))?;
+        let problem = problem_from_aeon(&model(
+            "#! perturbation : ctrl : must : regulation : a : b : 1",
+        ))?;
         let (encoder, solver) = prepare_solver_for_exact(problem, true, encoding)?;
         let mut states = Vec::new();
         for model in InferenceProblemIterator::new(&encoder, solver, &[BlockingAtom::AllStates])? {
@@ -692,7 +650,7 @@ fn inferred_regulation_value_is_forced() -> Result<(), anyhow::Error> {
         "{NEGATIVE_LOOP}
 #! state : declare : t
 #! perturbation : declare : ctrl
-#! perturbation : regulation : ctrl : a : b : ?
+#! perturbation : ctrl : must : regulation : a : b : ?
 #! perturbed : ctrl : state : fixed_point : t :
 #! comparison : equal : `t/a` : 0 :
 "
@@ -719,7 +677,7 @@ fn regulation_candidate_must_be_perturbed() -> Result<(), anyhow::Error> {
         "{NEGATIVE_LOOP}
 #! state : declare : t
 #! perturbation : declare : ctrl
-#! perturbation : regulation_candidate : ctrl : a : b : 1
+#! perturbation : ctrl : may : regulation : a : b : 1
 #! perturbed : ctrl : state : fixed_point : t :
 "
     );
@@ -746,7 +704,7 @@ fn regulation_candidate_must_stay_unperturbed() -> Result<(), anyhow::Error> {
         "{POSITIVE_LOOP}
 #! state : declare : t
 #! perturbation : declare : ctrl
-#! perturbation : regulation_candidate : ctrl : a : b : 0
+#! perturbation : ctrl : may : regulation : a : b : 0
 #! perturbed : ctrl : state : fixed_point : t :
 #! comparison : equal : `t/b` : 1 :
 "
@@ -777,7 +735,7 @@ $b: a
 
 #! state : declare : t
 #! perturbation : declare : ctrl
-#! perturbation : regulation : ctrl : a : b : 1
+#! perturbation : ctrl : must : regulation : a : b : 1
 #! perturbed : ctrl : state : fixed_point : t :
 "#;
     let problem = problem_from_aeon(model)?;
@@ -824,33 +782,5 @@ fn multivalued_regulator_value_respects_domain() -> Result<(), anyhow::Error> {
         values.insert(encoder.decode_perturbation("ctrl", &model?)[&element]);
     }
     assert_eq!(values, BTreeSet::from([Some(1), Some(2), Some(3)]));
-    Ok(())
-}
-
-/// `@perturbation/regulator->target` parses and is validated against the listed regulations.
-#[test]
-fn regulation_blocking_atoms() -> Result<(), anyhow::Error> {
-    assert_eq!(
-        BlockingAtom::from_str("@ctrl/a->b")?,
-        BlockingAtom::PerturbationRegulation("ctrl".to_string(), "a".to_string(), "b".to_string())
-    );
-    let model = format!(
-        "{COMPLETE_NETWORK}
-#! perturbation : declare : ctrl
-#! perturbation : regulation : ctrl : a : b : ?
-"
-    );
-    let problem = problem_from_aeon(&model)?;
-    BlockingAtom::from_str("@ctrl/a->b")?.validate(&problem)?;
-    assert!(
-        BlockingAtom::from_str("@ctrl/b->a")?
-            .validate(&problem)
-            .is_err()
-    );
-    assert!(
-        BlockingAtom::from_str("@ctrl/a->c")?
-            .validate(&problem)
-            .is_err()
-    );
     Ok(())
 }

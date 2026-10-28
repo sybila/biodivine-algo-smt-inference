@@ -109,76 +109,25 @@ The compared values need to be enclosed in backticks (i.e, \`). In general, all 
 
 Note that for the whole states, the only supported comparisons are `equal` and `not-equal`, as there are multiple partial orders that we could consider to implement the remaining comparisons.
 
-**Perturbations** A perturbation is a named assignment of values to variables (an over-expression or a knockout). While a constraint is asserted under that name, the update function of each listed variable is replaced by its value. A value is either a specified constant, which must lie in the variable's domain, or `?`, which lets the solver infer it. An inferred value is chosen once per perturbation and ranges over the variable's domain, so all constraints under that perturbation see the same value. Symbolic states are shared with the unperturbed network, so a perturbation changes only constraints that evaluate update functions (fixed points, and comparisons that use `$variable/state` for a perturbed variable). A comparison of two state values is unchanged. Regulation constraints under a perturbation are currently not allowed.
+**Perturbations** A perturbation is a named system intervention that is applied to the constraints listed under `perturbed : <name>` (state comparisons, fixed points, and value comparisons, optionally with `weight` and `priority_class`). States are shared with the unperturbed network, so a perturbation only changes the update functions these constraints evaluate. The perturbation can modify (one or more of) either:
 
-Names are declared with `perturbation : declare`. A declaration with no assignments is valid. Declaring the same name twice is an error, as is an unknown variable or a value that is neither a number nor `?`.
+ - the output of a variable's update function (`variable`), modelling an over-expression or a knockout;
+ - one regulator inside the update function of one target (`regulation`), modelling the removal of a single interaction. Other readers of the regulator are unchanged.
 
-**Candidates** A variable listed under `perturbation : candidate` instead of `perturbation : declare` is a candidate: the solver decides whether the perturbation fixes it to its value. An unperturbed candidate keeps its update function. The value syntax is the same (`?` or a number). A perturbation with candidates thus describes a family of interventions: its declared variables are always perturbed, and any subset of its candidates is perturbed on top. The decision is shared by all constraints under that perturbation. A candidate needs its perturbation to be declared with `perturbation : declare : <name>`, and a variable cannot be both declared and a candidate of the same perturbation. *Smaller interventions are not preferred yet, so perturbing more candidates than necessary is a valid solution.*
-
-**Regulation perturbations** A regulation perturbation replaces one regulator by a value inside the update function of one target, which models removing or forcing a single interaction (for example, an edge knockout). Under the perturbation, `f_b(a, …)` is evaluated as `f_b(v, …)`, while other variables regulated by `a`, and the states themselves, are unchanged. Regulations are listed as `regulator : target : value` under `perturbation : regulation` (always perturbed) or `perturbation : regulation_candidate` (the solver decides), with the same value syntax as variables, checked against the regulator's domain. The regulation must exist in the network. A regulation perturbation of a target that the same perturbation always perturbs has no effect and is rejected; a candidate target is allowed. The wild-type regulation constraints (monotonicity, essentiality) still apply to the unchanged update function.
-
-`solver_prototype --print-perturbations` prints the value of each listed variable and regulation (as `a -> b = 0`) in every perturbation, and `unperturbed` for a candidate that the solution does not perturb. Known limitation: an inferred value that no constraint uses has no effect on the solution. An example is a perturbation without constraints that evaluate the perturbed variable's update function. Its printed value is arbitrary and can lie outside the variable's domain, and projecting onto it enumerates every choice. The same applies to a declared state that no constraint uses.
-
-Under `perturbed / <name>`, the solver reads state comparisons, fixed points, and value comparisons. Those accept `weight` and `priority_class` in the same way as the unperturbed forms. Full examples are `data/example_simple/perturbation-sat.aeon` and `data/example_simple/perturbation-unsat.aeon`.
+A perturbed element's value is specified as either a constant in the domain of the variable (or of the regulator), or `?` to let the solver infer a suitable perturbed value. Using `?`, we essentially let the solver compute a control strategy. Perturbation elements are also marked as `must` or `may`. Entries under `must` are always applied (e.g., perturbations used for inference). Entries under `may` are candidates: the solver decides whether to apply them, so a perturbation describes a family of interventions (allowing us to operate over many control strategies). Smaller interventions are not preferred yet, but we can add relevant constraints later. Inferred values and candidate decisions are shared by all constraints of the perturbation.
 
 ```
-# Over-express `a` to 1, and knock out `a` and `b`.
-
-#! perturbation : declare : p1
-#! perturbation : declare : p1 : a : 1
-
-#! perturbation : declare : p2
-#! perturbation : declare : p2 : a : 0
-#! perturbation : declare : p2 : b : 0
-
-# After p1, fix1 is a fixed point. After p2, fix2 is a fixed point.
-# This forces fix1[a]=1 and fix2[a]=fix2[b]=0.
-
-#! perturbed : p1 : state : fixed_point : fix1 :
-#! perturbed : p2 : state : fixed_point : fix2 :
-```
-
-```
-# Network `a -> b`, `b -| a`: a negative loop without a fixed point.
-# Find the value to fix `a` to so that `t` becomes a fixed point with `b` active.
-# The solver infers `a = 1`. See `data/example_simple/perturbation-inferred.aeon`
-# and its weighted variant `perturbation-inferred-weighted.aeon`.
-
-#! perturbation : declare : ctrl
-#! perturbation : declare : ctrl : a : ?
+#! perturbation : declare : ctrl                         # names, like states
+#! perturbation : ctrl : must : variable : a : 0         # f_a is replaced by 0
+#! perturbation : ctrl : must : variable : b : ?         # f_b is replaced by any value
+#! perturbation : ctrl : may : variable : c : ?          # f_c may be replaced by any value 
+#! perturbation : ctrl : must : regulation : d : e : 1   # inside f_e, d is replaced by 1
+#! perturbation : ctrl : may : regulation : e : d : ?    # inside f_d, e may be replaced by any value
 
 #! perturbed : ctrl : state : fixed_point : t :
-#! comparison : equal : `t/b` : 1 :
 ```
 
-```
-# Network `a -> b`, `c -> b`, `b -| a`, where the input `c` is inactive in the wild type.
-# Find the interventions on the candidates `a` (any value) and `c` (over-expression)
-# that make `t` a fixed point with `b` active. The solver finds four, for example
-# `a = 1, c = unperturbed`. See `data/example_simple/perturbation-candidate.aeon`.
-
-#! perturbation : declare : ctrl
-#! perturbation : candidate : ctrl : a : ?
-#! perturbation : candidate : ctrl : c : 1
-
-#! perturbed : ctrl : state : fixed_point : t :
-#! comparison : equal : `t/b` : 1 :
-#! comparison : equal : `$c/t` : 0 :
-```
-
-```
-# Network `a -> b`, `b -| a`: a negative loop without a fixed point.
-# Find the interactions to perturb (inside the target's update function) so that `t`
-# becomes a fixed point with `b` active. The solver finds four, for example
-# `a -> b = 1, b -> a = unperturbed`. See `data/example_simple/perturbation-regulation.aeon`.
-
-#! perturbation : declare : ctrl
-#! perturbation : regulation_candidate : ctrl : a : b : ?
-#! perturbation : regulation_candidate : ctrl : b : a : ?
-
-#! perturbed : ctrl : state : fixed_point : t :
-#! comparison : equal : `t/b` : 1 :
-```
+The parser rejects unknown keys, values outside the domain, regulations that do not exist, and the same element under both `must` and `may`. `--print-perturbations` prints each value (`a = 0`, `a -> b = 1`, or `unperturbed` for a candidate that is not applied). Known limitation: an inferred value or a state that no constraint uses is arbitrary (possibly outside its domain) and multiplies enumerated solutions. Examples are in `data/example_simple/perturbation-{sat,unsat,inferred,inferred-weighted,candidate,regulation}.aeon`.
 
 ### Enumeration of solutions
 

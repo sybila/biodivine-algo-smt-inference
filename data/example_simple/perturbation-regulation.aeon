@@ -11,8 +11,8 @@ b -| a
 #! state : declare : t
 
 #! perturbation : declare : ctrl
-#! perturbation : regulation_candidate : ctrl : a : b : ?
-#! perturbation : regulation_candidate : ctrl : b : a : ?
+#! perturbation : ctrl : may : regulation : a : b : ?
+#! perturbation : ctrl : may : regulation : b : a : ?
 
 #! perturbed : ctrl : state : fixed_point : t :
 #! comparison : equal : `t/b` : 1 :

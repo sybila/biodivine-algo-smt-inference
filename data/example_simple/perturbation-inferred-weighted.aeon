@@ -11,7 +11,7 @@ a -| c
 #! state : declare : t
 
 #! perturbation : declare : ctrl
-#! perturbation : declare : ctrl : a : ?
+#! perturbation : ctrl : must : variable : a : ?
 
 # After `ctrl`, `t` is a fixed point (hard): t[a] is the perturbed value, t[b] = t[a],
 # and t[c] = !t[a].

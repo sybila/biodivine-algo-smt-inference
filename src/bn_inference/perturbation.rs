@@ -6,10 +6,11 @@ use std::str::FromStr;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PerturbedElement {
     /// The output of the variable's update function is replaced by the value
-    /// (`perturbation : declare` / `perturbation : candidate` in the input).
+    /// (`perturbation : <name> : <must|may> : variable : <variable> : <value>` in the input).
     Variable(VariableId),
     /// The `regulator` argument of the `target` update function is replaced by the value
-    /// (`perturbation : regulation` / `perturbation : regulation_candidate` in the input).
+    /// (`perturbation : <name> : <must|may> : regulation : <regulator> : <target> : <value>` in
+    /// the input).
     /// Other readers of `regulator` are unchanged.
     Regulation {
         regulator: VariableId,
@@ -72,12 +73,11 @@ impl FromStr for PerturbationValue {
 /// Perturbation mode: a given perturbation either `must` or `may` perturb an element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PerturbationMode {
-    /// The element must be perturbed (`perturbation : declare` / `perturbation : regulation`
-    /// in the input).
+    /// The element must be perturbed (`perturbation : <name> : must : …` in the input).
     Must,
     /// The element may be perturbed, and the solver decides whether it is
-    /// (`perturbation : candidate` / `perturbation : regulation_candidate` in the input). All constraints under the same perturbation
-    /// share the decision.
+    /// (`perturbation : <name> : may : …` in the input). All constraints under the same
+    /// perturbation share the decision.
     May,
 }
 

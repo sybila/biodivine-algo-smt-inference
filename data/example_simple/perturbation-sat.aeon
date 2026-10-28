@@ -15,11 +15,11 @@ b -?? b
 # Define two perturbations, an over-expression of `a`, and a knockout of `a` and `b`.
 
 #! perturbation : declare : p1
-#! perturbation : declare : p1 : a : 1
+#! perturbation : p1 : must : variable : a : 1
 
 #! perturbation : declare : p2
-#! perturbation : declare : p2 : a : 0
-#! perturbation : declare : p2 : b : 0
+#! perturbation : p2 : must : variable : a : 0
+#! perturbation : p2 : must : variable : b : 0
 
 # Require that after p1, fix1 is still a fixed point, and after p2, fix2 is still a fixed point.
 # (this will effectively force fix1[a]=1 and fix2[a]=fix2[b]=0).

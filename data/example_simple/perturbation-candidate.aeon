@@ -12,8 +12,8 @@ b -| a
 #! comparison : equal : `$c/t` : 0 :
 
 #! perturbation : declare : ctrl
-#! perturbation : candidate : ctrl : a : ?
-#! perturbation : candidate : ctrl : c : 1
+#! perturbation : ctrl : may : variable : a : ?
+#! perturbation : ctrl : may : variable : c : 1
 
 #! perturbed : ctrl : state : fixed_point : t :
 #! comparison : equal : `t/b` : 1 :

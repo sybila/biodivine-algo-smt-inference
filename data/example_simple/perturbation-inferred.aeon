@@ -10,7 +10,7 @@ b -| a
 #! state : declare : t
 
 #! perturbation : declare : ctrl
-#! perturbation : declare : ctrl : a : ?
+#! perturbation : ctrl : must : variable : a : ?
 
 # After `ctrl`, `t` is a fixed point: t[a] is the perturbed value and t[b] = f_b(t[a]) = t[a].
 # Requiring t[b] = 1 then admits only the value 1 for `a`.
