@@ -1,4 +1,46 @@
+use crate::bn_inference::InferenceProblem;
+use biodivine_lib_param_bn::VariableId;
 use std::str::FromStr;
+
+/// What a perturbation entry perturbs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum PerturbedElement {
+    /// The output of the variable's update function is replaced by the value
+    /// (`perturbation : declare` / `perturbation : candidate` in the input).
+    Variable(VariableId),
+    /// The `regulator` argument of the `target` update function is replaced by the value
+    /// (`perturbation : regulation` / `perturbation : regulation_candidate` in the input).
+    /// Other readers of `regulator` are unchanged.
+    Regulation {
+        regulator: VariableId,
+        target: VariableId,
+    },
+}
+
+impl PerturbedElement {
+    /// The variable whose domain (and SMT type) the perturbation value has: the perturbed
+    /// variable, or the regulator of a perturbed regulation.
+    pub fn value_variable(&self) -> VariableId {
+        match self {
+            PerturbedElement::Variable(variable) => *variable,
+            PerturbedElement::Regulation { regulator, .. } => *regulator,
+        }
+    }
+
+    /// Human-readable name: `a` for a variable and `a -> b` for a regulation.
+    ///
+    /// # Panics
+    ///
+    /// The variables must exist in `problem`.
+    pub fn name(&self, problem: &InferenceProblem) -> String {
+        match self {
+            PerturbedElement::Variable(variable) => problem[*variable].name.clone(),
+            PerturbedElement::Regulation { regulator, target } => {
+                format!("{} -> {}", problem[*regulator].name, problem[*target].name)
+            }
+        }
+    }
+}
 
 /// Value that a perturbation fixes one variable to.
 /// Can be either a fixed constant value or an inferred value chosen by the solver.
@@ -27,18 +69,19 @@ impl FromStr for PerturbationValue {
     }
 }
 
-/// Perturbation mode: a given perturbation either `must` or `may` perturb a variable.
+/// Perturbation mode: a given perturbation either `must` or `may` perturb an element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PerturbationMode {
-    /// The variable must be perturbed (`perturbation : declare` in the input).
+    /// The element must be perturbed (`perturbation : declare` / `perturbation : regulation`
+    /// in the input).
     Must,
-    /// The variable may be perturbed, and the solver decides whether it is
-    /// (`perturbation : candidate` in the input). All constraints under the same perturbation
+    /// The element may be perturbed, and the solver decides whether it is
+    /// (`perturbation : candidate` / `perturbation : regulation_candidate` in the input). All constraints under the same perturbation
     /// share the decision.
     May,
 }
 
-/// A perturbation entry describes how a perturbation perturbs one listed variable.
+/// A perturbation entry describes how a perturbation perturbs one listed element.
 /// That includes the value to perturb to and the mode of perturbation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PerturbationEntry {
@@ -47,7 +90,7 @@ pub struct PerturbationEntry {
 }
 
 impl PerturbationEntry {
-    /// The variable must be fixed to `value`.
+    /// The element must be fixed to `value`.
     pub fn must(value: PerturbationValue) -> PerturbationEntry {
         PerturbationEntry {
             value,
@@ -55,7 +98,7 @@ impl PerturbationEntry {
         }
     }
 
-    /// The variable may be fixed to `value`, and the solver decides whether it is.
+    /// The element may be fixed to `value`, and the solver decides whether it is.
     pub fn may(value: PerturbationValue) -> PerturbationEntry {
         PerturbationEntry {
             value,

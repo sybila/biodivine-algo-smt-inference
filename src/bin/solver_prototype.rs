@@ -96,7 +96,7 @@ struct Arguments {
     /// `state/*` = all data in one state, `*/var` = all variable data across states,
     /// `state/var` = variable in state, `$var` = function of var, `@*/*` = all inferred
     /// perturbation values, `@p/*` = inferred values of perturbation `p`, `@p/var` = inferred
-    /// value of `var` in `p`).
+    /// value of `var` in `p`, `@p/r->t` = inferred value of regulation `r -> t` in `p`).
     #[clap(long, value_parser = parse_blocking_atom, default_values = ["*/*", "$*", "@*/*"])]
     projection: Vec<BlockingAtom>,
 }
@@ -181,9 +181,9 @@ fn print_solution_details(
             let values = encoder
                 .decode_perturbation(&perturbation, model)
                 .into_iter()
-                .map(|(var, value)| {
+                .map(|(element, value)| {
                     let value = value.map_or("unperturbed".to_string(), |it| it.to_string());
-                    format!("{} = {value}", psbn.get_variable_name(var))
+                    format!("{} = {value}", element.name(&encoder.problem))
                 })
                 .collect::<Vec<_>>();
             println!("Perturbation `{perturbation}`: {}", values.join(", "));

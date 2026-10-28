@@ -2,7 +2,7 @@ mod inference_problem;
 pub use inference_problem::InferenceProblem;
 
 mod perturbation;
-pub use perturbation::{PerturbationEntry, PerturbationMode, PerturbationValue};
+pub use perturbation::{PerturbationEntry, PerturbationMode, PerturbationValue, PerturbedElement};
 
 pub(crate) mod encoding;
 pub use encoding::Encoder;

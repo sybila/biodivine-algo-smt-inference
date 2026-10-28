@@ -1,0 +1,27 @@
+a -> b
+b -| a
+
+# A negative feedback loop. With one essential, monotone regulator each, the update
+# functions are forced to `b = a` and `a = !b`, so the wild type has no fixed point.
+#
+# Control question: which interactions must be perturbed (replaced by a constant inside
+# the update function of their target) so that `t` is a fixed point where `b` is active?
+# Both regulations are candidates with any value.
+
+#! state : declare : t
+
+#! perturbation : declare : ctrl
+#! perturbation : regulation_candidate : ctrl : a : b : ?
+#! perturbation : regulation_candidate : ctrl : b : a : ?
+
+#! perturbed : ctrl : state : fixed_point : t :
+#! comparison : equal : `t/b` : 1 :
+
+# `t[b] = f_b(x) = x`, where `x` is `t[a]`, or the value of `a -> b` if it is perturbed.
+# `t[a] = !y`, where `y` is `t[b] = 1`, or the value of `b -> a` if it is perturbed.
+# - `a -> b` unperturbed: `t[a] = 1` is needed, so `b -> a` must be perturbed to 0.
+# - `a -> b` perturbed to 0: `t[b] = 0`, which contradicts `t[b] = 1`.
+# - `a -> b` perturbed to 1: any choice for `b -> a` works.
+# That leaves four interventions:
+#   a -> b unperturbed, b -> a = 0;  a -> b = 1, b -> a unperturbed;
+#   a -> b = 1, b -> a = 0;          a -> b = 1, b -> a = 1.

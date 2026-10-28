@@ -203,3 +203,26 @@ fn run_inference_perturbed_candidates() {
                 .and(contains("Perturbation `ctrl`: a = 1, c = 1")),
         );
 }
+
+#[test]
+fn run_inference_perturbed_regulations() {
+    // Four interventions on the regulations `a -> b` and `b -> a` make `t` a fixed point with
+    // `b` active (see the model comments).
+    Command::cargo_bin("solver_prototype")
+        .unwrap()
+        .arg("data/example_simple/perturbation-regulation.aeon")
+        .arg("--solutions=20")
+        .arg("--print-perturbations")
+        .arg("--projection=@*/*")
+        .assert()
+        .success()
+        .stdout(contains("Solution #4").and(contains("Solution #5").not()))
+        .stdout(
+            contains("Perturbation `ctrl`: a -> b = unperturbed, b -> a = 0")
+                .and(contains(
+                    "Perturbation `ctrl`: a -> b = 1, b -> a = unperturbed",
+                ))
+                .and(contains("Perturbation `ctrl`: a -> b = 1, b -> a = 0"))
+                .and(contains("Perturbation `ctrl`: a -> b = 1, b -> a = 1")),
+        );
+}

@@ -3,7 +3,8 @@ use crate::bn_inference::constraints::{
     StateComparison, StateIsFixedPoint, ValueComparison, check_perturbation_exists, sorted_map,
 };
 use crate::bn_inference::{
-    DynInferenceConstraint, InferenceConstraint, PerturbationEntry, PerturbationValue,
+    DynInferenceConstraint, InferenceConstraint, PerturbationEntry, PerturbationMode,
+    PerturbationValue, PerturbedElement,
 };
 use crate::smt_solver::{AstType, TypedAst};
 use biodivine_lib_param_bn::{
@@ -23,12 +24,10 @@ pub struct InferenceProblem {
     /// Collection of "named states" that can be referenced by inference constraints
     /// to assert model properties.
     declared_abstract_states: BTreeSet<String>,
-    /// Named perturbations. Each map fixes selected variables to a constant or inferred value
-    /// while a constraint that names the perturbation is encoded. Candidates are perturbed only
-    /// if the solver decides so.
-    ///
-    /// Regulation perturbations are not supported.
-    declared_variable_perturbations: BTreeMap<String, BTreeMap<VariableId, PerturbationEntry>>,
+    /// Named perturbations. Each map fixes selected elements (variable outputs, or one regulator
+    /// argument of one update function) to a constant or inferred value while a constraint that
+    /// names the perturbation is encoded. Candidates are perturbed only if the solver decides so.
+    declared_perturbations: BTreeMap<String, BTreeMap<PerturbedElement, PerturbationEntry>>,
     /// Constraints that the inferred model must satisfy, each with an optional perturbation name.
     ///
     /// A perturbation applies only to constraints that evaluate update functions. Other
@@ -156,7 +155,7 @@ impl InferenceProblem {
         InferenceProblem {
             declared_variables: vec![],
             declared_abstract_states: Default::default(),
-            declared_variable_perturbations: Default::default(),
+            declared_perturbations: Default::default(),
             inference_constraints: vec![],
         }
     }
@@ -184,15 +183,14 @@ impl InferenceProblem {
     }
 
     pub fn has_perturbation(&self, perturbation: &str) -> bool {
-        self.declared_variable_perturbations
-            .contains_key(perturbation)
+        self.declared_perturbations.contains_key(perturbation)
     }
 
     pub fn get_perturbation(
         &self,
         perturbation_name: &str,
-    ) -> Option<&BTreeMap<VariableId, PerturbationEntry>> {
-        self.declared_variable_perturbations.get(perturbation_name)
+    ) -> Option<&BTreeMap<PerturbedElement, PerturbationEntry>> {
+        self.declared_perturbations.get(perturbation_name)
     }
 
     pub fn variables(&self) -> impl Iterator<Item = VariableId> {
@@ -204,7 +202,7 @@ impl InferenceProblem {
     }
 
     pub fn perturbations(&self) -> impl Iterator<Item = String> {
-        self.declared_variable_perturbations.keys().cloned()
+        self.declared_perturbations.keys().cloned()
     }
 
     /// Iterate over all constraints, including their optional perturbation name.
@@ -246,38 +244,69 @@ impl InferenceProblem {
         true
     }
 
-    /// Declare a named variable perturbation. Fails if `name` is already declared.
+    /// Declare a named perturbation. Fails if `name` is already declared.
     ///
-    /// `perturbation` maps variables to the value that replaces their update function, and
-    /// whether the replacement is always applied or only if the solver chooses it.
-    /// An empty map is valid. Variables and fixed values are checked against the declared
-    /// domains by [`ProblemEncoder::prepare`](crate::bn_inference::ProblemEncoder::prepare).
-    pub fn declare_variable_perturbation(
+    /// `perturbation` maps perturbed elements (a variable's update output, or one regulator
+    /// argument of one update function) to the replacement value, and whether the replacement
+    /// is always applied or only if the solver chooses it. An empty map is valid. Elements and
+    /// fixed values are checked by [`Self::validate_perturbations`], which
+    /// [`ProblemEncoder::prepare`](crate::bn_inference::ProblemEncoder::prepare) calls.
+    pub fn declare_perturbation(
         &mut self,
         name: &str,
-        perturbation: BTreeMap<VariableId, PerturbationEntry>,
+        perturbation: BTreeMap<PerturbedElement, PerturbationEntry>,
     ) -> Result<(), anyhow::Error> {
-        if self.declared_variable_perturbations.contains_key(name) {
+        if self.declared_perturbations.contains_key(name) {
             anyhow::bail!("Perturbation `{name}` is declared more than once");
         }
-        self.declared_variable_perturbations
+        self.declared_perturbations
             .insert(name.to_string(), perturbation);
         Ok(())
     }
 
-    /// Check that every perturbed variable exists and every fixed value lies in its domain.
+    /// Check that every perturbed element is valid and every fixed value lies in its domain.
+    ///
+    /// A regulation must be an existing regulation, and its target must not be a variable that
+    /// the same perturbation must perturb (its update output would ignore the regulation).
     pub fn validate_perturbations(&self) -> Result<(), anyhow::Error> {
-        for (name, perturbation) in &self.declared_variable_perturbations {
-            for (var, entry) in perturbation {
-                let Some(data) = self.get_variable(*var) else {
-                    anyhow::bail!("Variable `{var:?}` in perturbation `{name}` does not exist");
+        for (name, perturbation) in &self.declared_perturbations {
+            for (element, entry) in perturbation {
+                if let PerturbedElement::Regulation { regulator, target } = element {
+                    let (Some(_), Some(target_data)) =
+                        (self.get_variable(*regulator), self.get_variable(*target))
+                    else {
+                        anyhow::bail!(
+                            "Regulation `{regulator:?} -> {target:?}` in perturbation `{name}` uses an unknown variable"
+                        );
+                    };
+                    if !target_data.regulators.contains(regulator) {
+                        anyhow::bail!(
+                            "`{}` in perturbation `{name}` is not a regulation of the network",
+                            element.name(self)
+                        );
+                    }
+                    let target_perturbation =
+                        perturbation.get(&PerturbedElement::Variable(*target));
+                    if target_perturbation.is_some_and(|it| it.mode == PerturbationMode::Must) {
+                        anyhow::bail!(
+                            "`{}` in perturbation `{name}` has no effect, because `{}` must be perturbed",
+                            element.name(self),
+                            target_data.name
+                        );
+                    }
+                }
+                let variable = element.value_variable();
+                let Some(data) = self.get_variable(variable) else {
+                    anyhow::bail!(
+                        "Variable `{variable:?}` in perturbation `{name}` does not exist"
+                    );
                 };
                 if let PerturbationValue::Fixed(value) = entry.value {
                     let (min, max) = data.domain;
                     if value < min || value > max {
                         anyhow::bail!(
                             "Value `{value}` of `{}` in perturbation `{name}` is out of bounds (`[{min},{max}]`)",
-                            data.name
+                            element.name(self)
                         );
                     }
                 }
@@ -540,63 +569,98 @@ impl InferenceProblem {
         Ok(())
     }
 
-    /// Read `perturbation : declare` names and entries, then the `perturbation : candidate`
-    /// entries of the declared perturbations.
+    /// Read `perturbation : declare` names and entries, then the `perturbation : candidate`,
+    /// `perturbation : regulation`, and `perturbation : regulation_candidate` entries of the
+    /// declared perturbations.
     fn initialize_perturbation_declarations(
         &mut self,
         annotation: &ModelAnnotation,
     ) -> Result<(), anyhow::Error> {
-        let declare = [ConstraintStrings::PERTURBATION, ConstraintStrings::DECLARE];
-        let candidate = [
-            ConstraintStrings::PERTURBATION,
-            ConstraintStrings::CANDIDATE,
-        ];
+        let section = |key: &'static str| [ConstraintStrings::PERTURBATION, key];
+        let declare = section(ConstraintStrings::DECLARE);
         let names = annotation
             .get_value(&declare)
             .map(|it| it.lines().collect::<Vec<_>>())
             .unwrap_or_default();
 
-        // Candidate variables can only extend a declared perturbation.
-        let candidate_names = annotation
-            .get_child(&candidate)
-            .map(|it| {
-                let mut names = it.children().keys().cloned().collect::<BTreeSet<_>>();
-                names.extend(
-                    it.value()
-                        .into_iter()
-                        .flat_map(|v| v.lines().map(String::from)),
-                );
-                names
-            })
-            .unwrap_or_default();
-        for name in &candidate_names {
-            if !names.contains(&name.as_str()) {
-                anyhow::bail!(
-                    "Perturbation `{name}` has candidates but is not declared with `perturbation : declare : {name}`"
-                );
+        // The other sections can only extend a declared perturbation.
+        let extensions = [
+            ConstraintStrings::CANDIDATE,
+            ConstraintStrings::REGULATION,
+            ConstraintStrings::REGULATION_CANDIDATE,
+        ];
+        for key in extensions {
+            let Some(node) = annotation.get_child(&section(key)) else {
+                continue;
+            };
+            let mut used_names = node.children().keys().cloned().collect::<BTreeSet<_>>();
+            used_names.extend(
+                node.value()
+                    .into_iter()
+                    .flat_map(|v| v.lines().map(String::from)),
+            );
+            for name in used_names {
+                if !names.contains(&name.as_str()) {
+                    anyhow::bail!(
+                        "Perturbation `{name}` is used in `perturbation : {key}` but is not declared with `perturbation : declare : {name}`"
+                    );
+                }
             }
         }
 
         for name in names {
             let mut perturbation = BTreeMap::new();
-            if let Some(entries) = annotation.get_child(&[declare[0], declare[1], name]) {
+            let mut insert = |element: PerturbedElement,
+                              entry: PerturbationEntry,
+                              problem: &InferenceProblem|
+             -> Result<(), anyhow::Error> {
+                if perturbation.insert(element, entry).is_some() {
+                    anyhow::bail!(
+                        "`{}` in perturbation `{name}` is both declared and a candidate",
+                        element.name(problem)
+                    );
+                }
+                Ok(())
+            };
+
+            for (key, mode) in [
+                (ConstraintStrings::DECLARE, PerturbationMode::Must),
+                (ConstraintStrings::CANDIDATE, PerturbationMode::May),
+            ] {
+                let Some(entries) = annotation.get_child(&[section(key)[0], key, name]) else {
+                    continue;
+                };
                 for (variable, value) in self.parse_perturbation_entries(name, entries)? {
-                    perturbation.insert(variable, PerturbationEntry::must(value));
+                    let entry = PerturbationEntry { value, mode };
+                    insert(PerturbedElement::Variable(variable), entry, self)?;
                 }
             }
-            if let Some(entries) = annotation.get_child(&[candidate[0], candidate[1], name]) {
-                for (variable, value) in self.parse_perturbation_entries(name, entries)? {
-                    if perturbation.contains_key(&variable) {
+
+            for (key, mode) in [
+                (ConstraintStrings::REGULATION, PerturbationMode::Must),
+                (
+                    ConstraintStrings::REGULATION_CANDIDATE,
+                    PerturbationMode::May,
+                ),
+            ] {
+                let Some(regulators) = annotation.get_child(&[section(key)[0], key, name]) else {
+                    continue;
+                };
+                for (regulator_name, targets) in sorted_map(regulators.children()) {
+                    let Some(regulator) = self.find_variable(regulator_name) else {
                         anyhow::bail!(
-                            "Variable `{}` in perturbation `{name}` is both declared and a candidate",
-                            self[variable].name
+                            "Variable `{regulator_name}` in perturbation `{name}` does not exist"
                         );
+                    };
+                    for (target, value) in self.parse_perturbation_entries(name, targets)? {
+                        let element = PerturbedElement::Regulation { regulator, target };
+                        insert(element, PerturbationEntry { value, mode }, self)?;
                     }
-                    perturbation.insert(variable, PerturbationEntry::may(value));
                 }
             }
+
             // A perturbation without entries is useless, but valid.
-            self.declare_variable_perturbation(name, perturbation)?;
+            self.declare_perturbation(name, perturbation)?;
         }
         Ok(())
     }

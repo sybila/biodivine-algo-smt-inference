@@ -16,6 +16,8 @@ impl ConstraintStrings {
     pub const COMPARISON: &str = "comparison";
     pub const DECLARE: &str = "declare";
     pub const CANDIDATE: &str = "candidate";
+    pub const REGULATION: &str = "regulation";
+    pub const REGULATION_CANDIDATE: &str = "regulation_candidate";
 
     pub const EQUAL: &str = "equal";
     pub const NOT_EQUAL: &str = "not_equal";

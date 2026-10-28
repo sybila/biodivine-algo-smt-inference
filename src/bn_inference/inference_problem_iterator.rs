@@ -2,7 +2,7 @@ use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::check_perturbation_exists;
 use crate::bn_inference::constraints::check_state_exists;
 use crate::bn_inference::constraints::check_variable_name_exists;
-use crate::bn_inference::{Encoder, InferenceProblem, ProblemEncoder};
+use crate::bn_inference::{Encoder, InferenceProblem, PerturbedElement, ProblemEncoder};
 use crate::smt_solver::Solver;
 use crate::smt_solver::utils::{TypedAst, extract_specific_function_applications};
 use anyhow::anyhow;
@@ -22,6 +22,12 @@ static RE_DOLLAR_NAME: LazyLock<Regex> =
 /// Matches `name/name`, `*/name`, `name/*`, and `*/*` to identify `state/variable` combinations.
 static RE_NAME_SLASH_NAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^([a-zA-Z_][a-zA-Z0-9_]*|\*)/([a-zA-Z_][a-zA-Z0-9_]*|\*)$").unwrap()
+});
+
+/// Matches `@name/name->name` to identify a `perturbation/regulator->target` combination.
+static RE_AT_NAME_SLASH_REGULATION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^@([a-zA-Z_][a-zA-Z0-9_]*)/([a-zA-Z_][a-zA-Z0-9_]*)->([a-zA-Z_][a-zA-Z0-9_]*)$")
+        .unwrap()
 });
 
 /// Matches `@name/name`, `@name/*`, and `@*/*` to identify `perturbation/variable` combinations.
@@ -61,10 +67,12 @@ pub enum BlockingAtom {
     /// blocking atoms are exhausted.
     FunctionPoints(String),
 
-    /// Block the perturbed variable values of all perturbations (represented as `@*/*`).
+    /// Block the perturbed elements (variables and regulations) of all perturbations
+    /// (represented as `@*/*`).
     AllPerturbations,
 
-    /// Block the perturbed variable values of one perturbation (represented as `@perturbation/*`).
+    /// Block the perturbed elements (variables and regulations) of one perturbation
+    /// (represented as `@perturbation/*`).
     Perturbation(String),
 
     /// Block how a perturbation perturbs one variable (represented as `@perturbation/variable`).
@@ -72,6 +80,11 @@ pub enum BlockingAtom {
     /// For a candidate, this blocks whether it is perturbed, and its inferred value only when it
     /// is perturbed. A fixed value that must be perturbed is never blocked.
     PerturbationVariable(String, String),
+
+    /// Block how a perturbation perturbs one regulation
+    /// (represented as `@perturbation/regulator->target`). Same rules as
+    /// [`BlockingAtom::PerturbationVariable`].
+    PerturbationRegulation(String, String, String),
 }
 
 impl BlockingAtom {
@@ -97,10 +110,30 @@ impl BlockingAtom {
                 let listed = problem
                     .find_variable(var_name)
                     .zip(problem.get_perturbation(perturbation))
-                    .is_some_and(|(var, entries)| entries.contains_key(&var));
+                    .is_some_and(|(var, entries)| {
+                        entries.contains_key(&PerturbedElement::Variable(var))
+                    });
                 if !listed {
                     anyhow::bail!(
                         "Variable `{var_name}` is not listed under perturbation `{perturbation}`."
+                    );
+                }
+                Ok(())
+            }
+            BlockingAtom::PerturbationRegulation(perturbation, regulator, target) => {
+                check_perturbation_exists(problem, perturbation)?;
+                check_variable_name_exists(problem, regulator)?;
+                check_variable_name_exists(problem, target)?;
+                let listed = problem
+                    .find_variable(regulator)
+                    .zip(problem.find_variable(target))
+                    .zip(problem.get_perturbation(perturbation))
+                    .is_some_and(|((regulator, target), entries)| {
+                        entries.contains_key(&PerturbedElement::Regulation { regulator, target })
+                    });
+                if !listed {
+                    anyhow::bail!(
+                        "Regulation `{regulator} -> {target}` is not listed under perturbation `{perturbation}`."
                     );
                 }
                 Ok(())
@@ -120,6 +153,12 @@ impl FromStr for BlockingAtom {
             Ok(BlockingAtom::AllFunctions)
         } else if let Some(caps) = RE_DOLLAR_NAME.captures(input) {
             Ok(BlockingAtom::FunctionPoints(caps[1].to_string()))
+        } else if let Some(caps) = RE_AT_NAME_SLASH_REGULATION.captures(input) {
+            Ok(BlockingAtom::PerturbationRegulation(
+                caps[1].to_string(),
+                caps[2].to_string(),
+                caps[3].to_string(),
+            ))
         } else if let Some(caps) = RE_AT_NAME_SLASH_NAME.captures(input) {
             let perturbation = caps[1].to_string();
             let var_name = caps[2].to_string();
@@ -142,7 +181,7 @@ impl FromStr for BlockingAtom {
             }
         } else {
             Err(anyhow!(
-                "Input `{input}` is not an update function (`$name`), a state expression (`state/variable`), or a perturbation expression (`@perturbation/variable`)"
+                "Input `{input}` is not an update function (`$name`), a state expression (`state/variable`), or a perturbation expression (`@perturbation/variable` or `@perturbation/regulator->target`)"
             ))
         }
     }
@@ -362,7 +401,7 @@ impl<'a> InferenceProblemIterator<'a> {
     }
 
     /// Generate a [`Bool`] formula that is true in every model that shares the perturbation of
-    /// `variable` in `perturbation` with the given [`Model`].
+    /// `element` in `perturbation` with the given [`Model`].
     ///
     /// For a candidate perturbation, this is whether it is perturbed and, only if it is, its value.
     /// A fixed value that must be perturbed produces `true`.
@@ -370,12 +409,12 @@ impl<'a> InferenceProblemIterator<'a> {
         &self,
         model: &Model,
         perturbation: &str,
-        variable: VariableId,
+        element: PerturbedElement,
     ) -> Bool {
         let mut clause = Vec::new();
         if let Some(selector) = self
             .encoder
-            .perturbation_selector_symbol(perturbation, variable)
+            .perturbation_selector_symbol(perturbation, element)
         {
             let perturbed = model
                 .eval(selector, true)
@@ -387,7 +426,7 @@ impl<'a> InferenceProblemIterator<'a> {
             }
             clause.push(selector.clone());
         }
-        if let Some(atom) = self.encoder.perturbation_value_atom(perturbation, variable) {
+        if let Some(atom) = self.encoder.perturbation_value_atom(perturbation, element) {
             let value = atom
                 .eval_as_constant(model)
                 .expect("Correctness violation: Cannot evaluate perturbation atom.");
@@ -399,8 +438,8 @@ impl<'a> InferenceProblemIterator<'a> {
         Bool::and(&clause)
     }
 
-    /// Generate a [`Bool`] formula that is true in every model that shares all inferred
-    /// values of `perturbation` with the given [`Model`].
+    /// Generate a [`Bool`] formula that is true in every model that shares the perturbation of
+    /// all elements of `perturbation` with the given [`Model`].
     fn block_perturbation(&self, model: &Model, perturbation: &str) -> Bool {
         let entries = self
             .encoder
@@ -409,7 +448,7 @@ impl<'a> InferenceProblemIterator<'a> {
             .expect("Correctness violation: Perturbation does not exist.");
         let args = entries
             .keys()
-            .map(|var| self.block_perturbation_value(model, perturbation, *var))
+            .map(|element| self.block_perturbation_value(model, perturbation, *element))
             .collect::<Vec<_>>();
         Bool::and(&args)
     }
@@ -469,7 +508,15 @@ impl<'a> Iterator for InferenceProblemIterator<'a> {
                     self.block_perturbation(&model, perturbation)
                 }
                 BlockingAtom::PerturbationVariable(perturbation, var_name) => {
-                    self.block_perturbation_value(&model, perturbation, self.get_variable(var_name))
+                    let element = PerturbedElement::Variable(self.get_variable(var_name));
+                    self.block_perturbation_value(&model, perturbation, element)
+                }
+                BlockingAtom::PerturbationRegulation(perturbation, regulator, target) => {
+                    let element = PerturbedElement::Regulation {
+                        regulator: self.get_variable(regulator),
+                        target: self.get_variable(target),
+                    };
+                    self.block_perturbation_value(&model, perturbation, element)
                 }
             };
             blocking_clauses.push(clause);

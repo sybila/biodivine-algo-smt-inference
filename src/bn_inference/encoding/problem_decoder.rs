@@ -1,5 +1,5 @@
 use super::{Encoder, ProblemEncoder};
-use crate::bn_inference::{PerturbationValue, UpdateFunctionDefinition};
+use crate::bn_inference::{PerturbationValue, PerturbedElement, UpdateFunctionDefinition};
 use crate::smt_solver::Solver;
 use crate::smt_solver::extensions::monotonicity::{
     MonotonicityExtension, monotonicity_extension_from_solver,
@@ -45,9 +45,10 @@ impl ProblemEncoder {
             .collect()
     }
 
-    /// Extract the value of each variable listed under the named perturbation.
+    /// Extract the value of each element (variable or regulation) listed under the named
+    /// perturbation.
     ///
-    /// Returns `None` for a candidate variable that `model` leaves unperturbed. Otherwise,
+    /// Returns `None` for a candidate that `model` leaves unperturbed. Otherwise,
     /// fixed values are returned as declared and inferred values are read from `model`.
     ///
     /// # Panics
@@ -57,31 +58,31 @@ impl ProblemEncoder {
         &self,
         perturbation: &str,
         model: &Model,
-    ) -> BTreeMap<VariableId, Option<u32>> {
+    ) -> BTreeMap<PerturbedElement, Option<u32>> {
         let entries = self
             .problem
             .get_perturbation(perturbation)
             .unwrap_or_else(|| panic!("Unknown perturbation `{perturbation}`."));
         entries
             .iter()
-            .map(|(var, entry)| {
-                if let Some(selector) = self.perturbation_selector_symbol(perturbation, *var)
+            .map(|(element, entry)| {
+                if let Some(selector) = self.perturbation_selector_symbol(perturbation, *element)
                     && !eval_bool(selector, model)
                 {
-                    // This candidate variable is left unperturbed, so its value is not relevant.
-                    return (*var, None);
+                    // This candidate is left unperturbed, so its value is not relevant.
+                    return (*element, None);
                 }
                 let decoded = match entry.value {
                     // An input-fixed value is returned as is.
                     PerturbationValue::Fixed(value) => value,
                     // An inferred value is read from the model.
                     PerturbationValue::Inferred => self
-                        .perturbation_value_atom(perturbation, *var)
+                        .perturbation_value_atom(perturbation, *element)
                         .expect("Correctness violation: Inferred value has no atom.")
                         .eval_as_constant(model)
                         .expect("Correctness violation: AST does not evaluate to a constant."),
                 };
-                (*var, Some(decoded))
+                (*element, Some(decoded))
             })
             .collect()
     }

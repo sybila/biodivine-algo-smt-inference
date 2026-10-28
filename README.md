@@ -21,7 +21,7 @@ cargo run --release --bin inference_problem_solver_weighted -- [OPTIONS] <INPUT_
 
 Use `--help` to list the available options. The input file is an `.aeon` model file containing desired regulations of the influence graph, with the constraint language described below.
 
-By default, `solver_prototype` prints `0`/`1` to indicate that the query is UNSAT/SAT. Z3 `UNKNOWN` is reported as an error rather than `?`. If the model is Boolean, you can print it to a file using `--output-path`. For Boolean and multivalued models, you can also print the update rules directly using a proprietary format with `--print-update-rules`, and state valuations with `--print-state-valuations`. `--print-perturbations` prints the value of each perturbed variable (see **Perturbations** below). The `.aeon` output and the printed update rules always describe the unperturbed network.
+By default, `solver_prototype` prints `0`/`1` to indicate that the query is UNSAT/SAT. Z3 `UNKNOWN` is reported as an error rather than `?`. If the model is Boolean, you can print it to a file using `--output-path`. For Boolean and multivalued models, you can also print the update rules directly using a proprietary format with `--print-update-rules`, and state valuations with `--print-state-valuations`. `--print-perturbations` prints the value of each perturbed variable and regulation (see **Perturbations** below). The `.aeon` output and the printed update rules always describe the unperturbed network.
 
 Use `--solver` to choose a monotonicity strategy: `instantiated-eager` (default), `instantiated-lazy`, `quantified-individual`, or `quantified-merge`. 
 Use `--soft-constraint-strategy` to choose how soft constraints are treated: `forbidden` (reject a problem that contains any soft constraint; default), `hard` (assert as hard), `ignored` (record but do not enforce), or `enforced` (optimize). Under `enforced`, the solver prints Optimize penalty bounds per priority class. 
@@ -115,7 +115,9 @@ Names are declared with `perturbation : declare`. A declaration with no assignme
 
 **Candidates** A variable listed under `perturbation : candidate` instead of `perturbation : declare` is a candidate: the solver decides whether the perturbation fixes it to its value. An unperturbed candidate keeps its update function. The value syntax is the same (`?` or a number). A perturbation with candidates thus describes a family of interventions: its declared variables are always perturbed, and any subset of its candidates is perturbed on top. The decision is shared by all constraints under that perturbation. A candidate needs its perturbation to be declared with `perturbation : declare : <name>`, and a variable cannot be both declared and a candidate of the same perturbation. *Smaller interventions are not preferred yet, so perturbing more candidates than necessary is a valid solution.*
 
-`solver_prototype --print-perturbations` prints the value of each listed variable in every perturbation, and `unperturbed` for a candidate that the solution does not perturb. Known limitation: an inferred value that no constraint uses has no effect on the solution. An example is a perturbation without constraints that evaluate the perturbed variable's update function. Its printed value is arbitrary and can lie outside the variable's domain, and projecting onto it enumerates every choice. The same applies to a declared state that no constraint uses.
+**Regulation perturbations** A regulation perturbation replaces one regulator by a value inside the update function of one target, which models removing or forcing a single interaction (for example, an edge knockout). Under the perturbation, `f_b(a, …)` is evaluated as `f_b(v, …)`, while other variables regulated by `a`, and the states themselves, are unchanged. Regulations are listed as `regulator : target : value` under `perturbation : regulation` (always perturbed) or `perturbation : regulation_candidate` (the solver decides), with the same value syntax as variables, checked against the regulator's domain. The regulation must exist in the network. A regulation perturbation of a target that the same perturbation always perturbs has no effect and is rejected; a candidate target is allowed. The wild-type regulation constraints (monotonicity, essentiality) still apply to the unchanged update function.
+
+`solver_prototype --print-perturbations` prints the value of each listed variable and regulation (as `a -> b = 0`) in every perturbation, and `unperturbed` for a candidate that the solution does not perturb. Known limitation: an inferred value that no constraint uses has no effect on the solution. An example is a perturbation without constraints that evaluate the perturbed variable's update function. Its printed value is arbitrary and can lie outside the variable's domain, and projecting onto it enumerates every choice. The same applies to a declared state that no constraint uses.
 
 Under `perturbed / <name>`, the solver reads state comparisons, fixed points, and value comparisons. Those accept `weight` and `priority_class` in the same way as the unperturbed forms. Full examples are `data/example_simple/perturbation-sat.aeon` and `data/example_simple/perturbation-unsat.aeon`.
 
@@ -164,6 +166,20 @@ Under `perturbed / <name>`, the solver reads state comparisons, fixed points, an
 #! comparison : equal : `$c/t` : 0 :
 ```
 
+```
+# Network `a -> b`, `b -| a`: a negative loop without a fixed point.
+# Find the interactions to perturb (inside the target's update function) so that `t`
+# becomes a fixed point with `b` active. The solver finds four, for example
+# `a -> b = 1, b -> a = unperturbed`. See `data/example_simple/perturbation-regulation.aeon`.
+
+#! perturbation : declare : ctrl
+#! perturbation : regulation_candidate : ctrl : a : b : ?
+#! perturbation : regulation_candidate : ctrl : b : a : ?
+
+#! perturbed : ctrl : state : fixed_point : t :
+#! comparison : equal : `t/b` : 1 :
+```
+
 ### Enumeration of solutions
 
 > WARNING: Enumeration of multiple solutions in the weighted solver variant is not 
@@ -179,10 +195,13 @@ use one or more `--projection=X` arguments to indicate that you only want the en
 with respect to some subset of the specification (specific variable in a state = `state/var`, all variables in
 a state = `state/*`, specific variable across all states = `*/var`, all state data = `*/*`, specific update function
  = `$var`, all update functions = `$*`, perturbed variable in a perturbation = `@perturbation/var`,
-all perturbed variables of a perturbation = `@perturbation/*`, all perturbed variables = `@*/*`; don't forget to escape `$`
-if running from `bash`). `solver_prototype` projects onto `*/*`, `$*`, and `@*/*` by default. Projecting onto a perturbed variable
-enumerates its inferred value and, for a candidate, whether it is perturbed. The value of an unperturbed candidate and a
-declared constant value are never enumerated. Function points that only matter when a candidate is unperturbed are not enumerated while it is perturbed.
+perturbed regulation in a perturbation = `@perturbation/regulator->target`, everything perturbed by a perturbation
+= `@perturbation/*`, everything perturbed by all perturbations = `@*/*`; don't forget to escape `$`
+if running from `bash`). `solver_prototype` projects onto `*/*`, `$*`, and `@*/*` by default. Projecting onto a perturbed
+variable or regulation enumerates its inferred value and, for a candidate, whether it is perturbed. The value of an
+unperturbed candidate and a declared constant value are never enumerated. Function points are taken from every
+occurrence in the constraints, including the unused branch of a perturbed candidate, so `$*` can list solutions that
+differ only at such points.
 The solver will
 still print everything that was requested, but only enforce uniqueness for the items indicated by `--projection`.
 

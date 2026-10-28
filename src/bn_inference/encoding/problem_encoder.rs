@@ -3,7 +3,9 @@ use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{
     RegulatorIsEssential, RegulatorIsMonotone, SoftConstraint, ValueComparison,
 };
-use crate::bn_inference::{InferenceProblem, PerturbationMode, PerturbationValue};
+use crate::bn_inference::{
+    InferenceProblem, PerturbationMode, PerturbationValue, PerturbedElement,
+};
 use crate::smt_solver::extensions::bounded_int::BoundedIntExtension;
 use crate::smt_solver::extensions::monotonicity::{
     MonotonicityEncoding, build_monotonicity_extension,
@@ -184,8 +186,8 @@ impl ProblemEncoder {
 
         // Declare domains for inferred `Int` perturbation atoms:
         for symbols in encoder.perturbation_symbols.values() {
-            for (var, symbols) in symbols {
-                let var_data = &encoder.problem[*var];
+            for (element, symbols) in symbols {
+                let var_data = &encoder.problem[element.value_variable()];
                 if var_data.is_int()
                     && let Some(atom) = &symbols.atom
                 {
@@ -373,49 +375,51 @@ impl ProblemEncoder {
         }
     }
 
-    /// Symbol of the inferred value of `variable` in `perturbation`.
+    /// Symbol of the inferred value of `element` in `perturbation`.
     ///
-    /// A free SMT constant of the variable's type. Returns `None` for fixed clamps, unlisted
-    /// variables, and unknown perturbations.
+    /// A free SMT constant of the type of [`PerturbedElement::value_variable`]. Returns `None`
+    /// for fixed values, unlisted elements, and unknown perturbations.
     pub fn perturbation_value_atom(
         &self,
         perturbation: &str,
-        variable: VariableId,
+        element: PerturbedElement,
     ) -> Option<&TypedAst> {
         self.perturbation_symbols
             .get(perturbation)?
-            .get(&variable)?
+            .get(&element)?
             .atom
             .as_ref()
     }
 
-    /// Boolean constant that is true when the candidate `variable` is perturbed in `perturbation`.
+    /// Boolean constant that is true when the candidate `element` is perturbed in `perturbation`.
     ///
-    /// Returns `None` for variables that must be perturbed, unlisted variables, and unknown
+    /// Returns `None` for elements that must be perturbed, unlisted elements, and unknown
     /// perturbations.
     pub fn perturbation_selector_symbol(
         &self,
         perturbation: &str,
-        variable: VariableId,
+        element: PerturbedElement,
     ) -> Option<&Bool> {
         self.perturbation_symbols
             .get(perturbation)?
-            .get(&variable)?
+            .get(&element)?
             .selector
             .as_ref()
     }
 
-    /// Creates the SMT constants of each perturbation: one atom per inferred clamp, and one
-    /// Boolean selector per candidate perturbation. Every declared perturbation gets an entry,
-    /// which is empty when all its variables must be fixed to numeric constants (no symbol needed).
+    /// Creates the SMT constants of each perturbation: one atom per inferred value, and one
+    /// Boolean selector per candidate. Every declared perturbation gets an entry, which is empty
+    /// when all its elements must be fixed to numeric constants (no symbol needed).
     ///
-    /// Perturbation value atoms use `perturbation_{name}_value_{i}` naming; candidate selectors use
-    /// `perturbation_{name}_selector_{i}`, where `name` is the declared perturbation name and
-    /// `i` is `VariableId::to_index()`. The `perturbation_` prefix avoids collisions with
-    /// `state_*` and `update_*`.
+    /// Variable atoms and selectors use `perturbation_{name}_value_{v}` and
+    /// `perturbation_{name}_selector_{v}`. Regulation ones use
+    /// `perturbation_{name}_regulation_value_{r}_{t}` and
+    /// `perturbation_{name}_regulation_selector_{r}_{t}`. Here `name` is the declared
+    /// perturbation name, and `v`, `r`, `t` are `VariableId::to_index()`. The `perturbation_`
+    /// prefix avoids collisions with `state_*` and `update_*`.
     fn mk_perturbation_symbols(
         problem: &InferenceProblem,
-    ) -> BTreeMap<String, BTreeMap<VariableId, PerturbationSymbol>> {
+    ) -> BTreeMap<String, BTreeMap<PerturbedElement, PerturbationSymbol>> {
         problem
             .perturbations()
             .map(|name| {
@@ -424,19 +428,29 @@ impl ProblemEncoder {
                     .expect("Correctness violation: Unknown perturbation.");
                 let symbols = entries
                     .iter()
-                    .filter_map(|(var, entry)| {
+                    .filter_map(|(element, entry)| {
+                        let (prefix, suffix) = match element {
+                            PerturbedElement::Variable(var) => (
+                                format!("perturbation_{name}"),
+                                format!("{}", var.to_index()),
+                            ),
+                            PerturbedElement::Regulation { regulator, target } => (
+                                format!("perturbation_{name}_regulation"),
+                                format!("{}_{}", regulator.to_index(), target.to_index()),
+                            ),
+                        };
                         let atom = (entry.value == PerturbationValue::Inferred).then(|| {
-                            let symbol = format!("perturbation_{name}_value_{}", var.to_index());
-                            problem[*var].new_const(symbol.as_str())
+                            let symbol = format!("{prefix}_value_{suffix}");
+                            problem[element.value_variable()].new_const(symbol.as_str())
                         });
                         let selector = (entry.mode == PerturbationMode::May).then(|| {
-                            let symbol = format!("perturbation_{name}_selector_{}", var.to_index());
+                            let symbol = format!("{prefix}_selector_{suffix}");
                             Bool::new_const(symbol.as_str())
                         });
                         if atom.is_none() && selector.is_none() {
                             return None;
                         }
-                        Some((*var, PerturbationSymbol { atom, selector }))
+                        Some((*element, PerturbationSymbol { atom, selector }))
                     })
                     .collect();
                 (name, symbols)

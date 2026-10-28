@@ -1,5 +1,5 @@
 use crate::bn_inference::UpdateFunctionDefinition;
-use crate::bn_inference::{InferenceProblem, PerturbationEntry};
+use crate::bn_inference::{InferenceProblem, PerturbationEntry, PerturbedElement};
 use crate::smt_solver::DynSolverExtension;
 use crate::smt_solver::utils::TypedAst;
 use biodivine_lib_param_bn::VariableId;
@@ -83,17 +83,17 @@ pub struct ProblemEncoder {
     extensions: Option<Vec<DynSolverExtension>>,
     /// Sidecar checks queued by [`Self::prepare`]. [`Self::into_solver`] requires [`SidecarChecks::Passed`].
     sidecars: SidecarChecks,
-    /// SMT constants of each listed variable, per declared perturbation
+    /// SMT constants of each perturbed element, per declared perturbation
     /// ([`PerturbationSymbol`]: inferred-value atom and optional candidate selector).
     /// These must exist before the [`Solver`](crate::smt_solver::Solver) so their domains can be
     /// declared, and they must outlive every short-lived [`PerturbationEncoder`] that
     /// references them.
-    perturbation_symbols: BTreeMap<String, BTreeMap<VariableId, PerturbationSymbol>>,
+    perturbation_symbols: BTreeMap<String, BTreeMap<PerturbedElement, PerturbationSymbol>>,
 }
 
-/// SMT constants of one variable listed under a perturbation.
+/// SMT constants of one element (variable or regulation) listed under a perturbation.
 ///
-/// A variable that must be fixed to a constant has no entry.
+/// An element that must be fixed to a constant has no entry.
 pub(crate) struct PerturbationSymbol {
     /// Free SMT constant (atom) for the inferred clamp (`?`). `None` when the clamp is a fixed numeral.
     atom: Option<TypedAst>,
@@ -103,7 +103,9 @@ pub(crate) struct PerturbationSymbol {
 }
 
 /// A wrapper around [`ProblemEncoder`] that overrides the update functions of certain variables
-/// with a value, implementing a permanent perturbation (over-expression or knockout).
+/// with a value, implementing a permanent perturbation (over-expression or knockout), and
+/// replaces regulator arguments of certain update functions with a value (regulation
+/// perturbation, e.g., an edge knockout).
 ///
 /// A fixed value becomes a constant. An inferred value becomes a free SMT symbol (atom)
 /// owned by the [`ProblemEncoder`] and shared by all constraints under the same perturbation.
@@ -112,11 +114,14 @@ pub(crate) struct PerturbationSymbol {
 /// Boolean constant also owned by the [`ProblemEncoder`]. Symbolic states are shared with the
 /// wild type, so the perturbation only changes calls to an update function. Unlisted variables
 /// fall back to the wild-type update.
-/// Regulation perturbations are not supported.
+///
+/// A perturbed regulation `r -> t` replaces the `r` argument of every `f_t` call with the
+/// value (or `ite(selector, value, argument)` for a candidate) before the call is built. Other
+/// readers of `r` are unchanged.
 ///
 /// Construct with [`ProblemEncoder::perturbation_encoder`].
 pub struct PerturbationEncoder<'a> {
     wild_type: &'a ProblemEncoder,
-    entries: &'a BTreeMap<VariableId, PerturbationEntry>,
-    symbols: &'a BTreeMap<VariableId, PerturbationSymbol>,
+    entries: &'a BTreeMap<PerturbedElement, PerturbationEntry>,
+    symbols: &'a BTreeMap<PerturbedElement, PerturbationSymbol>,
 }
