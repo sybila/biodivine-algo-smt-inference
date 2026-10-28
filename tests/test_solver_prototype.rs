@@ -130,7 +130,7 @@ fn run_inference_perturbed_unsat() {
 
 #[test]
 fn run_inference_perturbed_inferred_values() {
-    // Only clamping `a` to 1 makes `t` a fixed point with `b` active, so enumeration
+    // Only fixing `a` to 1 makes `t` a fixed point with `b` active, so enumeration
     // stops after one solution, both for the `@` projection and for the default one.
     for projection in [Some("--projection=@*/*"), None] {
         let mut command = Command::cargo_bin("solver_prototype").unwrap();
@@ -153,7 +153,7 @@ fn run_inference_perturbed_inferred_values() {
 
 #[test]
 fn run_inference_perturbed_inferred_values_unsat_with_hard_conflict() {
-    // The weighted variant has two conflicting goals. As hard constraints, no clamp
+    // The weighted variant has two conflicting goals. As hard constraints, no
     // value of `a` satisfies both.
     Command::cargo_bin("solver_prototype")
         .unwrap()
@@ -166,7 +166,7 @@ fn run_inference_perturbed_inferred_values_unsat_with_hard_conflict() {
 
 #[test]
 fn run_inference_perturbed_inferred_soft_constraints() {
-    // Clamping `a` to 1 violates only the weight-1 goal, clamping it to 0 only the weight-2
+    // Fixing `a` to 1 violates only the weight-1 goal, fixing it to 0 only the weight-2
     // goal, so the optimum is `a = 1` with penalty 1. Reporting must evaluate the goals with
     // the same inferred value.
     Command::cargo_bin("solver_prototype")
@@ -182,4 +182,24 @@ fn run_inference_perturbed_inferred_soft_constraints() {
         .stdout(contains("State `t`: {\"a\": 1, \"b\": 1, \"c\": 0}"))
         .stdout(contains("model penalty: `1` out of `3`"))
         .stdout(ends_with("1\n"));
+}
+
+#[test]
+fn run_inference_perturbed_candidates() {
+    // Four interventions on the candidates `a` and `c` activate `b` (see the model comments).
+    Command::cargo_bin("solver_prototype")
+        .unwrap()
+        .arg("data/example_simple/perturbation-candidate.aeon")
+        .arg("--solutions=20")
+        .arg("--print-perturbations")
+        .arg("--projection=@*/*")
+        .assert()
+        .success()
+        .stdout(contains("Solution #4").and(contains("Solution #5").not()))
+        .stdout(
+            contains("Perturbation `ctrl`: a = unperturbed, c = 1")
+                .and(contains("Perturbation `ctrl`: a = 0, c = 1"))
+                .and(contains("Perturbation `ctrl`: a = 1, c = unperturbed"))
+                .and(contains("Perturbation `ctrl`: a = 1, c = 1")),
+        );
 }

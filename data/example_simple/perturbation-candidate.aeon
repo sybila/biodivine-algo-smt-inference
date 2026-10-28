@@ -1,0 +1,24 @@
+a -> b
+c -> b
+b -| a
+
+# `b` is activated by `a` and `c` (as `a & c` or `a | c`), `b` inhibits `a`, and `c` is an
+# input that is inactive in the wild type.
+#
+# Control question: which interventions on the candidates `a` (any value) and `c`
+# (over-expression to 1) make `t` a fixed point where `b` is active?
+
+#! state : declare : t
+#! comparison : equal : `$c/t` : 0 :
+
+#! perturbation : declare : ctrl
+#! perturbation : candidate : ctrl : a : ?
+#! perturbation : candidate : ctrl : c : 1
+
+#! perturbed : ctrl : state : fixed_point : t :
+#! comparison : equal : `t/b` : 1 :
+
+# With `b` active and `a` unperturbed, `t[a] = !t[b] = 0`. With `c` unperturbed, `t[c] = 0`.
+# Since `f_b(0, 0) = 0`, at least one of `a = 1` or `c = 1` is needed, and fixing `a` to 0
+# also needs `c = 1`. That leaves four interventions:
+#   a unperturbed, c = 1;  a = 0, c = 1;  a = 1, c unperturbed;  a = 1, c = 1.

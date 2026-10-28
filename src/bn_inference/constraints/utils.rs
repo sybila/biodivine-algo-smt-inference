@@ -15,6 +15,7 @@ impl ConstraintStrings {
     pub const FIXED_POINT: &str = "fixed_point";
     pub const COMPARISON: &str = "comparison";
     pub const DECLARE: &str = "declare";
+    pub const CANDIDATE: &str = "candidate";
 
     pub const EQUAL: &str = "equal";
     pub const NOT_EQUAL: &str = "not_equal";

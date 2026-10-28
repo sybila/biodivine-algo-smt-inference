@@ -236,6 +236,27 @@ impl TypedAst {
         }
     }
 
+    /// Produce `if condition { then } else { otherwise }`.
+    ///
+    /// Both branches must be of the same type.
+    pub fn ite(
+        condition: &Bool,
+        then: &TypedAst,
+        otherwise: &TypedAst,
+    ) -> Result<TypedAst, anyhow::Error> {
+        match (then, otherwise) {
+            (TypedAst::Int(a), TypedAst::Int(b)) => Ok(TypedAst::Int(condition.ite(a, b))),
+            (TypedAst::Bool(a), TypedAst::Bool(b)) => Ok(TypedAst::Bool(condition.ite(a, b))),
+            _ => Err(anyhow!(
+                "`{}` and `{}` have different types: `{:?} != {:?}`",
+                then,
+                otherwise,
+                then.sort_kind(),
+                otherwise.sort_kind()
+            )),
+        }
+    }
+
     /// Produce a [`Bool`] expression that is equivalent to `self == other`.
     ///
     /// Currently, this operation is only supported if both ASTs are of the same type.

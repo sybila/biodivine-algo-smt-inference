@@ -109,11 +109,13 @@ The compared values need to be enclosed in backticks (i.e, \`). In general, all 
 
 Note that for the whole states, the only supported comparisons are `equal` and `not-equal`, as there are multiple partial orders that we could consider to implement the remaining comparisons.
 
-**Perturbations** A perturbation is a named assignment of values to variables (an over-expression or a knockout). While a constraint is asserted under that name, the update function of each listed variable is replaced by its value. A value is either a constant, which must lie in the variable's domain, or `?`, which lets the solver infer it. An inferred value is chosen once per perturbation and ranges over the variable's domain, so all constraints under that perturbation see the same value. Symbolic states are shared with the unperturbed network, so a perturbation changes only constraints that evaluate update functions (fixed points, and comparisons that use `$variable/state` for a clamped variable). A comparison of two state values is unchanged. Regulation constraints are not read under a perturbation.
+**Perturbations** A perturbation is a named assignment of values to variables (an over-expression or a knockout). While a constraint is asserted under that name, the update function of each listed variable is replaced by its value. A value is either a specified constant, which must lie in the variable's domain, or `?`, which lets the solver infer it. An inferred value is chosen once per perturbation and ranges over the variable's domain, so all constraints under that perturbation see the same value. Symbolic states are shared with the unperturbed network, so a perturbation changes only constraints that evaluate update functions (fixed points, and comparisons that use `$variable/state` for a perturbed variable). A comparison of two state values is unchanged. Regulation constraints under a perturbation are currently not allowed.
 
 Names are declared with `perturbation : declare`. A declaration with no assignments is valid. Declaring the same name twice is an error, as is an unknown variable or a value that is neither a number nor `?`.
 
-`solver_prototype --print-perturbations` prints the value of each listed variable in every perturbation. Known limitation: an inferred value that no constraint uses has no effect on the solution. An example is a perturbation without constraints that evaluate the clamped variable's update function. Its printed value is arbitrary and can lie outside the variable's domain, and projecting onto it enumerates every choice. The same applies to a declared state that no constraint uses.
+**Candidates** A variable listed under `perturbation : candidate` instead of `perturbation : declare` is a candidate: the solver decides whether the perturbation fixes it to its value. An unperturbed candidate keeps its update function. The value syntax is the same (`?` or a number). A perturbation with candidates thus describes a family of interventions: its declared variables are always perturbed, and any subset of its candidates is perturbed on top. The decision is shared by all constraints under that perturbation. A candidate needs its perturbation to be declared with `perturbation : declare : <name>`, and a variable cannot be both declared and a candidate of the same perturbation. *Smaller interventions are not preferred yet, so perturbing more candidates than necessary is a valid solution.*
+
+`solver_prototype --print-perturbations` prints the value of each listed variable in every perturbation, and `unperturbed` for a candidate that the solution does not perturb. Known limitation: an inferred value that no constraint uses has no effect on the solution. An example is a perturbation without constraints that evaluate the perturbed variable's update function. Its printed value is arbitrary and can lie outside the variable's domain, and projecting onto it enumerates every choice. The same applies to a declared state that no constraint uses.
 
 Under `perturbed / <name>`, the solver reads state comparisons, fixed points, and value comparisons. Those accept `weight` and `priority_class` in the same way as the unperturbed forms. Full examples are `data/example_simple/perturbation-sat.aeon` and `data/example_simple/perturbation-unsat.aeon`.
 
@@ -136,7 +138,7 @@ Under `perturbed / <name>`, the solver reads state comparisons, fixed points, an
 
 ```
 # Network `a -> b`, `b -| a`: a negative loop without a fixed point.
-# Find the value to clamp `a` to so that `t` becomes a fixed point with `b` active.
+# Find the value to fix `a` to so that `t` becomes a fixed point with `b` active.
 # The solver infers `a = 1`. See `data/example_simple/perturbation-inferred.aeon`
 # and its weighted variant `perturbation-inferred-weighted.aeon`.
 
@@ -145,6 +147,21 @@ Under `perturbed / <name>`, the solver reads state comparisons, fixed points, an
 
 #! perturbed : ctrl : state : fixed_point : t :
 #! comparison : equal : `t/b` : 1 :
+```
+
+```
+# Network `a -> b`, `c -> b`, `b -| a`, where the input `c` is inactive in the wild type.
+# Find the interventions on the candidates `a` (any value) and `c` (over-expression)
+# that make `t` a fixed point with `b` active. The solver finds four, for example
+# `a = 1, c = unperturbed`. See `data/example_simple/perturbation-candidate.aeon`.
+
+#! perturbation : declare : ctrl
+#! perturbation : candidate : ctrl : a : ?
+#! perturbation : candidate : ctrl : c : 1
+
+#! perturbed : ctrl : state : fixed_point : t :
+#! comparison : equal : `t/b` : 1 :
+#! comparison : equal : `$c/t` : 0 :
 ```
 
 ### Enumeration of solutions
@@ -161,10 +178,12 @@ If you want to enumerate more than one solution, use `--solutions=X` to indicate
 use one or more `--projection=X` arguments to indicate that you only want the enumerated solutions to be unique
 with respect to some subset of the specification (specific variable in a state = `state/var`, all variables in
 a state = `state/*`, specific variable across all states = `*/var`, all state data = `*/*`, specific update function
- = `$var`, all update functions = `$*`, inferred value of a variable in a perturbation = `@perturbation/var`,
-all inferred values of a perturbation = `@perturbation/*`, all inferred values = `@*/*`; don't forget to escape `$`
-if running from `bash`). `solver_prototype` projects onto `*/*`, `$*`, and `@*/*` by default. Fixed values are never
-enumerated. The solver will
+ = `$var`, all update functions = `$*`, perturbed variable in a perturbation = `@perturbation/var`,
+all perturbed variables of a perturbation = `@perturbation/*`, all perturbed variables = `@*/*`; don't forget to escape `$`
+if running from `bash`). `solver_prototype` projects onto `*/*`, `$*`, and `@*/*` by default. Projecting onto a perturbed variable
+enumerates its inferred value and, for a candidate, whether it is perturbed. The value of an unperturbed candidate and a
+declared constant value are never enumerated. Function points that only matter when a candidate is unperturbed are not enumerated while it is perturbed.
+The solver will
 still print everything that was requested, but only enforce uniqueness for the items indicated by `--projection`.
 
 **Important note on function enumeration:** Currently, the solver does not enumerate specific functions, but rather

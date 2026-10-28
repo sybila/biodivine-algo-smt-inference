@@ -63,7 +63,8 @@ struct Arguments {
     #[clap(long, default_value = "false")]
     print_state_valuations: bool,
 
-    /// If set to `true`, the solver will also print the value of each perturbed variable.
+    /// If set to `true`, the solver will also print the value of each perturbed variable
+    /// (`unperturbed` for a perturbation-candidate that the solution does not perturb).
     #[clap(long, default_value = "false")]
     print_perturbations: bool,
 
@@ -180,7 +181,10 @@ fn print_solution_details(
             let values = encoder
                 .decode_perturbation(&perturbation, model)
                 .into_iter()
-                .map(|(var, value)| format!("{} = {value}", psbn.get_variable_name(var)))
+                .map(|(var, value)| {
+                    let value = value.map_or("unperturbed".to_string(), |it| it.to_string());
+                    format!("{} = {value}", psbn.get_variable_name(var))
+                })
                 .collect::<Vec<_>>();
             println!("Perturbation `{perturbation}`: {}", values.join(", "));
         }

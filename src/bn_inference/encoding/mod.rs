@@ -1,9 +1,10 @@
 use crate::bn_inference::UpdateFunctionDefinition;
-use crate::bn_inference::{InferenceProblem, PerturbationValue};
+use crate::bn_inference::{InferenceProblem, PerturbationEntry};
 use crate::smt_solver::DynSolverExtension;
 use crate::smt_solver::utils::TypedAst;
 use biodivine_lib_param_bn::VariableId;
 use std::collections::BTreeMap;
+use z3::ast::Bool;
 
 /// Implementation of [`PerturbationEncoder`].
 mod perturbation_encoder;
@@ -19,7 +20,7 @@ pub(crate) use sidecar::SidecarQuery;
 ///
 /// [`ProblemEncoder`] implements the unperturbed ("wild type") encoding. A proxy implementor can
 /// change the encoding.
-/// For example, [`PerturbationEncoder`] does this for a permanent perturbation: clamped variables
+/// For example, [`PerturbationEncoder`] does this for a permanent perturbation: perturbed variables
 /// evaluate to a constant.
 pub trait Encoder {
     /// The [`InferenceProblem`] being encoded.
@@ -36,7 +37,7 @@ pub trait Encoder {
     /// Expression for the update function of `variable` applied to `args`.
     ///
     /// This follows that variable's update, and an implementor may replace it. A
-    /// [`PerturbationEncoder`] returns a constant for each clamped variable.
+    /// [`PerturbationEncoder`] returns a constant for each perturbed variable.
     fn mk_update_function_call(&self, variable: VariableId, args: &[TypedAst]) -> TypedAst;
 }
 
@@ -56,10 +57,10 @@ enum SidecarChecks {
 /// is also used to translate the elements of the resulting model back into an interpretable
 /// result.
 ///
-/// It owns every SMT symbol of the problem: update functions, state atoms shared by all
-/// perturbations, and inferred perturbation values. Its own [`Encoder`] implementation is the
-/// unperturbed ("wild type") view. A [`PerturbationEncoder`] wraps it to provide the view of a
-/// constraint asserted under a permanent perturbation.
+/// It owns every SMT declaration of the problem: update functions, state atoms shared by all
+/// perturbations, inferred perturbation atoms, and candidate selector constants. Its own
+/// [`Encoder`] implementation is the unperturbed ("wild type") view. A [`PerturbationEncoder`]
+/// wraps it to provide the view of a constraint asserted under a permanent perturbation.
 ///
 /// Construct with [`ProblemEncoder::prepare`], then continue with
 /// [`ProblemEncoder::check_sidecars`] and [`ProblemEncoder::into_solver`].
@@ -70,36 +71,52 @@ pub struct ProblemEncoder {
     update_functions: BTreeMap<VariableId, UpdateFunctionDefinition>,
     /// Assigns each declared state the literals necessary to construct the state.
     ///
-    // TODO: Symbols that no asserted constraint references are unconstrained. This affects
-    //  state atoms of a declared but unused state, and inferred perturbation values that no
-    //  perturbed constraint reaches. Such a symbol gets no `Int` bounds (the bounded-int
+    // TODO: Atoms that no asserted constraint references are unconstrained. This affects
+    //  state atoms of a declared but unused state, and inferred perturbation atoms that no
+    //  perturbed constraint reaches. Such an atom gets no `Int` bounds (the bounded-int
     //  extension adds them only for asserted formulas), so it can decode to an out-of-domain
     //  value. When it is projected during enumeration, it also multiplies the solutions.
-    //  Track which symbols the assertions reference, and skip the others in decoding and
+    //  Track which atoms the assertions reference, and skip the others in decoding and
     //  blocking.
     state_atoms: BTreeMap<String, BTreeMap<VariableId, TypedAst>>,
     /// Solver extensions configured during [`Self::prepare`]. Taken by [`Self::into_solver`].
     extensions: Option<Vec<DynSolverExtension>>,
     /// Sidecar checks queued by [`Self::prepare`]. [`Self::into_solver`] requires [`SidecarChecks::Passed`].
     sidecars: SidecarChecks,
-    /// Assigns each declared perturbation one symbol per inferred value. The symbols must exist
-    /// before the [`Solver`](crate::smt_solver::Solver) so their domains can be declared, and
-    /// they must outlive every short-lived [`PerturbationEncoder`] that references them.
-    perturbation_symbols: BTreeMap<String, BTreeMap<VariableId, TypedAst>>,
+    /// SMT constants of each listed variable, per declared perturbation
+    /// ([`PerturbationSymbol`]: inferred-value atom and optional candidate selector).
+    /// These must exist before the [`Solver`](crate::smt_solver::Solver) so their domains can be
+    /// declared, and they must outlive every short-lived [`PerturbationEncoder`] that
+    /// references them.
+    perturbation_symbols: BTreeMap<String, BTreeMap<VariableId, PerturbationSymbol>>,
+}
+
+/// SMT constants of one variable listed under a perturbation.
+///
+/// A variable that must be fixed to a constant has no entry.
+pub(crate) struct PerturbationSymbol {
+    /// Free SMT constant (atom) for the inferred clamp (`?`). `None` when the clamp is a fixed numeral.
+    atom: Option<TypedAst>,
+    /// Boolean constant that is true when this candidate is perturbed. `None` when the variable
+    /// must be perturbed (no selector needed).
+    selector: Option<Bool>,
 }
 
 /// A wrapper around [`ProblemEncoder`] that overrides the update functions of certain variables
 /// with a value, implementing a permanent perturbation (over-expression or knockout).
 ///
-/// A fixed value becomes a constant. An inferred value becomes a symbol owned by the
-/// [`ProblemEncoder`] and shared by all constraints under the same perturbation. Symbolic states
-/// are shared with the wild type, so the perturbation only changes calls to an update function.
-/// Unclamped variables fall back to the wild-type update.
+/// A fixed value becomes a constant. An inferred value becomes a free SMT symbol (atom)
+/// owned by the [`ProblemEncoder`] and shared by all constraints under the same perturbation.
+///
+/// A candidate becomes `ite(selector, clamp, wild-type update)`, where the selector is a
+/// Boolean constant also owned by the [`ProblemEncoder`]. Symbolic states are shared with the
+/// wild type, so the perturbation only changes calls to an update function. Unlisted variables
+/// fall back to the wild-type update.
 /// Regulation perturbations are not supported.
 ///
 /// Construct with [`ProblemEncoder::perturbation_encoder`].
 pub struct PerturbationEncoder<'a> {
     wild_type: &'a ProblemEncoder,
-    values: &'a BTreeMap<VariableId, PerturbationValue>,
-    symbols: &'a BTreeMap<VariableId, TypedAst>,
+    entries: &'a BTreeMap<VariableId, PerturbationEntry>,
+    symbols: &'a BTreeMap<VariableId, PerturbationSymbol>,
 }

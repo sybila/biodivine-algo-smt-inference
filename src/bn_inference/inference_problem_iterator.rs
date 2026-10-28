@@ -61,16 +61,16 @@ pub enum BlockingAtom {
     /// blocking atoms are exhausted.
     FunctionPoints(String),
 
-    /// Block the inferred values of all perturbations (represented as `@*/*`).
+    /// Block the perturbed variable values of all perturbations (represented as `@*/*`).
     AllPerturbations,
 
-    /// Block the inferred values of one perturbation (represented as `@perturbation/*`).
+    /// Block the perturbed variable values of one perturbation (represented as `@perturbation/*`).
     Perturbation(String),
 
-    /// Block the inferred value of one variable in a perturbation
-    /// (represented as `@perturbation/variable`).
+    /// Block how a perturbation perturbs one variable (represented as `@perturbation/variable`).
     ///
-    /// Fixed values are never blocked.
+    /// For a candidate, this blocks whether it is perturbed, and its inferred value only when it
+    /// is perturbed. A fixed value that must be perturbed is never blocked.
     PerturbationVariable(String, String),
 }
 
@@ -169,6 +169,17 @@ pub struct InferenceProblemIterator<'a> {
     blocking_atoms: BTreeSet<BlockingAtom>,
     // Precomputed map of all unique function applications. This is used for blocking
     // functions (no need to search through all assertions on every iteration).
+    //
+    // TODO: These are syntactic occurrences, not points the current model depends on.
+    //       Blocking them can enumerate completions that differ only at unused inputs: dead
+    //       `ite` branches of candidate perturbations, unused state/perturbation atoms,
+    //       unsatisfied soft constraints, and applications that appear only in extension
+    //       lemmas or bounds. Folding known Booleans (candidate selectors) and simplifying —
+    //       as `fix_candidate_selectors` did — drops some dead `ite` branches but does not
+    //       fix the general relevance problem. See also the TODO on `ProblemEncoder::state_atoms`.
+    // TODO: These are collected before the solver is constructed, so they do not depend on
+    //       the solver's current state. This may be a problem if solver creates additional
+    //       constraints during iteration involving new function applications.
     unique_fn_applications: BTreeMap<VariableId, LinkedHashSet<TypedAst>>,
 }
 
@@ -181,24 +192,6 @@ impl<'a> InferenceProblemIterator<'a> {
         // Check that all blocking atoms are valid.
         for atom in blocking_atoms {
             atom.validate(&encoder.problem)?;
-        }
-
-        fn collect_applications(
-            solver: &Solver,
-            declaration: &FuncDecl,
-        ) -> LinkedHashSet<TypedAst> {
-            let mut applications = LinkedHashSet::new();
-            for assertion in solver.enforced_constraints() {
-                applications.extend(
-                    extract_specific_function_applications(assertion, declaration)
-                        .into_iter()
-                        .map(|it| {
-                            TypedAst::try_from(it)
-                                .expect("Correctness violation: Function has invalid type.")
-                        }),
-                );
-            }
-            applications
         }
 
         // Collect metadata for function applications.
@@ -214,7 +207,10 @@ impl<'a> InferenceProblemIterator<'a> {
                 {
                     // Only uninterpreted functions need to be processed this way. Fully specified
                     // functions do not need to be blocked.
-                    fn_applications.insert(var_id, collect_applications(&solver, declaration));
+                    fn_applications.insert(
+                        var_id,
+                        collect_applications(solver.enforced_constraints(), declaration),
+                    );
                 }
             }
 
@@ -223,7 +219,10 @@ impl<'a> InferenceProblemIterator<'a> {
                     if let UpdateFunctionDefinition::Uninterpreted(declaration) =
                         encoder.update_function(var_id)
                     {
-                        fn_applications.insert(var_id, collect_applications(&solver, declaration));
+                        fn_applications.insert(
+                            var_id,
+                            collect_applications(solver.enforced_constraints(), declaration),
+                        );
                     }
                 }
             }
@@ -295,12 +294,16 @@ impl<'a> InferenceProblemIterator<'a> {
 
     /// Generate a [`Bool`] formula that is true in every model that shares the same
     /// point-based partial specification of all update functions.
-    fn block_all_functions(&self, model: &Model) -> Bool {
+    fn block_all_functions(
+        &self,
+        model: &Model,
+        applications: &BTreeMap<VariableId, LinkedHashSet<TypedAst>>,
+    ) -> Bool {
         let args = self
             .encoder
             .problem
             .variables()
-            .map(|var| self.block_function_points(model, var))
+            .map(|var| self.block_function_points(model, var, applications))
             .collect::<Vec<_>>();
         Bool::and(&args)
     }
@@ -308,10 +311,14 @@ impl<'a> InferenceProblemIterator<'a> {
     /// Generate a [`Bool`] formula that is true in every model that shares the same
     /// point-based partial specification of the update function corresponding
     /// to the given variable.
-    fn block_function_points(&self, model: &Model, variable: VariableId) -> Bool {
+    fn block_function_points(
+        &self,
+        model: &Model,
+        variable: VariableId,
+        applications: &BTreeMap<VariableId, LinkedHashSet<TypedAst>>,
+    ) -> Bool {
         if let UpdateFunctionDefinition::Uninterpreted(_) = self.encoder.update_function(variable) {
-            let points = self
-                .unique_fn_applications
+            let points = applications
                 .get(&variable)
                 .expect("Correctness violation: Function points not found.");
 
@@ -354,28 +361,42 @@ impl<'a> InferenceProblemIterator<'a> {
         }
     }
 
-    /// Generate a [`Bool`] formula that is true in every model that shares the inferred value
-    /// of `variable` in `perturbation` with the given [`Model`].
+    /// Generate a [`Bool`] formula that is true in every model that shares the perturbation of
+    /// `variable` in `perturbation` with the given [`Model`].
     ///
-    /// Fixed values produce `true`.
+    /// For a candidate perturbation, this is whether it is perturbed and, only if it is, its value.
+    /// A fixed value that must be perturbed produces `true`.
     fn block_perturbation_value(
         &self,
         model: &Model,
         perturbation: &str,
         variable: VariableId,
     ) -> Bool {
-        let Some(symbol) = self
+        let mut clause = Vec::new();
+        if let Some(selector) = self
             .encoder
-            .perturbation_value_symbol(perturbation, variable)
-        else {
-            return Bool::from_bool(true);
-        };
-        let value = symbol
-            .eval_as_constant(model)
-            .expect("Correctness violation: Cannot evaluate perturbation value.");
-        symbol
-            .eq(&symbol.ast_type().new_value(value))
-            .expect("Correctness violation: Value and its evaluation are incomparable.")
+            .perturbation_selector_symbol(perturbation, variable)
+        {
+            let perturbed = model
+                .eval(selector, true)
+                .and_then(|it| it.as_bool())
+                .expect("Correctness violation: Cannot evaluate perturbation selector.");
+            if !perturbed {
+                // The value of an unperturbed candidate does not matter.
+                return selector.not();
+            }
+            clause.push(selector.clone());
+        }
+        if let Some(atom) = self.encoder.perturbation_value_atom(perturbation, variable) {
+            let value = atom
+                .eval_as_constant(model)
+                .expect("Correctness violation: Cannot evaluate perturbation atom.");
+            clause.push(
+                atom.eq(&atom.ast_type().new_value(value))
+                    .expect("Correctness violation: Atom and its evaluation are incomparable."),
+            );
+        }
+        Bool::and(&clause)
     }
 
     /// Generate a [`Bool`] formula that is true in every model that shares all inferred
@@ -426,12 +447,13 @@ impl<'a> Iterator for InferenceProblemIterator<'a> {
             Err(error) => return Some(Err(error)),
         };
 
+        let applications = &self.unique_fn_applications;
         let mut blocking_clauses = Vec::new();
 
         for block in &self.blocking_atoms {
             let clause = match block {
                 BlockingAtom::AllStates => self.block_all_state_atoms(&model),
-                BlockingAtom::AllFunctions => self.block_all_functions(&model),
+                BlockingAtom::AllFunctions => self.block_all_functions(&model, applications),
                 BlockingAtom::State(state_name) => self.block_state_atoms(&model, state_name),
                 BlockingAtom::Variable(var_name) => {
                     self.block_variable_atoms(&model, self.get_variable(var_name))
@@ -440,7 +462,7 @@ impl<'a> Iterator for InferenceProblemIterator<'a> {
                     self.block_state_variable_atom(&model, state_name, self.get_variable(var_name))
                 }
                 BlockingAtom::FunctionPoints(var_name) => {
-                    self.block_function_points(&model, self.get_variable(var_name))
+                    self.block_function_points(&model, self.get_variable(var_name), applications)
                 }
                 BlockingAtom::AllPerturbations => self.block_all_perturbations(&model),
                 BlockingAtom::Perturbation(perturbation) => {
@@ -462,4 +484,23 @@ impl<'a> Iterator for InferenceProblemIterator<'a> {
 
         Some(Ok(model))
     }
+}
+
+/// Unique applications of `declaration` in `assertions`.
+fn collect_applications<'a>(
+    assertions: impl IntoIterator<Item = &'a Bool>,
+    declaration: &FuncDecl,
+) -> LinkedHashSet<TypedAst> {
+    let mut applications = LinkedHashSet::new();
+    for assertion in assertions {
+        applications.extend(
+            extract_specific_function_applications(assertion, declaration)
+                .into_iter()
+                .map(|it| {
+                    TypedAst::try_from(it)
+                        .expect("Correctness violation: Function has invalid type.")
+                }),
+        );
+    }
+    applications
 }

@@ -10,6 +10,7 @@ use anyhow::anyhow;
 use biodivine_lib_param_bn::{BooleanNetwork, Regulation, RegulatoryGraph, VariableId};
 use std::collections::BTreeMap;
 use z3::Model;
+use z3::ast::Bool;
 
 /// First registered monotonicity extension of the given [`Solver`], if any.
 ///
@@ -46,7 +47,8 @@ impl ProblemEncoder {
 
     /// Extract the value of each variable listed under the named perturbation.
     ///
-    /// Fixed values are returned as declared. Inferred values are read from `model`.
+    /// Returns `None` for a candidate variable that `model` leaves unperturbed. Otherwise,
+    /// fixed values are returned as declared and inferred values are read from `model`.
     ///
     /// # Panics
     ///
@@ -55,23 +57,31 @@ impl ProblemEncoder {
         &self,
         perturbation: &str,
         model: &Model,
-    ) -> BTreeMap<VariableId, u32> {
+    ) -> BTreeMap<VariableId, Option<u32>> {
         let entries = self
             .problem
             .get_perturbation(perturbation)
             .unwrap_or_else(|| panic!("Unknown perturbation `{perturbation}`."));
         entries
             .iter()
-            .map(|(var, value)| {
-                let decoded = match *value {
+            .map(|(var, entry)| {
+                if let Some(selector) = self.perturbation_selector_symbol(perturbation, *var)
+                    && !eval_bool(selector, model)
+                {
+                    // This candidate variable is left unperturbed, so its value is not relevant.
+                    return (*var, None);
+                }
+                let decoded = match entry.value {
+                    // An input-fixed value is returned as is.
                     PerturbationValue::Fixed(value) => value,
+                    // An inferred value is read from the model.
                     PerturbationValue::Inferred => self
-                        .perturbation_value_symbol(perturbation, *var)
-                        .expect("Correctness violation: Inferred value has no symbol.")
+                        .perturbation_value_atom(perturbation, *var)
+                        .expect("Correctness violation: Inferred value has no atom.")
                         .eval_as_constant(model)
                         .expect("Correctness violation: AST does not evaluate to a constant."),
                 };
-                (*var, decoded)
+                (*var, Some(decoded))
             })
             .collect()
     }
@@ -96,6 +106,14 @@ impl ProblemEncoder {
             UpdateFunctionDefinition::Uninterpreted(declaration) => {
                 // Collect input/output points from every application of this function that
                 // appears in a constraint the current strategy actually enforces.
+                //
+                // TODO: A syntactic occurrence is not always a point this `model` depends on.
+                //       Dead `ite` branches of candidate perturbations, unused state/perturbation
+                //       atoms, unsatisfied soft constraints, and extension lemmas/bounds can mention
+                //       `f` without pinning it, so decode can print an arbitrary completion. Folding
+                //       known Booleans (candidate selectors) and simplifying — as
+                //       `fix_candidate_selectors` did — helps for explicit `ite`s but is not a
+                //       general relevance test. See also the TODO on `ProblemEncoder::state_atoms`.
                 let mut point_function =
                     extract_function_points(solver.enforced_constraints(), declaration, model)?;
                 // The extracted points are equalities. If an argument is monotone, rewrite
@@ -172,4 +190,12 @@ impl ProblemEncoder {
         }
         Ok(bn)
     }
+}
+
+/// Value of `formula` in `model`, with model completion.
+fn eval_bool(formula: &Bool, model: &Model) -> bool {
+    model
+        .eval(formula, true)
+        .and_then(|it| it.as_bool())
+        .expect("Correctness violation: Formula does not evaluate to a Boolean.")
 }
