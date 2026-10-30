@@ -5,6 +5,7 @@ use crate::bn_inference::{
 };
 use crate::smt_solver::utils::TypedAst;
 use biodivine_lib_param_bn::VariableId;
+use std::borrow::Cow;
 
 impl Encoder for PerturbationEncoder<'_> {
     fn problem(&self) -> &InferenceProblem {
@@ -37,29 +38,22 @@ impl Encoder for PerturbationEncoder<'_> {
 }
 
 impl PerturbationEncoder<'_> {
-    /// Replace the regulator arguments of `target` that this perturbation perturbs.
-    fn perturb_arguments(&self, target: VariableId, args: &[TypedAst]) -> Vec<TypedAst> {
+    /// Replace the regulator arguments of `target` that this perturbation perturbs. The
+    /// arguments are only copied if `target` has a perturbed regulation.
+    fn perturb_arguments<'b>(
+        &self,
+        target: VariableId,
+        args: &'b [TypedAst],
+    ) -> Cow<'b, [TypedAst]> {
+        let Some(regulations) = self.regulations.get(&target) else {
+            return Cow::Borrowed(args);
+        };
         let mut args = args.to_vec();
-        for (element, entry) in self.entries {
-            let PerturbedElement::Regulation {
-                regulator,
-                target: regulated,
-            } = *element
-            else {
-                continue;
-            };
-
-            if regulated != target {
-                continue;
-            }
-
-            let index = self.problem()[target]
-                .regulator_index(regulator)
-                .expect("Correctness violation: Perturbed regulation does not exist.");
-            let original = args[index].clone();
-            args[index] = self.apply(*element, entry, || original);
+        for (index, element, entry) in regulations {
+            let original = args[*index].clone();
+            args[*index] = self.apply(*element, entry, || original);
         }
-        args
+        Cow::Owned(args)
     }
 
     /// The value of a perturbed `element`. For a candidate, `ite(selector, value, original())`.

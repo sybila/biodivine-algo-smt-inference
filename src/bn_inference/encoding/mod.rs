@@ -121,4 +121,8 @@ pub struct PerturbationEncoder<'a> {
     wild_type: &'a ProblemEncoder,
     entries: &'a BTreeMap<PerturbedElement, PerturbationEntry>,
     symbols: &'a BTreeMap<PerturbedElement, PerturbationSymbol>,
+    /// Perturbed regulations grouped by target: the regulator's argument index in the
+    /// target's update function, the element, and its entry.
+    /// This lookup table makes `perturb_arguments` cheap.
+    regulations: BTreeMap<VariableId, Vec<(usize, PerturbedElement, &'a PerturbationEntry)>>,
 }

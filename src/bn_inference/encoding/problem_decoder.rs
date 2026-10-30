@@ -59,32 +59,56 @@ impl ProblemEncoder {
         perturbation: &str,
         model: &Model,
     ) -> BTreeMap<PerturbedElement, Option<u32>> {
-        let entries = self
-            .problem
+        self.problem
             .get_perturbation(perturbation)
-            .unwrap_or_else(|| panic!("Unknown perturbation `{perturbation}`."));
-        entries
-            .iter()
-            .map(|(element, entry)| {
-                if let Some(selector) = self.perturbation_selector_symbol(perturbation, *element)
-                    && !eval_bool(selector, model)
-                {
-                    // This candidate is left unperturbed, so its value is not relevant.
-                    return (*element, None);
-                }
-                let decoded = match entry.value {
-                    // An input-fixed value is returned as is.
-                    PerturbationValue::Fixed(value) => value,
-                    // An inferred value is read from the model.
-                    PerturbationValue::Inferred => self
-                        .perturbation_value_atom(perturbation, *element)
-                        .expect("Correctness violation: Inferred value has no atom.")
-                        .eval_as_constant(model)
-                        .expect("Correctness violation: AST does not evaluate to a constant."),
-                };
-                (*element, Some(decoded))
+            .unwrap_or_else(|| panic!("Unknown perturbation `{perturbation}`."))
+            .keys()
+            .map(|element| {
+                let decoded = self.decode_perturbed_element(perturbation, *element, model);
+                (*element, decoded)
             })
             .collect()
+    }
+
+    /// Extract the value of one `element` listed under the named perturbation; see
+    /// [`Self::decode_perturbation`].
+    ///
+    /// # Panics
+    ///
+    /// The element must be listed under the perturbation in this [`ProblemEncoder`].
+    //
+    // TODO: An inferred atom (or candidate selector) that no asserted constraint references
+    //  is unconstrained: it decodes to an arbitrary value, which can lie outside the domain
+    //  because no `Int` bounds are asserted for it, and projecting onto it multiplies the
+    //  enumerated solutions. To be resolved with the decoding and enumeration rework; see
+    //  also the TODO on `ProblemEncoder::state_atoms`.
+    pub fn decode_perturbed_element(
+        &self,
+        perturbation: &str,
+        element: PerturbedElement,
+        model: &Model,
+    ) -> Option<u32> {
+        let entry = self
+            .problem
+            .get_perturbation(perturbation)
+            .and_then(|entries| entries.get(&element))
+            .unwrap_or_else(|| panic!("Unknown element in perturbation `{perturbation}`."));
+        if let Some(selector) = self.perturbation_selector_symbol(perturbation, element)
+            && !eval_bool(selector, model)
+        {
+            // This candidate is left unperturbed, so its value is not relevant.
+            return None;
+        }
+        Some(match entry.value {
+            // An input-fixed value is returned as is.
+            PerturbationValue::Fixed(value) => value,
+            // An inferred value is read from the model.
+            PerturbationValue::Inferred => self
+                .perturbation_value_atom(perturbation, element)
+                .expect("Correctness violation: Inferred value has no atom.")
+                .eval_as_constant(model)
+                .expect("Correctness violation: AST does not evaluate to a constant."),
+        })
     }
 
     /// Extract the update function inferred for the given [`VariableId`].
@@ -111,10 +135,10 @@ impl ProblemEncoder {
                 // TODO: A syntactic occurrence is not always a point this `model` depends on.
                 //       Dead `ite` branches of candidate perturbations, unused state/perturbation
                 //       atoms, unsatisfied soft constraints, and extension lemmas/bounds can mention
-                //       `f` without pinning it, so decode can print an arbitrary completion. Folding
-                //       known Booleans (candidate selectors) and simplifying — as
-                //       `fix_candidate_selectors` did — helps for explicit `ite`s but is not a
-                //       general relevance test. See also the TODO on `ProblemEncoder::state_atoms`.
+                //       `f` without pinning it, so decode can print an arbitrary completion.
+                //       Substituting the candidate selectors and simplifying would help for
+                //       explicit `ite`s, but is not a general relevance test. See also the TODO on
+                //       `ProblemEncoder::state_atoms`.
                 let mut point_function =
                     extract_function_points(solver.enforced_constraints(), declaration, model)?;
                 // The extracted points are equalities. If an argument is monotone, rewrite

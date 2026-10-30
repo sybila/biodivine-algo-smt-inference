@@ -212,9 +212,9 @@ pub struct InferenceProblemIterator<'a> {
     //       Blocking them can enumerate completions that differ only at unused inputs: dead
     //       `ite` branches of candidate perturbations, unused state/perturbation atoms,
     //       unsatisfied soft constraints, and applications that appear only in extension
-    //       lemmas or bounds. Folding known Booleans (candidate selectors) and simplifying —
-    //       as `fix_candidate_selectors` did — drops some dead `ite` branches but does not
-    //       fix the general relevance problem. See also the TODO on `ProblemEncoder::state_atoms`.
+    //       lemmas or bounds. Substituting the candidate selectors and simplifying would drop
+    //       some dead `ite` branches, but does not fix the general relevance problem. See also
+    //       the TODO on `ProblemEncoder::state_atoms`.
     // TODO: These are collected before the solver is constructed, so they do not depend on
     //       the solver's current state. This may be a problem if solver creates additional
     //       constraints during iteration involving new function applications.
@@ -332,16 +332,12 @@ impl<'a> InferenceProblemIterator<'a> {
 
     /// Generate a [`Bool`] formula that is true in every model that shares the same
     /// point-based partial specification of all update functions.
-    fn block_all_functions(
-        &self,
-        model: &Model,
-        applications: &BTreeMap<VariableId, LinkedHashSet<TypedAst>>,
-    ) -> Bool {
+    fn block_all_functions(&self, model: &Model) -> Bool {
         let args = self
             .encoder
             .problem
             .variables()
-            .map(|var| self.block_function_points(model, var, applications))
+            .map(|var| self.block_function_points(model, var))
             .collect::<Vec<_>>();
         Bool::and(&args)
     }
@@ -349,14 +345,10 @@ impl<'a> InferenceProblemIterator<'a> {
     /// Generate a [`Bool`] formula that is true in every model that shares the same
     /// point-based partial specification of the update function corresponding
     /// to the given variable.
-    fn block_function_points(
-        &self,
-        model: &Model,
-        variable: VariableId,
-        applications: &BTreeMap<VariableId, LinkedHashSet<TypedAst>>,
-    ) -> Bool {
+    fn block_function_points(&self, model: &Model, variable: VariableId) -> Bool {
         if let UpdateFunctionDefinition::Uninterpreted(_) = self.encoder.update_function(variable) {
-            let points = applications
+            let points = self
+                .unique_fn_applications
                 .get(&variable)
                 .expect("Correctness violation: Function points not found.");
 
@@ -410,31 +402,11 @@ impl<'a> InferenceProblemIterator<'a> {
         perturbation: &str,
         element: PerturbedElement,
     ) -> Bool {
-        let mut clause = Vec::new();
-        if let Some(selector) = self
+        let decoded = self
             .encoder
-            .perturbation_selector_symbol(perturbation, element)
-        {
-            let perturbed = model
-                .eval(selector, true)
-                .and_then(|it| it.as_bool())
-                .expect("Correctness violation: Cannot evaluate perturbation selector.");
-            if !perturbed {
-                // The value of an unperturbed candidate does not matter.
-                return selector.not();
-            }
-            clause.push(selector.clone());
-        }
-        if let Some(atom) = self.encoder.perturbation_value_atom(perturbation, element) {
-            let value = atom
-                .eval_as_constant(model)
-                .expect("Correctness violation: Cannot evaluate perturbation atom.");
-            clause.push(
-                atom.eq(&atom.ast_type().new_value(value))
-                    .expect("Correctness violation: Atom and its evaluation are incomparable."),
-            );
-        }
-        Bool::and(&clause)
+            .decode_perturbed_element(perturbation, element, model);
+        self.encoder
+            .mk_perturbation_eq(perturbation, element, decoded)
     }
 
     /// Generate a [`Bool`] formula that is true in every model that shares the perturbation of
@@ -485,13 +457,12 @@ impl<'a> Iterator for InferenceProblemIterator<'a> {
             Err(error) => return Some(Err(error)),
         };
 
-        let applications = &self.unique_fn_applications;
         let mut blocking_clauses = Vec::new();
 
         for block in &self.blocking_atoms {
             let clause = match block {
                 BlockingAtom::AllStates => self.block_all_state_atoms(&model),
-                BlockingAtom::AllFunctions => self.block_all_functions(&model, applications),
+                BlockingAtom::AllFunctions => self.block_all_functions(&model),
                 BlockingAtom::State(state_name) => self.block_state_atoms(&model, state_name),
                 BlockingAtom::Variable(var_name) => {
                     self.block_variable_atoms(&model, self.get_variable(var_name))
@@ -500,7 +471,7 @@ impl<'a> Iterator for InferenceProblemIterator<'a> {
                     self.block_state_variable_atom(&model, state_name, self.get_variable(var_name))
                 }
                 BlockingAtom::FunctionPoints(var_name) => {
-                    self.block_function_points(&model, self.get_variable(var_name), applications)
+                    self.block_function_points(&model, self.get_variable(var_name))
                 }
                 BlockingAtom::AllPerturbations => self.block_all_perturbations(&model),
                 BlockingAtom::Perturbation(perturbation) => {

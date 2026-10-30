@@ -332,27 +332,25 @@ impl ProblemEncoder {
 
     /// Assert every constraint into an already constructed [`Solver`].
     ///
-    /// A constraint with a perturbation name is asserted through a [`PerturbationEncoder`]
-    /// for that name. Other constraints use the wild-type encoding of this encoder.
+    /// A constraint with a perturbation name is asserted through the [`PerturbationEncoder`]
+    /// for that name, built once per perturbation. Other constraints use this wild-type encoder.
     pub(crate) fn assert_into(&self, solver: &mut Solver) -> Result<(), anyhow::Error> {
-        let mut encoders = BTreeMap::new();
-        for name in self.problem.perturbations() {
-            let encoder = self.perturbation_encoder(name.as_str());
-            encoders.insert(name, encoder);
-        }
-
-        // TODO: perhaps group constraints by perturbation, and assert them in one go?
-        //       That would allow for reusing the same perturbation encoder for multiple constraints.
+        let encoders = self
+            .problem
+            .perturbations()
+            .map(|name| {
+                let encoder = self.perturbation_encoder(&name);
+                (name, encoder)
+            })
+            .collect::<BTreeMap<_, _>>();
         for (constraint, perturbation) in self.problem.constraints() {
-            if let Some(name) = perturbation {
-                // Prepare a temporary encoder for this perturbation, which is applied on top of the wild-type encoding.
-                let perturbation_encoder = encoders
+            let encoder: &dyn Encoder = match perturbation {
+                Some(name) => encoders
                     .get(name)
-                    .expect("Correctness violation: Unknown perturbation.");
-                constraint.assert_self(perturbation_encoder, solver)?;
-            } else {
-                constraint.assert_self(self, solver)?;
-            }
+                    .expect("Correctness violation: Unknown perturbation."),
+                None => self,
+            };
+            constraint.assert_self(encoder, solver)?;
         }
         Ok(())
     }
@@ -371,10 +369,23 @@ impl ProblemEncoder {
             .perturbation_symbols
             .get(perturbation)
             .unwrap_or_else(|| panic!("Unknown perturbation `{perturbation}`."));
+        let mut regulations: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for (element, entry) in entries {
+            if let PerturbedElement::Regulation { regulator, target } = *element {
+                let index = self.problem[target]
+                    .regulator_index(regulator)
+                    .expect("Correctness violation: Perturbed regulation does not exist.");
+                regulations
+                    .entry(target)
+                    .or_default()
+                    .push((index, *element, entry));
+            }
+        }
         PerturbationEncoder {
             wild_type: self,
             entries,
             symbols,
+            regulations,
         }
     }
 
@@ -409,6 +420,34 @@ impl ProblemEncoder {
             .get(&element)?
             .selector
             .as_ref()
+    }
+
+    /// A formula that is true exactly in models where `element` of `perturbation` decodes to
+    /// `decoded` (see [`Self::decode_perturbed_element`]).
+    ///
+    /// For a candidate, `None` (unperturbed) gives `!selector`, and `Some(v)` gives
+    /// `selector & atom = v` (just `selector` for a fixed value). For an element that must be
+    /// perturbed, it is `atom = v` for an inferred value and `true` for a fixed one.
+    pub fn mk_perturbation_eq(
+        &self,
+        perturbation: &str,
+        element: PerturbedElement,
+        decoded: Option<u32>,
+    ) -> Bool {
+        let selector = self.perturbation_selector_symbol(perturbation, element);
+        let Some(value) = decoded else {
+            return selector
+                .expect("Correctness violation: Only a candidate can be unperturbed.")
+                .not();
+        };
+        let mut clause = Vec::from_iter(selector.cloned());
+        if let Some(atom) = self.perturbation_value_atom(perturbation, element) {
+            clause.push(
+                atom.eq(&atom.ast_type().new_value(value))
+                    .expect("Correctness violation: Atom and its value are incomparable."),
+            );
+        }
+        Bool::and(&clause)
     }
 
     /// Creates the SMT constants of each perturbation: one atom per inferred value, and one
