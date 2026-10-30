@@ -1,7 +1,8 @@
 use crate::bn_inference::UpdateFunctionDefinition;
+use crate::bn_inference::constraints::check_perturbation_exists;
 use crate::bn_inference::constraints::check_state_exists;
 use crate::bn_inference::constraints::check_variable_name_exists;
-use crate::bn_inference::{InferenceProblem, InferenceProblemEncoder};
+use crate::bn_inference::{Encoder, InferenceProblem, PerturbedElement, ProblemEncoder};
 use crate::smt_solver::Solver;
 use crate::smt_solver::utils::{TypedAst, extract_specific_function_applications};
 use anyhow::anyhow;
@@ -21,6 +22,17 @@ static RE_DOLLAR_NAME: LazyLock<Regex> =
 /// Matches `name/name`, `*/name`, `name/*`, and `*/*` to identify `state/variable` combinations.
 static RE_NAME_SLASH_NAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^([a-zA-Z_][a-zA-Z0-9_]*|\*)/([a-zA-Z_][a-zA-Z0-9_]*|\*)$").unwrap()
+});
+
+/// Matches `@name/name->name` to identify a `perturbation/regulator->target` combination.
+static RE_AT_NAME_SLASH_REGULATION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^@([a-zA-Z_][a-zA-Z0-9_]*)/([a-zA-Z_][a-zA-Z0-9_]*)->([a-zA-Z_][a-zA-Z0-9_]*)$")
+        .unwrap()
+});
+
+/// Matches `@name/name`, `@name/*`, and `@*/*` to identify `perturbation/variable` combinations.
+static RE_AT_NAME_SLASH_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^@([a-zA-Z_][a-zA-Z0-9_]*|\*)/([a-zA-Z_][a-zA-Z0-9_]*|\*)$").unwrap()
 });
 
 /// Represents a single "object" that can be blocked during solution enumeration. When multiple
@@ -54,6 +66,24 @@ pub enum BlockingAtom {
     /// constraints and will simply repeat the same result until other options for the remaining
     /// blocking atoms are exhausted.
     FunctionPoints(String),
+
+    /// Block the perturbed elements (variables and regulations) of all perturbations
+    /// (represented as `@*/*`).
+    AllPerturbations,
+
+    /// Block the perturbed elements (variables and regulations) of one perturbation
+    /// (represented as `@perturbation/*`).
+    Perturbation(String),
+
+    /// Block how a perturbation perturbs one variable (represented as `@perturbation/variable`).
+    ///
+    /// For a candidate, this blocks whether it is perturbed, and its inferred value only when it
+    /// is perturbed. A fixed value that must be perturbed is never blocked.
+    PerturbationVariable(String, String),
+
+    /// Block how a perturbation perturbs one regulation (represented as `@perturbation/regulator->target`).
+    /// Same rules as for [`BlockingAtom::PerturbationVariable`].
+    PerturbationRegulation(String, String, String),
 }
 
 impl BlockingAtom {
@@ -70,7 +100,46 @@ impl BlockingAtom {
                 check_variable_name_exists(problem, var_name)?;
                 Ok(())
             }
-            BlockingAtom::AllStates | BlockingAtom::AllFunctions => Ok(()),
+            BlockingAtom::Perturbation(perturbation) => {
+                check_perturbation_exists(problem, perturbation)
+            }
+            BlockingAtom::PerturbationVariable(perturbation, var_name) => {
+                check_perturbation_exists(problem, perturbation)?;
+                check_variable_name_exists(problem, var_name)?;
+                let listed = problem
+                    .find_variable(var_name)
+                    .zip(problem.get_perturbation(perturbation))
+                    .is_some_and(|(var, entries)| {
+                        entries.contains_key(&PerturbedElement::Variable(var))
+                    });
+                if !listed {
+                    anyhow::bail!(
+                        "Variable `{var_name}` is not listed under perturbation `{perturbation}`."
+                    );
+                }
+                Ok(())
+            }
+            BlockingAtom::PerturbationRegulation(perturbation, regulator, target) => {
+                check_perturbation_exists(problem, perturbation)?;
+                check_variable_name_exists(problem, regulator)?;
+                check_variable_name_exists(problem, target)?;
+                let listed = problem
+                    .find_variable(regulator)
+                    .zip(problem.find_variable(target))
+                    .zip(problem.get_perturbation(perturbation))
+                    .is_some_and(|((regulator, target), entries)| {
+                        entries.contains_key(&PerturbedElement::Regulation { regulator, target })
+                    });
+                if !listed {
+                    anyhow::bail!(
+                        "Regulation `{regulator} -> {target}` is not listed under perturbation `{perturbation}`."
+                    );
+                }
+                Ok(())
+            }
+            BlockingAtom::AllStates
+            | BlockingAtom::AllFunctions
+            | BlockingAtom::AllPerturbations => Ok(()),
         }
     }
 }
@@ -83,6 +152,23 @@ impl FromStr for BlockingAtom {
             Ok(BlockingAtom::AllFunctions)
         } else if let Some(caps) = RE_DOLLAR_NAME.captures(input) {
             Ok(BlockingAtom::FunctionPoints(caps[1].to_string()))
+        } else if let Some(caps) = RE_AT_NAME_SLASH_REGULATION.captures(input) {
+            Ok(BlockingAtom::PerturbationRegulation(
+                caps[1].to_string(),
+                caps[2].to_string(),
+                caps[3].to_string(),
+            ))
+        } else if let Some(caps) = RE_AT_NAME_SLASH_NAME.captures(input) {
+            let perturbation = caps[1].to_string();
+            let var_name = caps[2].to_string();
+            match (perturbation.as_str(), var_name.as_str()) {
+                ("*", "*") => Ok(BlockingAtom::AllPerturbations),
+                ("*", _) => Err(anyhow!(
+                    "Input `{input}` is not supported; use `@perturbation/{var_name}` or `@*/*`"
+                )),
+                (_, "*") => Ok(BlockingAtom::Perturbation(perturbation)),
+                (_, _) => Ok(BlockingAtom::PerturbationVariable(perturbation, var_name)),
+            }
         } else if let Some(caps) = RE_NAME_SLASH_NAME.captures(input) {
             let state_name = caps[1].to_string();
             let var_name = caps[2].to_string();
@@ -94,7 +180,7 @@ impl FromStr for BlockingAtom {
             }
         } else {
             Err(anyhow!(
-                "Input `{input}` is not an update function (`$name`) or a state expression (`state/variable`)"
+                "Input `{input}` is not an update function (`$name`), a state expression (`state/variable`), or a perturbation expression (`@perturbation/variable` or `@perturbation/regulator->target`)"
             ))
         }
     }
@@ -105,7 +191,7 @@ impl FromStr for BlockingAtom {
 ///
 /// These "blocking atoms" can correspond to state variables or point-wise update function
 /// definitions (see [`BlockingAtom`]). The iterator also needs a reference to
-/// [`InferenceProblemEncoder`] in order to generate blocking clauses from
+/// [`ProblemEncoder`] in order to generate blocking clauses from
 /// individual [`BlockingAtom`] instances.
 ///
 /// Note that the solver is permanently modified as additional blocking clauses are added
@@ -114,43 +200,36 @@ impl FromStr for BlockingAtom {
 /// up to the user of [`InferenceProblemIterator`] to implement.
 ///
 pub struct InferenceProblemIterator<'a> {
-    encoder: &'a InferenceProblemEncoder,
+    encoder: &'a ProblemEncoder,
     solver: Solver,
     // Note: Some atoms can "overlap" (e.g., `*/*` and `x/*`). This introduces some repetition
     // into individual blocking clauses, but is ultimately harmless in terms of correctness.
     blocking_atoms: BTreeSet<BlockingAtom>,
     // Precomputed map of all unique function applications. This is used for blocking
     // functions (no need to search through all assertions on every iteration).
+    //
+    // TODO: These are syntactic occurrences, not points the current model depends on.
+    //       Blocking them can enumerate completions that differ only at unused inputs: dead
+    //       `ite` branches of candidate perturbations, unused state/perturbation atoms,
+    //       unsatisfied soft constraints, and applications that appear only in extension
+    //       lemmas or bounds. Substituting the candidate selectors and simplifying would drop
+    //       some dead `ite` branches, but does not fix the general relevance problem. See also
+    //       the TODO on `ProblemEncoder::state_atoms`.
+    // TODO: These are collected before the solver is constructed, so they do not depend on
+    //       the solver's current state. This may be a problem if solver creates additional
+    //       constraints during iteration involving new function applications.
     unique_fn_applications: BTreeMap<VariableId, LinkedHashSet<TypedAst>>,
 }
 
 impl<'a> InferenceProblemIterator<'a> {
     pub fn new(
-        encoder: &'a InferenceProblemEncoder,
+        encoder: &'a ProblemEncoder,
         solver: Solver,
         blocking_atoms: &[BlockingAtom],
     ) -> Result<Self, anyhow::Error> {
         // Check that all blocking atoms are valid.
         for atom in blocking_atoms {
             atom.validate(&encoder.problem)?;
-        }
-
-        fn collect_applications(
-            solver: &Solver,
-            declaration: &FuncDecl,
-        ) -> LinkedHashSet<TypedAst> {
-            let mut applications = LinkedHashSet::new();
-            for assertion in solver.enforced_constraints() {
-                applications.extend(
-                    extract_specific_function_applications(assertion, declaration)
-                        .into_iter()
-                        .map(|it| {
-                            TypedAst::try_from(it)
-                                .expect("Correctness violation: Function has invalid type.")
-                        }),
-                );
-            }
-            applications
         }
 
         // Collect metadata for function applications.
@@ -166,7 +245,10 @@ impl<'a> InferenceProblemIterator<'a> {
                 {
                     // Only uninterpreted functions need to be processed this way. Fully specified
                     // functions do not need to be blocked.
-                    fn_applications.insert(var_id, collect_applications(&solver, declaration));
+                    fn_applications.insert(
+                        var_id,
+                        collect_applications(solver.enforced_constraints(), declaration),
+                    );
                 }
             }
 
@@ -175,7 +257,10 @@ impl<'a> InferenceProblemIterator<'a> {
                     if let UpdateFunctionDefinition::Uninterpreted(declaration) =
                         encoder.update_function(var_id)
                     {
-                        fn_applications.insert(var_id, collect_applications(&solver, declaration));
+                        fn_applications.insert(
+                            var_id,
+                            collect_applications(solver.enforced_constraints(), declaration),
+                        );
                     }
                 }
             }
@@ -306,6 +391,51 @@ impl<'a> InferenceProblemIterator<'a> {
         }
     }
 
+    /// Generate a [`Bool`] formula that is true in every model that shares the perturbation of
+    /// `element` in `perturbation` with the given [`Model`].
+    ///
+    /// For a candidate perturbation, this is whether it is perturbed and, only if it is, its value.
+    /// A fixed value that must be perturbed produces `true`.
+    fn block_perturbation_value(
+        &self,
+        model: &Model,
+        perturbation: &str,
+        element: PerturbedElement,
+    ) -> Bool {
+        let decoded = self
+            .encoder
+            .decode_perturbed_element(perturbation, element, model);
+        self.encoder
+            .mk_perturbation_eq(perturbation, element, decoded)
+    }
+
+    /// Generate a [`Bool`] formula that is true in every model that shares the perturbation of
+    /// all elements of `perturbation` with the given [`Model`].
+    fn block_perturbation(&self, model: &Model, perturbation: &str) -> Bool {
+        let entries = self
+            .encoder
+            .problem
+            .get_perturbation(perturbation)
+            .expect("Correctness violation: Perturbation does not exist.");
+        let args = entries
+            .keys()
+            .map(|element| self.block_perturbation_value(model, perturbation, *element))
+            .collect::<Vec<_>>();
+        Bool::and(&args)
+    }
+
+    /// Generate a [`Bool`] formula that is true in every model that shares all inferred
+    /// values of all perturbations with the given [`Model`].
+    fn block_all_perturbations(&self, model: &Model) -> Bool {
+        let args = self
+            .encoder
+            .problem
+            .perturbations()
+            .map(|perturbation| self.block_perturbation(model, &perturbation))
+            .collect::<Vec<_>>();
+        Bool::and(&args)
+    }
+
     /// A utility function that retrieves a [`VariableId`] based on a given variable name.
     /// The function panics if the name does not exist. Generally, this method should be called
     /// only once validation has passed and the names are guaranteed to represent valid variables.
@@ -343,6 +473,21 @@ impl<'a> Iterator for InferenceProblemIterator<'a> {
                 BlockingAtom::FunctionPoints(var_name) => {
                     self.block_function_points(&model, self.get_variable(var_name))
                 }
+                BlockingAtom::AllPerturbations => self.block_all_perturbations(&model),
+                BlockingAtom::Perturbation(perturbation) => {
+                    self.block_perturbation(&model, perturbation)
+                }
+                BlockingAtom::PerturbationVariable(perturbation, var_name) => {
+                    let element = PerturbedElement::Variable(self.get_variable(var_name));
+                    self.block_perturbation_value(&model, perturbation, element)
+                }
+                BlockingAtom::PerturbationRegulation(perturbation, regulator, target) => {
+                    let element = PerturbedElement::Regulation {
+                        regulator: self.get_variable(regulator),
+                        target: self.get_variable(target),
+                    };
+                    self.block_perturbation_value(&model, perturbation, element)
+                }
             };
             blocking_clauses.push(clause);
         }
@@ -356,4 +501,23 @@ impl<'a> Iterator for InferenceProblemIterator<'a> {
 
         Some(Ok(model))
     }
+}
+
+/// Unique applications of `declaration` in `assertions`.
+fn collect_applications<'a>(
+    assertions: impl IntoIterator<Item = &'a Bool>,
+    declaration: &FuncDecl,
+) -> LinkedHashSet<TypedAst> {
+    let mut applications = LinkedHashSet::new();
+    for assertion in assertions {
+        applications.extend(
+            extract_specific_function_applications(assertion, declaration)
+                .into_iter()
+                .map(|it| {
+                    TypedAst::try_from(it)
+                        .expect("Correctness violation: Function has invalid type.")
+                }),
+        );
+    }
+    applications
 }

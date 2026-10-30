@@ -1,5 +1,5 @@
-use super::InferenceProblemEncoder;
-use crate::bn_inference::UpdateFunctionDefinition;
+use super::{Encoder, ProblemEncoder};
+use crate::bn_inference::{PerturbationValue, PerturbedElement, UpdateFunctionDefinition};
 use crate::smt_solver::Solver;
 use crate::smt_solver::extensions::monotonicity::{
     MonotonicityExtension, monotonicity_extension_from_solver,
@@ -10,6 +10,7 @@ use anyhow::anyhow;
 use biodivine_lib_param_bn::{BooleanNetwork, Regulation, RegulatoryGraph, VariableId};
 use std::collections::BTreeMap;
 use z3::Model;
+use z3::ast::Bool;
 
 /// First registered monotonicity extension of the given [`Solver`], if any.
 ///
@@ -22,12 +23,12 @@ fn monotonicity_extension(solver: &Solver) -> Option<&dyn MonotonicityExtension>
         .find_map(|ext| monotonicity_extension_from_solver(ext.as_ref()))
 }
 
-impl InferenceProblemEncoder {
+impl ProblemEncoder {
     /// Extract the valuation of variables in the given state according to the provided Z3 model.
     ///
     /// # Panics
     ///
-    /// The state must exist in this [`InferenceProblemEncoder`].
+    /// The state must exist in this [`ProblemEncoder`].
     pub fn decode_state(&self, state: &str, model: &Model) -> BTreeMap<VariableId, u32> {
         let atoms = self
             .state_atoms
@@ -42,6 +43,72 @@ impl InferenceProblemEncoder {
                 (*var, eval)
             })
             .collect()
+    }
+
+    /// Extract the value of each element (variable or regulation) listed under the named
+    /// perturbation.
+    ///
+    /// Returns `None` for a candidate that `model` leaves unperturbed. Otherwise,
+    /// fixed values are returned as declared and inferred values are read from `model`.
+    ///
+    /// # Panics
+    ///
+    /// The perturbation must exist in this [`ProblemEncoder`].
+    pub fn decode_perturbation(
+        &self,
+        perturbation: &str,
+        model: &Model,
+    ) -> BTreeMap<PerturbedElement, Option<u32>> {
+        self.problem
+            .get_perturbation(perturbation)
+            .unwrap_or_else(|| panic!("Unknown perturbation `{perturbation}`."))
+            .keys()
+            .map(|element| {
+                let decoded = self.decode_perturbed_element(perturbation, *element, model);
+                (*element, decoded)
+            })
+            .collect()
+    }
+
+    /// Extract the value of one `element` listed under the named perturbation; see
+    /// [`Self::decode_perturbation`].
+    ///
+    /// # Panics
+    ///
+    /// The element must be listed under the perturbation in this [`ProblemEncoder`].
+    //
+    // TODO: An inferred atom (or candidate selector) that no asserted constraint references
+    //  is unconstrained: it decodes to an arbitrary value, which can lie outside the domain
+    //  because no `Int` bounds are asserted for it, and projecting onto it multiplies the
+    //  enumerated solutions. To be resolved with the decoding and enumeration rework; see
+    //  also the TODO on `ProblemEncoder::state_atoms`.
+    pub fn decode_perturbed_element(
+        &self,
+        perturbation: &str,
+        element: PerturbedElement,
+        model: &Model,
+    ) -> Option<u32> {
+        let entry = self
+            .problem
+            .get_perturbation(perturbation)
+            .and_then(|entries| entries.get(&element))
+            .unwrap_or_else(|| panic!("Unknown element in perturbation `{perturbation}`."));
+        if let Some(selector) = self.perturbation_selector_symbol(perturbation, element)
+            && !eval_bool(selector, model)
+        {
+            // This candidate is left unperturbed, so its value is not relevant.
+            return None;
+        }
+        Some(match entry.value {
+            // An input-fixed value is returned as is.
+            PerturbationValue::Fixed(value) => value,
+            // An inferred value is read from the model.
+            PerturbationValue::Inferred => self
+                .perturbation_value_atom(perturbation, element)
+                .expect("Correctness violation: Inferred value has no atom.")
+                .eval_as_constant(model)
+                .expect("Correctness violation: AST does not evaluate to a constant."),
+        })
     }
 
     /// Extract the update function inferred for the given [`VariableId`].
@@ -64,6 +131,14 @@ impl InferenceProblemEncoder {
             UpdateFunctionDefinition::Uninterpreted(declaration) => {
                 // Collect input/output points from every application of this function that
                 // appears in a constraint the current strategy actually enforces.
+                //
+                // TODO: A syntactic occurrence is not always a point this `model` depends on.
+                //       Dead `ite` branches of candidate perturbations, unused state/perturbation
+                //       atoms, unsatisfied soft constraints, and extension lemmas/bounds can mention
+                //       `f` without pinning it, so decode can print an arbitrary completion.
+                //       Substituting the candidate selectors and simplifying would help for
+                //       explicit `ite`s, but is not a general relevance test. See also the TODO on
+                //       `ProblemEncoder::state_atoms`.
                 let mut point_function =
                     extract_function_points(solver.enforced_constraints(), declaration, model)?;
                 // The extracted points are equalities. If an argument is monotone, rewrite
@@ -140,4 +215,12 @@ impl InferenceProblemEncoder {
         }
         Ok(bn)
     }
+}
+
+/// Value of `formula` in `model`, with model completion.
+fn eval_bool(formula: &Bool, model: &Model) -> bool {
+    model
+        .eval(formula, true)
+        .and_then(|it| it.as_bool())
+        .expect("Correctness violation: Formula does not evaluate to a Boolean.")
 }

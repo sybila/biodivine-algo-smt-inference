@@ -1,8 +1,10 @@
-use super::{InferenceProblemEncoder, SidecarChecks};
-use crate::bn_inference::InferenceProblem;
+use super::{Encoder, PerturbationEncoder, PerturbationSymbol, ProblemEncoder, SidecarChecks};
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{
     RegulatorIsEssential, RegulatorIsMonotone, SoftConstraint, ValueComparison,
+};
+use crate::bn_inference::{
+    InferenceProblem, PerturbationMode, PerturbationValue, PerturbedElement,
 };
 use crate::smt_solver::extensions::bounded_int::BoundedIntExtension;
 use crate::smt_solver::extensions::monotonicity::{
@@ -18,7 +20,73 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use z3::AstKind;
 use z3::ast::{Bool, Int};
 
-impl InferenceProblemEncoder {
+impl Encoder for ProblemEncoder {
+    fn problem(&self) -> &InferenceProblem {
+        &self.problem
+    }
+
+    fn state_atom(&self, state: &str, variable: VariableId) -> &TypedAst {
+        let atoms = self
+            .state_atoms
+            .get(state)
+            .unwrap_or_else(|| panic!("Unknown state `{state}`."));
+        atoms
+            .get(&variable)
+            .unwrap_or_else(|| panic!("Unknown variable `{variable:?}`."))
+    }
+
+    fn update_function(&self, variable: VariableId) -> &UpdateFunctionDefinition {
+        self.update_functions
+            .get(&variable)
+            .unwrap_or_else(|| panic!("Variable `{variable:?}` not found."))
+    }
+
+    fn mk_update_function_call(&self, variable: VariableId, args: &[TypedAst]) -> TypedAst {
+        let function = self.update_function(variable);
+
+        // Check that the type is correct.
+        let variable = &self.problem[variable];
+        assert_eq!(
+            variable.regulators.len(),
+            args.len(),
+            "Expected {} arguments, but got {}.",
+            variable.regulators.len(),
+            args.len()
+        );
+        for (arg, var) in args.iter().zip(variable.regulators.iter()) {
+            assert_eq!(
+                arg.sort_kind(),
+                self.problem[*var].sort_kind(),
+                "Expected variable {var:?} to have type `{:?}`.",
+                arg.sort_kind()
+            );
+        }
+
+        // Make the function call and wrap it into `TypedAst`.
+        match function {
+            UpdateFunctionDefinition::Uninterpreted(declaration) => TypedAst::cast_dynamic(
+                variable.ast_type(),
+                declaration.apply(&args.iter().dyn_vec()),
+            ),
+            UpdateFunctionDefinition::FullySpecified(expression) => {
+                let substitutions = Iterator::zip(variable.regulators.iter(), args.iter())
+                    .map(|(var, ast)| {
+                        let ast: Bool = match ast {
+                            // For `Int` variables, require them to be non-zero:
+                            TypedAst::Int(value) => value.ge(Int::from_u64(1)),
+                            // For `Bool` variables, just use them directly:
+                            TypedAst::Bool(value) => value.clone(),
+                        };
+                        (*var, ast)
+                    })
+                    .collect::<HashMap<_, _>>();
+                TypedAst::from_fn_update(expression, &substitutions)
+            }
+        }
+    }
+}
+
+impl ProblemEncoder {
     /// Create function declarations and state atoms, then internally configure the bounded-int and
     /// monotonicity extensions. Does not construct a [`Solver`].
     ///
@@ -31,15 +99,19 @@ impl InferenceProblemEncoder {
     ///
     /// Fully specified monotonicity and essentiality constraints queue a `SidecarQuery`
     /// for [`Self::check_sidecars`].
+    ///
+    /// Each inferred perturbation value gets its own atom here. Fails if a perturbation
+    /// names an unknown variable or a fixed value outside the variable's domain.
     pub fn prepare(
         problem: InferenceProblem,
         propagate_observations: bool,
         monotonicity: MonotonicityEncoding,
         optimize_boolean_quantifiers: bool,
     ) -> Result<Self, anyhow::Error> {
+        problem.validate_perturbations()?;
         let mut monotonicity =
             build_monotonicity_extension(monotonicity, optimize_boolean_quantifiers);
-        let mut encoder = InferenceProblemEncoder {
+        let mut encoder = ProblemEncoder {
             update_functions: problem
                 .variables()
                 .map(|var| {
@@ -54,6 +126,7 @@ impl InferenceProblemEncoder {
                     (state, atoms)
                 })
                 .collect(),
+            perturbation_symbols: Self::mk_perturbation_symbols(&problem),
             problem,
             extensions: None,
             sidecars: SidecarChecks::Pending(Vec::new()),
@@ -62,8 +135,9 @@ impl InferenceProblemEncoder {
         if propagate_observations {
             // For each state, find observations that reason about this state. In these observations,
             // detect exact observations and use those to replace current free atoms with known
-            // state values.
-            for constraint in encoder.problem.constraints() {
+            // state values. Value propagation fixes shared state atoms, so the perturbation tag
+            // is ignored.
+            for (constraint, _) in encoder.problem.constraints() {
                 let Some(constraint) = constraint.downcast_ref::<ValueComparison>() else {
                     continue;
                 };
@@ -110,11 +184,24 @@ impl InferenceProblemEncoder {
             }
         }
 
+        // Declare domains for inferred `Int` perturbation atoms:
+        for pert_symbols in encoder.perturbation_symbols.values() {
+            for (element, pert_symbol) in pert_symbols {
+                let var_data = &encoder.problem[element.value_variable()];
+                if var_data.is_int()
+                    && let Some(atom) = &pert_symbol.atom
+                {
+                    let func = atom.as_dyn_ref().decl();
+                    bounded_int_ext.declare_int(&func, Some(var_data.domain))?;
+                }
+            }
+        }
+
         // Configure sidecar queries for fully specified monotonicity/essentiality constraints.
         // TODO: New constraint types that need pre-registration must be added here.
 
         let mut sidecars = Vec::new();
-        for constraint in encoder.problem.constraints() {
+        for (constraint, _) in encoder.problem.constraints() {
             constraint.validate(&encoder.problem)?;
 
             // TODO: New constraint types that need pre-registration must be added here.
@@ -219,11 +306,11 @@ impl InferenceProblemEncoder {
         match &self.sidecars {
             SidecarChecks::Pending(_) => {
                 bail!(
-                    "InferenceProblemEncoder::into_solver requires check_sidecars before building a solver"
+                    "ProblemEncoder::into_solver requires check_sidecars before building a solver"
                 );
             }
             SidecarChecks::Failed => {
-                bail!("InferenceProblemEncoder::into_solver requires sidecar checks to succeed");
+                bail!("ProblemEncoder::into_solver requires sidecar checks to succeed");
             }
             SidecarChecks::Passed => {}
         }
@@ -231,12 +318,12 @@ impl InferenceProblemEncoder {
             && self
                 .problem
                 .constraints()
-                .any(|c| c.downcast_ref::<SoftConstraint>().is_some())
+                .any(|(c, _)| c.downcast_ref::<SoftConstraint>().is_some())
         {
             bail!("SoftConstraintStrategy::FORBIDDEN rejects problems that contain SoftConstraint");
         }
         let Some(extensions) = self.extensions.take() else {
-            bail!("InferenceProblemEncoder::into_solver can only be called once after prepare");
+            bail!("ProblemEncoder::into_solver can only be called once after prepare");
         };
         let mut solver = Solver::new(strategy, extensions)?;
         self.assert_into(&mut solver)?;
@@ -244,11 +331,173 @@ impl InferenceProblemEncoder {
     }
 
     /// Assert every constraint into an already constructed [`Solver`].
+    ///
+    /// A constraint with a perturbation name is asserted through the [`PerturbationEncoder`]
+    /// for that name, built once per perturbation. Other constraints use this wild-type encoder.
     pub(crate) fn assert_into(&self, solver: &mut Solver) -> Result<(), anyhow::Error> {
-        for constraint in self.problem.constraints() {
-            constraint.assert_self(self, solver)?;
+        let encoders = self
+            .problem
+            .perturbations()
+            .map(|name| {
+                let encoder = self.perturbation_encoder(&name);
+                (name, encoder)
+            })
+            .collect::<BTreeMap<_, _>>();
+        for (constraint, perturbation) in self.problem.constraints() {
+            let encoder: &dyn Encoder = match perturbation {
+                Some(name) => encoders
+                    .get(name)
+                    .expect("Correctness violation: Unknown perturbation."),
+                None => self,
+            };
+            constraint.assert_self(encoder, solver)?;
         }
         Ok(())
+    }
+
+    /// Encoder that applies the named perturbation on top of the wild-type encoding.
+    ///
+    /// # Panics
+    ///
+    /// The perturbation must exist in this [`ProblemEncoder`].
+    pub fn perturbation_encoder(&self, perturbation: &str) -> PerturbationEncoder<'_> {
+        let entries = self
+            .problem
+            .get_perturbation(perturbation)
+            .unwrap_or_else(|| panic!("Unknown perturbation `{perturbation}`."));
+        let symbols = self
+            .perturbation_symbols
+            .get(perturbation)
+            .unwrap_or_else(|| panic!("Unknown perturbation `{perturbation}`."));
+        let mut regulations: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for (element, entry) in entries {
+            if let PerturbedElement::Regulation { regulator, target } = *element {
+                let index = self.problem[target]
+                    .regulator_index(regulator)
+                    .expect("Correctness violation: Perturbed regulation does not exist.");
+                regulations
+                    .entry(target)
+                    .or_default()
+                    .push((index, *element, entry));
+            }
+        }
+        PerturbationEncoder {
+            wild_type: self,
+            entries,
+            symbols,
+            regulations,
+        }
+    }
+
+    /// Symbol of the inferred value of `element` in `perturbation`.
+    ///
+    /// A free SMT constant of the type of [`PerturbedElement::value_variable`]. Returns `None`
+    /// for fixed values, unlisted elements, and unknown perturbations.
+    pub fn perturbation_value_atom(
+        &self,
+        perturbation: &str,
+        element: PerturbedElement,
+    ) -> Option<&TypedAst> {
+        self.perturbation_symbols
+            .get(perturbation)?
+            .get(&element)?
+            .atom
+            .as_ref()
+    }
+
+    /// Boolean constant that is true when the candidate `element` is perturbed in `perturbation`.
+    /// Only relevant for candidate perturbations.
+    ///
+    /// Returns `None` for elements that must be perturbed, unlisted elements, and unknown
+    /// perturbations.
+    pub fn perturbation_selector_symbol(
+        &self,
+        perturbation: &str,
+        element: PerturbedElement,
+    ) -> Option<&Bool> {
+        self.perturbation_symbols
+            .get(perturbation)?
+            .get(&element)?
+            .selector
+            .as_ref()
+    }
+
+    /// A formula that is true exactly in models where `element` of `perturbation` decodes to
+    /// `decoded` (see [`Self::decode_perturbed_element`]).
+    ///
+    /// For a candidate, `None` (unperturbed) gives `!selector`, and `Some(v)` gives
+    /// `selector & atom = v` (just `selector` for a fixed value). For an element that must be
+    /// perturbed, it is `atom = v` for an inferred value and `true` for a fixed one.
+    pub fn mk_perturbation_eq(
+        &self,
+        perturbation: &str,
+        element: PerturbedElement,
+        decoded: Option<u32>,
+    ) -> Bool {
+        let selector = self.perturbation_selector_symbol(perturbation, element);
+        let Some(value) = decoded else {
+            return selector
+                .expect("Correctness violation: Only a candidate can be unperturbed.")
+                .not();
+        };
+        let mut clause = Vec::from_iter(selector.cloned());
+        if let Some(atom) = self.perturbation_value_atom(perturbation, element) {
+            clause.push(
+                atom.eq(&atom.ast_type().new_value(value))
+                    .expect("Correctness violation: Atom and its value are incomparable."),
+            );
+        }
+        Bool::and(&clause)
+    }
+
+    /// Creates the SMT constants of each perturbation: one atom per inferred value, and one
+    /// Boolean selector per candidate. Every declared perturbation gets an entry, which is empty
+    /// when all its elements must be fixed to numeric constants (no symbol needed).
+    ///
+    /// Variable atoms and selectors use `perturbation_{name}_value_{v}` and
+    /// `perturbation_{name}_selector_{v}`. Regulation ones use
+    /// `perturbation_{name}_regulation_value_{r}_{t}` and
+    /// `perturbation_{name}_regulation_selector_{r}_{t}`. Here `name` is the declared
+    /// perturbation name, and `v`, `r`, `t` are `VariableId::to_index()`.
+    fn mk_perturbation_symbols(
+        problem: &InferenceProblem,
+    ) -> BTreeMap<String, BTreeMap<PerturbedElement, PerturbationSymbol>> {
+        problem
+            .perturbations()
+            .map(|name| {
+                let entries = problem
+                    .get_perturbation(name.as_str())
+                    .expect("Correctness violation: Unknown perturbation.");
+                let symbols = entries
+                    .iter()
+                    .filter_map(|(element, entry)| {
+                        let (prefix, suffix) = match element {
+                            PerturbedElement::Variable(var) => (
+                                format!("perturbation_{name}"),
+                                format!("{}", var.to_index()),
+                            ),
+                            PerturbedElement::Regulation { regulator, target } => (
+                                format!("perturbation_{name}_regulation"),
+                                format!("{}_{}", regulator.to_index(), target.to_index()),
+                            ),
+                        };
+                        let atom = (entry.value == PerturbationValue::Inferred).then(|| {
+                            let symbol = format!("{prefix}_value_{suffix}");
+                            problem[element.value_variable()].new_const(symbol.as_str())
+                        });
+                        let selector = (entry.mode == PerturbationMode::May).then(|| {
+                            let symbol = format!("{prefix}_selector_{suffix}");
+                            Bool::new_const(symbol.as_str())
+                        });
+                        if atom.is_none() && selector.is_none() {
+                            return None;
+                        }
+                        Some((*element, PerturbationSymbol { atom, selector }))
+                    })
+                    .collect();
+                (name, symbols)
+            })
+            .collect()
     }
 
     /// A static helper which creates one free atom for each variable value in a specific state.
@@ -265,17 +514,6 @@ impl InferenceProblemEncoder {
             .collect()
     }
 
-    /// Retrieve the update function definition of the given variable.
-    ///
-    /// # Panics
-    ///
-    /// Fails if the variable is not valid in this [`InferenceProblemEncoder`].
-    pub fn update_function(&self, variable: VariableId) -> &UpdateFunctionDefinition {
-        self.update_functions
-            .get(&variable)
-            .unwrap_or_else(|| panic!("Variable `{variable:?}` not found."))
-    }
-
     /// Retrieve a set of names of all fn declaration that are valid uninterpreted update
     /// functions.
     ///
@@ -288,68 +526,5 @@ impl InferenceProblemEncoder {
             .filter_map(|func| func.as_uninterpreted())
             .map(|func| func.name())
             .collect()
-    }
-
-    /// Retrieve the atom encoding the value of a particular variable in the given `state`.
-    pub fn state_atom(&self, state: &str, variable: VariableId) -> &TypedAst {
-        let atoms = self
-            .state_atoms
-            .get(state)
-            .unwrap_or_else(|| panic!("Unknown state `{state}`."));
-        atoms
-            .get(&variable)
-            .unwrap_or_else(|| panic!("Unknown variable `{variable:?}`."))
-    }
-
-    /// Create a function application that calls the update function of the given variable
-    /// on the provided arguments. The result can be either a function application if the
-    /// function is uninterpreted, or an explicit expression if the function is fully defined.
-    ///
-    /// # Panics
-    ///
-    /// If the number of arguments or argument types do not match what is expected for
-    /// the update function, or if the given variable does not exist at all.
-    pub fn mk_update_function_call(&self, variable: VariableId, args: &[TypedAst]) -> TypedAst {
-        let function = self.update_function(variable);
-
-        // Check that the type is correct.
-        let variable = &self.problem[variable];
-        assert_eq!(
-            variable.regulators.len(),
-            args.len(),
-            "Expected {} arguments, but got {}.",
-            variable.regulators.len(),
-            args.len()
-        );
-        for (arg, var) in args.iter().zip(variable.regulators.iter()) {
-            assert_eq!(
-                arg.sort_kind(),
-                self.problem[*var].sort_kind(),
-                "Expected variable {var:?} to have type `{:?}`.",
-                arg.sort_kind()
-            );
-        }
-
-        // Make the function call and wrap it into `TypedAst`.
-        match function {
-            UpdateFunctionDefinition::Uninterpreted(declaration) => TypedAst::cast_dynamic(
-                variable.ast_type(),
-                declaration.apply(&args.iter().dyn_vec()),
-            ),
-            UpdateFunctionDefinition::FullySpecified(expression) => {
-                let substitutions = Iterator::zip(variable.regulators.iter(), args.iter())
-                    .map(|(var, ast)| {
-                        let ast: Bool = match ast {
-                            // For `Int` variables, require them to be non-zero:
-                            TypedAst::Int(value) => value.ge(Int::from_u64(1)),
-                            // For `Bool` variables, just use them directly:
-                            TypedAst::Bool(value) => value.clone(),
-                        };
-                        (*var, ast)
-                    })
-                    .collect::<HashMap<_, _>>();
-                TypedAst::from_fn_update(expression, &substitutions)
-            }
-        }
     }
 }

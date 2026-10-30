@@ -1,7 +1,7 @@
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{check_regulator_exists, check_variable_exists};
 use crate::bn_inference::encoding::SidecarQuery;
-use crate::bn_inference::{InferenceConstraint, InferenceProblem, InferenceProblemEncoder};
+use crate::bn_inference::{Encoder, InferenceConstraint, InferenceProblem, ProblemEncoder};
 use crate::smt_solver::Solver;
 use crate::smt_solver::extensions::monotonicity::{MonotonicityConstraint, MonotonicityExtension};
 use crate::smt_solver::utils::TypedAst;
@@ -59,7 +59,7 @@ impl RegulatorIsMonotone {
     /// decreases the output, or vice versa for negative monotonicity).
     pub(crate) fn sidecar_query(
         &self,
-        encoder: &InferenceProblemEncoder,
+        encoder: &ProblemEncoder,
     ) -> Result<SidecarQuery, anyhow::Error> {
         let expression = encoder
             .update_function(self.target)
@@ -109,10 +109,10 @@ impl RegulatorIsMonotone {
     /// Register this regulation with the monotonicity extension. Assumes an uninterpreted
     /// target; fully specified updates should be handled by [`Self::sidecar_query`].
     ///
-    /// This is intended to be called from [`InferenceProblemEncoder::prepare`].
+    /// This is intended to be called from [`ProblemEncoder::prepare`].
     pub(crate) fn register_monotonicity(
         &self,
-        encoder: &InferenceProblemEncoder,
+        encoder: &ProblemEncoder,
         monotonicity: &mut dyn MonotonicityExtension,
     ) -> Result<(), anyhow::Error> {
         info!(
@@ -144,10 +144,10 @@ impl InferenceConstraint for RegulatorIsMonotone {
     }
 
     /// Assert nothing: uninterpreted monotonicity is handled by the solver extensions,
-    /// and fully specified targets are checked by [`InferenceProblemEncoder::check_sidecars`].
+    /// and fully specified targets are checked by [`ProblemEncoder::check_sidecars`].
     fn assert_self(
         &self,
-        _encoder: &InferenceProblemEncoder,
+        _encoder: &dyn Encoder,
         _solver: &mut Solver,
     ) -> Result<(), anyhow::Error> {
         Ok(())

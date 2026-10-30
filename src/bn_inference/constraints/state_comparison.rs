@@ -1,6 +1,6 @@
 use crate::bn_inference::constraints::{ConstraintStrings, check_state_exists, sorted_map};
 use crate::bn_inference::impl_simple_as_inference_constraint;
-use crate::bn_inference::{InferenceProblem, InferenceProblemEncoder, SimpleInferenceConstraint};
+use crate::bn_inference::{Encoder, InferenceProblem, SimpleInferenceConstraint};
 use biodivine_lib_param_bn::ModelAnnotation;
 use z3::ast::Bool;
 
@@ -74,9 +74,9 @@ impl SimpleInferenceConstraint for StateComparison {
         Ok(())
     }
 
-    fn mk_assertion(&self, encoder: &InferenceProblemEncoder) -> Result<Bool, anyhow::Error> {
+    fn mk_assertion(&self, encoder: &dyn Encoder) -> Result<Bool, anyhow::Error> {
         let equalities = encoder
-            .problem
+            .problem()
             .variables()
             .map(|var| {
                 let left_atom = encoder.state_atom(self.left.as_str(), var);

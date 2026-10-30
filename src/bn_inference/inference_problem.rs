@@ -1,15 +1,18 @@
 use crate::bn_inference::constraints::{
     ConstraintStrings, RawConstraint, RegulatorIsEssential, RegulatorIsMonotone, SoftConstraint,
-    StateComparison, StateIsFixedPoint, ValueComparison,
+    StateComparison, StateIsFixedPoint, ValueComparison, check_perturbation_exists, sorted_map,
 };
-use crate::bn_inference::{DynInferenceConstraint, InferenceConstraint};
+use crate::bn_inference::{
+    DynInferenceConstraint, InferenceConstraint, PerturbationEntry, PerturbationMode,
+    PerturbationValue, PerturbedElement,
+};
 use crate::smt_solver::{AstType, TypedAst};
 use biodivine_lib_param_bn::{
     BooleanNetwork, FnUpdate, ModelAnnotation, RegulatoryGraph, VariableId,
 };
 use num_rational::BigRational;
 use num_traits::Zero;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Index, IndexMut};
 use z3::ast::Bool;
 use z3::{Sort, SortKind};
@@ -21,8 +24,15 @@ pub struct InferenceProblem {
     /// Collection of "named states" that can be referenced by inference constraints
     /// to assert model properties.
     declared_abstract_states: BTreeSet<String>,
-    /// List of constraints that must be satisfied by the inferred model.
-    inference_constraints: Vec<DynInferenceConstraint>,
+    /// Named perturbations. Each map fixes selected elements (variable outputs, or a regulator
+    /// argument of an update function) to a constant or inferred value. Some perturbations may
+    /// be candidates: the solver decides whether to apply them.
+    declared_perturbations: BTreeMap<String, BTreeMap<PerturbedElement, PerturbationEntry>>,
+    /// Constraints that the inferred model must satisfy, each with an optional perturbation name.
+    ///
+    /// A perturbation applies only to constraints that evaluate update functions. Other
+    /// constraints (monotonicity, state value assignment, ...) are unchanged by the name.
+    inference_constraints: Vec<(DynInferenceConstraint, Option<String>)>,
 }
 
 /// A data struct managing known information about one model variable within [`InferenceProblem`].
@@ -145,6 +155,7 @@ impl InferenceProblem {
         InferenceProblem {
             declared_variables: vec![],
             declared_abstract_states: Default::default(),
+            declared_perturbations: Default::default(),
             inference_constraints: vec![],
         }
     }
@@ -171,6 +182,17 @@ impl InferenceProblem {
         self.declared_abstract_states.contains(state)
     }
 
+    pub fn has_perturbation(&self, perturbation: &str) -> bool {
+        self.declared_perturbations.contains_key(perturbation)
+    }
+
+    pub fn get_perturbation(
+        &self,
+        perturbation_name: &str,
+    ) -> Option<&BTreeMap<PerturbedElement, PerturbationEntry>> {
+        self.declared_perturbations.get(perturbation_name)
+    }
+
     pub fn variables(&self) -> impl Iterator<Item = VariableId> {
         (0..self.declared_variables.len()).map(VariableId::from_index)
     }
@@ -179,8 +201,15 @@ impl InferenceProblem {
         self.declared_abstract_states.iter().cloned()
     }
 
-    pub fn constraints(&self) -> impl Iterator<Item = &dyn InferenceConstraint> {
-        self.inference_constraints.iter().map(|it| it.as_ref())
+    pub fn perturbations(&self) -> impl Iterator<Item = String> {
+        self.declared_perturbations.keys().cloned()
+    }
+
+    /// Iterate over all constraints, including their optional perturbation name.
+    pub fn constraints(&self) -> impl Iterator<Item = (&dyn InferenceConstraint, &Option<String>)> {
+        self.inference_constraints
+            .iter()
+            .map(|(constraint, perturbation)| (constraint.as_ref(), perturbation))
     }
 
     /// Declare a new system variable of the inference problem, returning the variable's ID.
@@ -215,7 +244,97 @@ impl InferenceProblem {
         true
     }
 
-    /// Assert new inference constraint.
+    /// Declare a named perturbation. Fails if `name` is already declared.
+    ///
+    /// `perturbation` maps perturbed elements (a variable's update output, or one regulator
+    /// argument of one update function) to the replacement value, and whether the replacement
+    /// is always applied or only if the solver chooses it. An empty map is valid. Elements and
+    /// fixed values have to be checked by [`Self::validate_perturbations`].
+    pub fn declare_perturbation(
+        &mut self,
+        name: &str,
+        perturbation: BTreeMap<PerturbedElement, PerturbationEntry>,
+    ) -> Result<(), anyhow::Error> {
+        Self::check_perturbation_name(name)?;
+        if self.declared_perturbations.contains_key(name) {
+            anyhow::bail!("Perturbation `{name}` is declared more than once");
+        }
+        self.declared_perturbations
+            .insert(name.to_string(), perturbation);
+        Ok(())
+    }
+
+    /// A perturbation name must be an identifier (it is used as an annotation key, in `@`
+    /// projections, and in SMT symbol names), and `declare` is reserved.
+    fn check_perturbation_name(name: &str) -> Result<(), anyhow::Error> {
+        let mut chars = name.chars();
+        let is_identifier = chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !is_identifier {
+            anyhow::bail!(
+                "Perturbation name `{name}` must start with a letter or `_` and contain only letters, digits, and `_`"
+            );
+        }
+        if name == ConstraintStrings::DECLARE {
+            anyhow::bail!("Perturbation name `declare` is reserved");
+        }
+        Ok(())
+    }
+
+    /// Check that every perturbed element is valid and every fixed value lies in its domain.
+    ///
+    /// A regulation must be an existing regulation, and its target must not be a variable that
+    /// the same perturbation must perturb (its update output would ignore the regulation).
+    pub fn validate_perturbations(&self) -> Result<(), anyhow::Error> {
+        for (name, perturbation) in &self.declared_perturbations {
+            for (element, entry) in perturbation {
+                if let PerturbedElement::Regulation { regulator, target } = element {
+                    let (Some(_), Some(target_data)) =
+                        (self.get_variable(*regulator), self.get_variable(*target))
+                    else {
+                        anyhow::bail!(
+                            "Regulation `{regulator:?} -> {target:?}` in perturbation `{name}` uses an unknown variable"
+                        );
+                    };
+                    if !target_data.regulators.contains(regulator) {
+                        anyhow::bail!(
+                            "`{}` in perturbation `{name}` is not a regulation of the network",
+                            element.name(self)
+                        );
+                    }
+                    let target_perturbation =
+                        perturbation.get(&PerturbedElement::Variable(*target));
+                    if target_perturbation.is_some_and(|it| it.mode == PerturbationMode::Must) {
+                        anyhow::bail!(
+                            "`{}` in perturbation `{name}` has no effect, because `{}` must be perturbed",
+                            element.name(self),
+                            target_data.name
+                        );
+                    }
+                }
+                let variable = element.value_variable();
+                let Some(data) = self.get_variable(variable) else {
+                    anyhow::bail!(
+                        "Variable `{variable:?}` in perturbation `{name}` does not exist"
+                    );
+                };
+                if let PerturbationValue::Fixed(value) = entry.value {
+                    let (min, max) = data.domain;
+                    if value < min || value > max {
+                        anyhow::bail!(
+                            "Value `{value}` of `{}` in perturbation `{name}` is out of bounds (`[{min},{max}]`)",
+                            element.name(self)
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Assert new inference constraint under the wild-type encoding.
     ///
     /// Note that variables cannot be created or modified once any inference constraint
     /// has been added to this [`InferenceProblem`] instance.
@@ -224,11 +343,24 @@ impl InferenceProblem {
         constraint: C,
     ) -> Result<(), anyhow::Error> {
         constraint.validate(self)?;
-        self.inference_constraints.push(Box::new(constraint));
+        self.inference_constraints
+            .push((Box::new(constraint), None));
         Ok(())
     }
 
-    /// Assert new dynamic inference constraint.
+    /// Same as [`Self::assert_constraint`], but also applies `perturbation` to that constraint.
+    ///
+    /// Regulation constraints ([`RegulatorIsEssential`], [`RegulatorIsMonotone`]) are rejected,
+    /// because they constrain the main (unperturbed) network.
+    pub fn assert_perturbed_constraint<C: InferenceConstraint>(
+        &mut self,
+        perturbation: &str,
+        constraint: C,
+    ) -> Result<(), anyhow::Error> {
+        self.assert_perturbed_dyn_constraint(perturbation, Box::new(constraint))
+    }
+
+    /// Assert new dynamic inference constraint under the wild-type encoding.
     ///
     /// Note that variables cannot be created or modified once any inference constraint
     /// has been added to this [`InferenceProblem`] instance.
@@ -237,7 +369,35 @@ impl InferenceProblem {
         constraint: DynInferenceConstraint,
     ) -> Result<(), anyhow::Error> {
         constraint.validate(self)?;
-        self.inference_constraints.push(constraint);
+        self.inference_constraints.push((constraint, None));
+        Ok(())
+    }
+
+    /// Same as [`Self::assert_dyn_constraint`], but also applies `perturbation` to that constraint.
+    ///
+    /// Regulation constraints ([`RegulatorIsEssential`], [`RegulatorIsMonotone`]) are rejected,
+    /// because they always apply to the unperturbed network.
+    pub fn assert_perturbed_dyn_constraint(
+        &mut self,
+        perturbation: &str,
+        constraint: DynInferenceConstraint,
+    ) -> Result<(), anyhow::Error> {
+        check_perturbation_exists(self, perturbation)?;
+        let regulation_constraint = if constraint.downcast_ref::<RegulatorIsEssential>().is_some() {
+            Some("RegulatorIsEssential")
+        } else if constraint.downcast_ref::<RegulatorIsMonotone>().is_some() {
+            Some("RegulatorIsMonotone")
+        } else {
+            None
+        };
+        if let Some(kind) = regulation_constraint {
+            anyhow::bail!(
+                "`{kind}` cannot be asserted under perturbation `{perturbation}`; regulation constraints apply to the unperturbed network"
+            );
+        }
+        constraint.validate(self)?;
+        self.inference_constraints
+            .push((constraint, Some(perturbation.to_string())));
         Ok(())
     }
 
@@ -402,10 +562,12 @@ impl InferenceProblem {
         psbn: &BooleanNetwork,
         annotation: &ModelAnnotation,
     ) -> Result<(), anyhow::Error> {
-        // First, go through all state declarations:
+        // First, go through all state and perturbation declarations:
         self.initialize_state_declarations(annotation)?;
+        self.initialize_perturbation_declarations(annotation)?;
 
-        // Then go through different types of constraints, parse them, and assert them.
+        // Then go through different types of constraints, parse them, and assert them
+        // (first for the wild type, then for perturbations).
 
         for (c, _meta) in StateComparison::read_from(annotation)? {
             self.assert_constraint(c)?;
@@ -418,6 +580,8 @@ impl InferenceProblem {
         for (c, _meta) in ValueComparison::read_from(psbn, annotation)? {
             self.assert_constraint(c)?;
         }
+
+        self.assert_perturbed_annotations(psbn, annotation, false)?;
 
         Ok(())
     }
@@ -438,6 +602,227 @@ impl InferenceProblem {
         Ok(())
     }
 
+    /// Read the perturbation names from `perturbation : declare`, then the entries of each
+    /// name from `perturbation : <name> : <must|may> : <variable|regulation> : …`.
+    fn initialize_perturbation_declarations(
+        &mut self,
+        annotation: &ModelAnnotation,
+    ) -> Result<(), anyhow::Error> {
+        let Some(root) = annotation.get_child(&[ConstraintStrings::PERTURBATION]) else {
+            return Ok(());
+        };
+        if let Some(value) = root.value() {
+            anyhow::bail!(
+                "Unexpected value `{value}` in `perturbation`; expected `perturbation : declare : <name>` or `perturbation : <name> : …`"
+            );
+        }
+
+        let names = root
+            .get_value(&[ConstraintStrings::DECLARE])
+            .map(|it| it.lines().collect::<Vec<_>>())
+            .unwrap_or_default();
+        for name in &names {
+            Self::check_perturbation_name(name)?;
+        }
+        if let Some(declare) = root.get_child(&[ConstraintStrings::DECLARE])
+            && let Some(name) = sorted_map(declare.children()).into_keys().next()
+        {
+            anyhow::bail!(
+                "`perturbation : declare : {name}` takes no entries; list them as `perturbation : {name} : <must|may> : <variable|regulation> : …`"
+            );
+        }
+
+        for key in sorted_map(root.children()).into_keys() {
+            if key == ConstraintStrings::DECLARE || names.contains(&key.as_str()) {
+                continue;
+            }
+            anyhow::bail!(
+                "`perturbation : {key}` is not a declared perturbation; declare it with `perturbation : declare : {key}`"
+            );
+        }
+
+        for name in names {
+            let mut perturbation = BTreeMap::new();
+            if let Some(node) = root.get_child(&[name]) {
+                self.parse_perturbation(name, node, &mut perturbation)?;
+            }
+            // A perturbation without entries is useless, but valid.
+            self.declare_perturbation(name, perturbation)?;
+        }
+        Ok(())
+    }
+
+    /// Parse the `<must|may> : <variable|regulation> : …` entries of the perturbation `name`.
+    fn parse_perturbation(
+        &self,
+        name: &str,
+        node: &ModelAnnotation,
+        perturbation: &mut BTreeMap<PerturbedElement, PerturbationEntry>,
+    ) -> Result<(), anyhow::Error> {
+        if let Some(value) = node.value() {
+            anyhow::bail!(
+                "Unexpected value `{value}` in `perturbation : {name}`; expected `must` or `may`"
+            );
+        }
+        for (mode_key, mode_node) in sorted_map(node.children()) {
+            let mode = match mode_key.as_str() {
+                ConstraintStrings::MUST => PerturbationMode::Must,
+                ConstraintStrings::MAY => PerturbationMode::May,
+                other => anyhow::bail!(
+                    "Unknown key `{other}` in `perturbation : {name}`; expected `must` or `may`"
+                ),
+            };
+            if let Some(value) = mode_node.value() {
+                anyhow::bail!(
+                    "Unexpected value `{value}` in `perturbation : {name} : {mode_key}`; expected `variable` or `regulation`"
+                );
+            }
+            for (kind_key, kind_node) in sorted_map(mode_node.children()) {
+                let path = format!("perturbation : {name} : {mode_key} : {kind_key}");
+                if let Some(value) = kind_node.value() {
+                    anyhow::bail!(
+                        "Unexpected value `{value}` in `{path}`; a key and a value are expected"
+                    );
+                }
+                let mut insert = |element: PerturbedElement, value: PerturbationValue| {
+                    let entry = PerturbationEntry { value, mode };
+                    if perturbation.insert(element, entry).is_some() {
+                        anyhow::bail!(
+                            "`{}` in perturbation `{name}` is listed under both `must` and `may`",
+                            element.name(self)
+                        );
+                    }
+                    Ok(())
+                };
+                match kind_key.as_str() {
+                    ConstraintStrings::VARIABLE => {
+                        for (variable, value) in self.parse_perturbation_entries(name, kind_node)? {
+                            insert(PerturbedElement::Variable(variable), value)?;
+                        }
+                    }
+                    ConstraintStrings::REGULATION => {
+                        for (regulator_name, targets) in sorted_map(kind_node.children()) {
+                            let Some(regulator) = self.find_variable(regulator_name) else {
+                                anyhow::bail!(
+                                    "Variable `{regulator_name}` in perturbation `{name}` does not exist"
+                                );
+                            };
+                            if let Some(value) = targets.value() {
+                                anyhow::bail!(
+                                    "Regulation from `{regulator_name}` in `{path}` has value `{value}` but no target; use `{path} : <regulator> : <target> : <value>`"
+                                );
+                            }
+                            for (target, value) in self.parse_perturbation_entries(name, targets)? {
+                                insert(PerturbedElement::Regulation { regulator, target }, value)?;
+                            }
+                        }
+                    }
+                    other => anyhow::bail!(
+                        "Unknown key `{other}` in `perturbation : {name} : {mode_key}`; expected `variable` or `regulation`"
+                    ),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Parse the `<variable> : <value>` children of one perturbation section.
+    fn parse_perturbation_entries(
+        &self,
+        name: &str,
+        entries: &ModelAnnotation,
+    ) -> Result<Vec<(VariableId, PerturbationValue)>, anyhow::Error> {
+        let mut result = Vec::new();
+        for (child_name, child_annotation) in sorted_map(entries.children()) {
+            let Some(variable) = self.find_variable(child_name) else {
+                anyhow::bail!("Variable `{child_name}` in perturbation `{name}` does not exist");
+            };
+            if !child_annotation.children().is_empty() {
+                anyhow::bail!(
+                    "Variable `{child_name}` in perturbation `{name}` has more keys than expected; a regulation is listed under `regulation`"
+                );
+            }
+            let value = child_annotation.value().cloned().unwrap_or_default();
+            let Ok(value) = value.parse::<PerturbationValue>() else {
+                anyhow::bail!(
+                    "Value `{value}` of `{child_name}` in `{name}` is not a number or `?`"
+                );
+            };
+            result.push((variable, value));
+        }
+        Ok(result)
+    }
+
+    /// Read `state` comparison, fixed-point, and value-comparison constraints under each
+    /// `perturbed / <name>` child and assert them in that perturbation context.
+    fn assert_perturbed_annotations(
+        &mut self,
+        psbn: &BooleanNetwork,
+        annotation: &ModelAnnotation,
+        with_weights: bool,
+    ) -> Result<(), anyhow::Error> {
+        self.check_perturbed_annotations(annotation)?;
+        for perturbation in Vec::from_iter(self.perturbations()) {
+            let Some(annotation) =
+                annotation.get_child(&[ConstraintStrings::PERTURBED, perturbation.as_str()])
+            else {
+                continue;
+            };
+
+            for (c, meta) in StateComparison::read_from(annotation)? {
+                self.assert_parsed_constraint(perturbation.as_str(), c, meta, with_weights)?;
+            }
+            for (c, meta) in StateIsFixedPoint::read_from(annotation)? {
+                self.assert_parsed_constraint(perturbation.as_str(), c, meta, with_weights)?;
+            }
+            for (c, meta) in ValueComparison::read_from(psbn, annotation)? {
+                self.assert_parsed_constraint(perturbation.as_str(), c, meta, with_weights)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Check that every `perturbed : <name>` block names a declared perturbation, so that a
+    /// misspelled name is not silently ignored.
+    fn check_perturbed_annotations(
+        &self,
+        annotation: &ModelAnnotation,
+    ) -> Result<(), anyhow::Error> {
+        let Some(root) = annotation.get_child(&[ConstraintStrings::PERTURBED]) else {
+            return Ok(());
+        };
+        for name in sorted_map(root.children()).into_keys() {
+            if !self.has_perturbation(name) {
+                anyhow::bail!(
+                    "`perturbed : {name}` is not a declared perturbation; declare it with `perturbation : declare : {name}`"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Assert a parsed constraint under the named perturbation.
+    fn assert_parsed_constraint<C>(
+        &mut self,
+        perturbation: &str,
+        constraint: C,
+        meta: &ModelAnnotation,
+        with_weights: bool,
+    ) -> Result<(), anyhow::Error>
+    where
+        C: crate::bn_inference::SimpleInferenceConstraint + InferenceConstraint + 'static,
+    {
+        if with_weights {
+            self.assert_perturbed_dyn_constraint(
+                perturbation,
+                SoftConstraint::wrap_if_soft(constraint, meta)?,
+            )?;
+        } else {
+            self.assert_perturbed_constraint(perturbation, constraint)?;
+        }
+        Ok(())
+    }
+
     /// Read all constraints from an annotated `.aeon` file, including any weights
     /// and priority classes, and assert them into the provided inference problem.
     ///
@@ -448,9 +833,9 @@ impl InferenceProblem {
         psbn: &BooleanNetwork,
         annotation: &ModelAnnotation,
     ) -> Result<(), anyhow::Error> {
-        // First, go through all state declarations:
-        // First, go through all state declarations:
+        // First, go through all state and perturbation declarations:
         self.initialize_state_declarations(annotation)?;
+        self.initialize_perturbation_declarations(annotation)?;
 
         // Then go through different types of constraints, parse them, and assert them.
 
@@ -466,6 +851,8 @@ impl InferenceProblem {
             self.assert_dyn_constraint(SoftConstraint::wrap_if_soft(c, meta)?)?;
         }
 
+        self.assert_perturbed_annotations(psbn, annotation, true)?;
+
         // TODO:
         //  A hack that enforces proper ordering of soft constraints.
         //  Later implementations should probably just introduce priority class
@@ -475,7 +862,7 @@ impl InferenceProblem {
         //  encoder, assuming we ever get to some additional refactoring in there.
 
         let mut existing_priority_classes = BTreeSet::new();
-        for c in &self.inference_constraints {
+        for (c, _) in &self.inference_constraints {
             let Some(c) = c.downcast_ref::<SoftConstraint>() else {
                 continue;
             };
@@ -489,7 +876,8 @@ impl InferenceProblem {
                 *priority_class,
             );
 
-            self.inference_constraints.insert(0, Box::new(do_nothing));
+            self.inference_constraints
+                .insert(0, (Box::new(do_nothing), None));
         }
 
         Ok(())

@@ -10,9 +10,15 @@ impl ConstraintStrings {
     pub const PRIORITY_CLASS: &str = "priority_class";
     pub const WEIGHT: &str = "weight";
     pub const STATE: &str = "state";
+    pub const PERTURBATION: &str = "perturbation";
+    pub const PERTURBED: &str = "perturbed";
     pub const FIXED_POINT: &str = "fixed_point";
     pub const COMPARISON: &str = "comparison";
     pub const DECLARE: &str = "declare";
+    pub const MUST: &str = "must";
+    pub const MAY: &str = "may";
+    pub const VARIABLE: &str = "variable";
+    pub const REGULATION: &str = "regulation";
 
     pub const EQUAL: &str = "equal";
     pub const NOT_EQUAL: &str = "not_equal";
@@ -32,6 +38,16 @@ pub fn sorted_map(
 pub fn check_state_exists(problem: &InferenceProblem, state: &str) -> Result<(), anyhow::Error> {
     if !problem.has_state(state) {
         anyhow::bail!("State `{state}` not found.");
+    }
+    Ok(())
+}
+
+pub fn check_perturbation_exists(
+    problem: &InferenceProblem,
+    perturbation: &str,
+) -> Result<(), anyhow::Error> {
+    if !problem.has_perturbation(perturbation) {
+        anyhow::bail!("Perturbation `{perturbation}` not found.");
     }
     Ok(())
 }

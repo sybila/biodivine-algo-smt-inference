@@ -1,23 +1,20 @@
-use crate::bn_inference::{InferenceProblem, InferenceProblemEncoder};
+use crate::bn_inference::{Encoder, InferenceProblem};
 use crate::smt_solver::Solver;
 use downcast_rs::{Downcast, impl_downcast};
 use std::fmt::Debug;
 use z3::ast::Bool;
 
 /// Implemented by objects that can be used to assert constraints in an [`InferenceProblem`].
-/// It has access to an [`InferenceProblemEncoder`] which maps the elements of the inference
-/// problem to SMT formulas, plus provides access to the underlying [`InferenceProblem`].
+///
+/// The assertion method has access to an [`Encoder`], which maps the elements of the inference
+/// problem to SMT formulas and provides access to the underlying [`InferenceProblem`].
 pub trait InferenceConstraint: Downcast + Debug {
     /// Validate that this constraint can be safely asserted in the given inference problem.
     fn validate(&self, problem: &InferenceProblem) -> Result<(), anyhow::Error>;
 
     /// Assert this constraint into the given [`Solver`], relying on data from the given
-    /// [`InferenceProblem`] and [`InferenceProblemEncoder`].
-    fn assert_self(
-        &self,
-        encoder: &InferenceProblemEncoder,
-        solver: &mut Solver,
-    ) -> Result<(), anyhow::Error>;
+    /// [`InferenceProblem`] and [`Encoder`].
+    fn assert_self(&self, encoder: &dyn Encoder, solver: &mut Solver) -> Result<(), anyhow::Error>;
 }
 
 impl_downcast!(InferenceConstraint);
@@ -39,7 +36,7 @@ pub trait SimpleInferenceConstraint: Downcast + Debug {
 
     /// Produce a formula that can be given to the solver when
     /// [`InferenceConstraint::assert_self`] is called.
-    fn mk_assertion(&self, encoder: &InferenceProblemEncoder) -> Result<Bool, anyhow::Error>;
+    fn mk_assertion(&self, encoder: &dyn Encoder) -> Result<Bool, anyhow::Error>;
 }
 
 impl_downcast!(SimpleInferenceConstraint);
@@ -61,7 +58,7 @@ macro_rules! impl_simple_as_inference_constraint {
 
             fn assert_self(
                 &self,
-                encoder: &crate::bn_inference::InferenceProblemEncoder,
+                encoder: &dyn crate::bn_inference::Encoder,
                 solver: &mut crate::smt_solver::Solver,
             ) -> Result<(), anyhow::Error> {
                 log::info!("Asserting: `{self:?}`.");

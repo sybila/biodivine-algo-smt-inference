@@ -2,7 +2,7 @@ use biodivine_algo_smt_inference::bn_inference::constraints::{
     SoftConstraint, StateIsFixedPoint, ValueComparison,
 };
 use biodivine_algo_smt_inference::bn_inference::{
-    BlockingAtom, InferenceProblem, InferenceProblemEncoder, InferenceProblemIterator,
+    BlockingAtom, InferenceProblem, InferenceProblemIterator, ProblemEncoder,
 };
 use biodivine_algo_smt_inference::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use biodivine_algo_smt_inference::smt_solver::{SoftConstraintStrategy, Solver};
@@ -63,6 +63,11 @@ struct Arguments {
     #[clap(long, default_value = "false")]
     print_state_valuations: bool,
 
+    /// If set to `true`, the solver will also print the value of each perturbed variable
+    /// (`unperturbed` for a perturbation-candidate that the solution does not perturb).
+    #[clap(long, default_value = "false")]
+    print_perturbations: bool,
+
     /// If set to `true`, the solver will also print a summary of violated soft constraints
     /// for found solutions.
     /// If `verbose` is set to `debug`, it also prints every violated constraint.
@@ -89,8 +94,10 @@ struct Arguments {
 
     /// Blocking atoms used for solution projection during enumeration (e.g. `*/*` = all state data,
     /// `state/*` = all data in one state, `*/var` = all variable data across states,
-    /// `state/var` = variable in state, `$var` = function of var).
-    #[clap(long, value_parser = parse_blocking_atom, default_values = ["*/*", "$*"])]
+    /// `state/var` = variable in state, `$var` = function of var, `@*/*` = all inferred
+    /// perturbation values, `@p/*` = inferred values of perturbation `p`, `@p/var` = inferred
+    /// value of `var` in `p`, `@p/r->t` = inferred value of regulation `r -> t` in `p`).
+    #[clap(long, value_parser = parse_blocking_atom, default_values = ["*/*", "$*", "@*/*"])]
     projection: Vec<BlockingAtom>,
 }
 
@@ -117,7 +124,7 @@ fn parse_monotonicity_encoding(
 }
 
 fn print_solution_details(
-    encoder: &InferenceProblemEncoder,
+    encoder: &ProblemEncoder,
     solver: Option<&Solver>,
     model: &Model,
     psbn: &BooleanNetwork,
@@ -125,7 +132,7 @@ fn print_solution_details(
     solution_index: usize,
 ) -> Result<(), anyhow::Error> {
     if solution_index > 0 {
-        println!("=== Solution #{solution_index} ===");
+        println!("<<< Solution #{solution_index} >>>");
     }
 
     // Intermediate optimize models pass `solver = None` and skip update-rule decode / `.aeon` save.
@@ -168,6 +175,21 @@ fn print_solution_details(
         }
     }
 
+    if args.print_perturbations {
+        println!("=== Perturbation table ===");
+        for perturbation in encoder.problem.perturbations() {
+            let values = encoder
+                .decode_perturbation(&perturbation, model)
+                .into_iter()
+                .map(|(element, value)| {
+                    let value = value.map_or("unperturbed".to_string(), |it| it.to_string());
+                    format!("{} = {value}", element.name(&encoder.problem))
+                })
+                .collect::<Vec<_>>();
+            println!("Perturbation `{perturbation}`: {}", values.join(", "));
+        }
+    }
+
     if args.print_soft_constraints {
         println!("=== Constraint satisfaction ===");
         print_violated_clauses(encoder, model)?;
@@ -177,10 +199,7 @@ fn print_solution_details(
 }
 
 /// Print summary statistics about violated soft constraints (and the actual constraints).
-fn print_violated_clauses(
-    encoder: &InferenceProblemEncoder,
-    model: &Model,
-) -> Result<(), anyhow::Error> {
+fn print_violated_clauses(encoder: &ProblemEncoder, model: &Model) -> Result<(), anyhow::Error> {
     #[derive(Default)]
     struct ViolationStats {
         total: BigRational,
@@ -191,7 +210,7 @@ fn print_violated_clauses(
 
     let mut per_class_data: BTreeMap<u32, ViolationStats> = BTreeMap::new();
 
-    for constraint in encoder.problem.constraints() {
+    for (constraint, perturbation) in encoder.problem.constraints() {
         let Some(constraint) = constraint.downcast_ref::<SoftConstraint>() else {
             continue;
         };
@@ -200,7 +219,12 @@ fn print_violated_clauses(
         data.total += &constraint.weight;
         data.total_constraints += 1;
 
-        let formula = constraint.constraint.mk_assertion(encoder)?;
+        let formula = if let Some(name) = perturbation {
+            let perturbed = encoder.perturbation_encoder(name);
+            constraint.constraint.mk_assertion(&perturbed)?
+        } else {
+            constraint.constraint.mk_assertion(encoder)?
+        };
 
         let is_satisfied = model
             .eval(&formula, true)
@@ -228,11 +252,11 @@ fn print_violated_clauses(
 ///
 /// TODO: This code should be simplified once we have a nicer way of handling priority classes.
 fn print_priority_class_bounds(
-    encoder: &InferenceProblemEncoder,
+    encoder: &ProblemEncoder,
     solver: &Solver,
 ) -> Result<(), anyhow::Error> {
     let mut priority_classes = BTreeSet::new();
-    for c in encoder.problem.constraints() {
+    for (c, _) in encoder.problem.constraints() {
         let Some(c) = c.downcast_ref::<SoftConstraint>() else {
             continue;
         };
@@ -336,7 +360,7 @@ fn main() -> Result<(), anyhow::Error> {
 
     info!("Inference problem initialized. Creating solver...");
 
-    let mut encoder = InferenceProblemEncoder::prepare(
+    let mut encoder = ProblemEncoder::prepare(
         inference_problem,
         args.propagate_observations.unwrap_or(true),
         monotonicity_encoding,
