@@ -619,7 +619,7 @@ fn unperturbed_candidate_value_adds_no_duplicates() -> Result<(), anyhow::Error>
 
 /// Candidate enumeration count should equal perturbed plus unperturbed counts (no extra function points).
 #[test]
-#[ignore = "unused function points are not filtered yet; see TODOs on decode_update_function and unique_fn_applications"]
+#[ignore = "unused function points are not filtered yet; see TODOs on extract_function_points_batch and unique_fn_applications"]
 fn perturbed_candidate_adds_no_unused_function_points() -> Result<(), anyhow::Error> {
     // A candidate splits the solutions into the perturbed ones (as if `a` was declared) and the
     // unperturbed ones (as if `ctrl` was empty). When `a` is perturbed, `f_a(u)` still appears in

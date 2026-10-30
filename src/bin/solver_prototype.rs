@@ -143,10 +143,12 @@ fn print_solution_details(
             } else {
                 output_path.clone()
             };
+            info!("Exporting inferred Boolean network to {output_path}...");
 
             match encoder.decode_boolean_network(solver, model, true) {
                 Ok(bn) => {
-                    std::fs::write(output_path, bn.to_string())?;
+                    std::fs::write(&output_path, bn.to_string())?;
+                    info!("Inferred Boolean network exported to {output_path}.");
                 }
                 Err(err) => {
                     error!("Unable to decode Boolean network. {err}");
@@ -155,8 +157,8 @@ fn print_solution_details(
         }
 
         if args.print_update_rules {
-            for var in psbn.variables() {
-                let function = encoder.decode_update_function(var, solver, model)?;
+            let variables = psbn.variables().collect::<Vec<_>>();
+            for (var, function) in encoder.decode_update_functions(&variables, solver, model)? {
                 println!("=== Function table {} ===", psbn.get_variable_name(var));
                 println!("{function}");
             }
