@@ -16,8 +16,8 @@ impl Encoder for PerturbationEncoder<'_> {
     }
 
     fn update_function(&self, _variable: VariableId) -> &UpdateFunctionDefinition {
-        // Only properties that read the function declaration call this. Those properties are
-        // not declared under a perturbation.
+        // Only regulation constraints read the function declaration, and
+        // `InferenceProblem::assert_perturbed_dyn_constraint` rejects them under a perturbation.
         unimplemented!("PerturbationEncoder::update_function semantics is not finalized.")
     }
 

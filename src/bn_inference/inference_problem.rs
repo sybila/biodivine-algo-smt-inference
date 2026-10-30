@@ -255,11 +255,31 @@ impl InferenceProblem {
         name: &str,
         perturbation: BTreeMap<PerturbedElement, PerturbationEntry>,
     ) -> Result<(), anyhow::Error> {
+        Self::check_perturbation_name(name)?;
         if self.declared_perturbations.contains_key(name) {
             anyhow::bail!("Perturbation `{name}` is declared more than once");
         }
         self.declared_perturbations
             .insert(name.to_string(), perturbation);
+        Ok(())
+    }
+
+    /// A perturbation name must be an identifier (it is used as an annotation key, in `@`
+    /// projections, and in SMT symbol names), and `declare` is reserved.
+    fn check_perturbation_name(name: &str) -> Result<(), anyhow::Error> {
+        let mut chars = name.chars();
+        let is_identifier = chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !is_identifier {
+            anyhow::bail!(
+                "Perturbation name `{name}` must start with a letter or `_` and contain only letters, digits, and `_`"
+            );
+        }
+        if name == ConstraintStrings::DECLARE {
+            anyhow::bail!("Perturbation name `declare` is reserved");
+        }
         Ok(())
     }
 
@@ -329,16 +349,15 @@ impl InferenceProblem {
     }
 
     /// Same as [`Self::assert_constraint`], but also applies `perturbation` to that constraint.
+    ///
+    /// Regulation constraints ([`RegulatorIsEssential`], [`RegulatorIsMonotone`]) are rejected,
+    /// because they constrain the main (unperturbed) network.
     pub fn assert_perturbed_constraint<C: InferenceConstraint>(
         &mut self,
         perturbation: &str,
         constraint: C,
     ) -> Result<(), anyhow::Error> {
-        check_perturbation_exists(self, perturbation)?;
-        constraint.validate(self)?;
-        self.inference_constraints
-            .push((Box::new(constraint), Some(perturbation.to_string())));
-        Ok(())
+        self.assert_perturbed_dyn_constraint(perturbation, Box::new(constraint))
     }
 
     /// Assert new dynamic inference constraint under the wild-type encoding.
@@ -355,12 +374,27 @@ impl InferenceProblem {
     }
 
     /// Same as [`Self::assert_dyn_constraint`], but also applies `perturbation` to that constraint.
+    ///
+    /// Regulation constraints ([`RegulatorIsEssential`], [`RegulatorIsMonotone`]) are rejected,
+    /// because they always apply to the unperturbed network.
     pub fn assert_perturbed_dyn_constraint(
         &mut self,
         perturbation: &str,
         constraint: DynInferenceConstraint,
     ) -> Result<(), anyhow::Error> {
         check_perturbation_exists(self, perturbation)?;
+        let regulation_constraint = if constraint.downcast_ref::<RegulatorIsEssential>().is_some() {
+            Some("RegulatorIsEssential")
+        } else if constraint.downcast_ref::<RegulatorIsMonotone>().is_some() {
+            Some("RegulatorIsMonotone")
+        } else {
+            None
+        };
+        if let Some(kind) = regulation_constraint {
+            anyhow::bail!(
+                "`{kind}` cannot be asserted under perturbation `{perturbation}`; regulation constraints apply to the unperturbed network"
+            );
+        }
         constraint.validate(self)?;
         self.inference_constraints
             .push((constraint, Some(perturbation.to_string())));
@@ -587,8 +621,8 @@ impl InferenceProblem {
             .get_value(&[ConstraintStrings::DECLARE])
             .map(|it| it.lines().collect::<Vec<_>>())
             .unwrap_or_default();
-        if names.contains(&ConstraintStrings::DECLARE) {
-            anyhow::bail!("Perturbation name `declare` is reserved");
+        for name in &names {
+            Self::check_perturbation_name(name)?;
         }
         if let Some(declare) = root.get_child(&[ConstraintStrings::DECLARE])
             && let Some(name) = sorted_map(declare.children()).into_keys().next()
@@ -727,6 +761,7 @@ impl InferenceProblem {
         annotation: &ModelAnnotation,
         with_weights: bool,
     ) -> Result<(), anyhow::Error> {
+        self.check_perturbed_annotations(annotation)?;
         for perturbation in Vec::from_iter(self.perturbations()) {
             let Some(annotation) =
                 annotation.get_child(&[ConstraintStrings::PERTURBED, perturbation.as_str()])
@@ -742,6 +777,25 @@ impl InferenceProblem {
             }
             for (c, meta) in ValueComparison::read_from(psbn, annotation)? {
                 self.assert_parsed_constraint(perturbation.as_str(), c, meta, with_weights)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Check that every `perturbed : <name>` block names a declared perturbation, so that a
+    /// misspelled name is not silently ignored.
+    fn check_perturbed_annotations(
+        &self,
+        annotation: &ModelAnnotation,
+    ) -> Result<(), anyhow::Error> {
+        let Some(root) = annotation.get_child(&[ConstraintStrings::PERTURBED]) else {
+            return Ok(());
+        };
+        for name in sorted_map(root.children()).into_keys() {
+            if !self.has_perturbation(name) {
+                anyhow::bail!(
+                    "`perturbed : {name}` is not a declared perturbation; declare it with `perturbation : declare : {name}`"
+                );
             }
         }
         Ok(())

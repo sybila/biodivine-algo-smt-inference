@@ -1,4 +1,6 @@
-use crate::bn_inference::constraints::StateIsFixedPoint;
+use crate::bn_inference::constraints::{
+    RegulatorIsEssential, RegulatorIsMonotone, StateIsFixedPoint,
+};
 use crate::bn_inference::integration_tests::{
     for_each_monotonicity_encoding, prepare_solver_for_exact,
 };
@@ -165,6 +167,10 @@ fn parse_rejects_malformed_perturbations() {
             "Perturbation name `declare` is reserved",
         ),
         (
+            "#! perturbation : declare : ko-1",
+            "Perturbation name `ko-1` must start with a letter or `_`",
+        ),
+        (
             "#! perturbation : declare : ctrl
 #! perturbation : declare : ctrl : a : 1",
             "`perturbation : declare : ctrl` takes no entries",
@@ -247,6 +253,12 @@ fn parse_rejects_malformed_perturbations() {
 #! perturbation : ctrl : may : variable : a : 0",
             "is listed under both `must` and `may`",
         ),
+        // Perturbed blocks.
+        (
+            "#! perturbation : declare : ctrl
+#! perturbed : other : state : fixed_point : t :",
+            "`perturbed : other` is not a declared perturbation",
+        ),
     ] {
         let model = format!("{COMPLETE_NETWORK}\n{lines}\n");
         let Err(err) = problem_from_aeon(&model) else {
@@ -316,6 +328,41 @@ fn prepare_rejects_invalid_perturbations() -> Result<(), anyhow::Error> {
         panic!("Out-of-domain value must be rejected.");
     };
     assert!(err.to_string().contains("out of bounds"), "{err}");
+    Ok(())
+}
+
+/// The programmatic API rejects invalid perturbation names and regulation constraints under a
+/// perturbation (they always apply to the unperturbed network).
+#[test]
+fn api_rejects_invalid_perturbations() -> Result<(), anyhow::Error> {
+    let mut problem = problem_from_aeon(NEGATIVE_LOOP)?;
+    let err = problem
+        .declare_perturbation("1ko", BTreeMap::new())
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("must start with a letter"),
+        "{err}"
+    );
+
+    problem.declare_perturbation("ctrl", BTreeMap::new())?;
+    let a = problem.find_variable("a").unwrap();
+    let b = problem.find_variable("b").unwrap();
+    let err = problem
+        .assert_perturbed_constraint("ctrl", RegulatorIsEssential::new(b, a))
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("`RegulatorIsEssential` cannot be asserted"),
+        "{err}"
+    );
+    let err = problem
+        .assert_perturbed_constraint("ctrl", RegulatorIsMonotone::new_positive(b, a))
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("`RegulatorIsMonotone` cannot be asserted"),
+        "{err}"
+    );
     Ok(())
 }
 
