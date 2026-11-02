@@ -1,4 +1,7 @@
-use crate::smt_solver::{DynSolverExtension, SoftConstraintStrategy, SolverExtension};
+use crate::smt_solver::{
+    DynEnumerationExtension, DynSolverExtension, EnumerationExtension, SoftConstraintStrategy,
+    SolverExtension,
+};
 use anyhow::bail;
 use either::Either;
 use log::{debug, info, trace};
@@ -17,6 +20,10 @@ pub struct Solver {
     /// List of solver extensions. The order of extensions is important, because it changes
     /// the order in which asserts are enforced and which models are accepted/rejected.
     extensions: Vec<DynSolverExtension>,
+    /// Optional enumeration extension. It runs after all regular `extensions`, and is attached
+    /// after the solver is constructed, but before any assertion is made
+    /// (see [`Solver::attach_enumeration`]).
+    enumeration: Option<DynEnumerationExtension>,
     /// Internal storage for remembering asserted soft constraints (Z3 cannot give us this back).
     soft_constraints: Vec<(Bool, u32, BigRational)>,
     /// Internal storage for remembering hard constraints (we can request this from Z3, but it
@@ -75,34 +82,78 @@ impl Solver {
             soft_constraints: Vec::new(),
             hard_constraints: Vec::new(),
             extensions,
+            enumeration: None,
         })
     }
 
-    /// Returns the list of all extensions currently registered in the solver.
-    pub fn extensions(&self) -> &[DynSolverExtension] {
-        &self.extensions
+    /// Attach an [`EnumerationExtension`] to this solver. Once attached, every model returned
+    /// by [`Solver::check`] is blocked for all subsequent checks (see [`Solver::check`] and
+    /// [`Solver::check_enumerate`]).
+    ///
+    /// The extension must be attached before anything is asserted, so that (like regular
+    /// extensions) it is notified about every assertion.
+    ///
+    /// # Errors
+    ///
+    /// Fails if an enumeration extension is already attached, if the solver already contains
+    /// some (hard or soft) assertions, or if the extension fails to load. In such case,
+    /// the extension is not attached.
+    pub fn attach_enumeration(
+        &mut self,
+        mut extension: DynEnumerationExtension,
+    ) -> anyhow::Result<()> {
+        if self.enumeration.is_some() {
+            bail!("An enumeration extension is already attached to this solver");
+        }
+        if !self.hard_constraints.is_empty() || !self.soft_constraints.is_empty() {
+            bail!("An enumeration extension must be attached before any assertion is made");
+        }
+
+        extension.on_load(&self.inner)?;
+        debug!("Attached enumeration extension: {extension:?}");
+        self.enumeration = Some(extension);
+        Ok(())
     }
 
-    /// Reference the *first* registered extension that matches the requested type, or `None` if
-    /// no such expression is registered.
+    /// Reference the attached enumeration extension, or `None` if no enumeration extension
+    /// is attached.
+    pub fn enumeration_extension(&self) -> Option<&dyn EnumerationExtension> {
+        self.enumeration.as_deref()
+    }
+
+    /// Iterate over all extensions of this solver in the order in which they are processed:
+    /// the regular extensions in registration order, then the enumeration extension
+    /// (if attached; see also [`Solver::enumeration_extension`]).
+    pub fn extensions(&self) -> impl Iterator<Item = &dyn SolverExtension> {
+        let regular = self.extensions.iter().map(|it| it.as_ref());
+        let enumeration = self
+            .enumeration
+            .iter()
+            .map(|it| it.as_ref() as &dyn SolverExtension);
+        regular.chain(enumeration)
+    }
+
+    /// Mutable variant of [`Solver::extensions`] (same order).
+    fn extensions_mut(&mut self) -> impl Iterator<Item = &mut dyn SolverExtension> {
+        let regular = self.extensions.iter_mut().map(|it| it.as_mut());
+        let enumeration = self
+            .enumeration
+            .iter_mut()
+            .map(|it| it.as_mut() as &mut dyn SolverExtension);
+        regular.chain(enumeration)
+    }
+
+    /// Reference the *first* extension (in the order of [`Solver::extensions`], i.e., including
+    /// the enumeration extension) that matches the requested type, or `None` if no such
+    /// extension is registered.
     pub fn find_extension<T: SolverExtension>(&self) -> Option<&T> {
-        for e in self.extensions.iter() {
-            if let Some(x) = e.downcast_ref::<T>() {
-                return Some(x);
-            }
-        }
-        None
+        self.extensions().find_map(|it| it.downcast_ref::<T>())
     }
 
-    /// Mutable reference to the *first* registered extension that matches the requested type,
-    /// or `None` if no such expression is registered.
+    /// Mutable reference to the *first* extension (in the order of [`Solver::extensions`])
+    /// that matches the requested type, or `None` if no such extension is registered.
     pub fn find_extension_mut<T: SolverExtension>(&mut self) -> Option<&mut T> {
-        for e in self.extensions.iter_mut() {
-            if let Some(x) = e.downcast_mut::<T>() {
-                return Some(x);
-            }
-        }
-        None
+        self.extensions_mut().find_map(|it| it.downcast_mut::<T>())
     }
 
     /// Returns true if this [`Solver`] is backed by [`z3::Optimize`]. Note that whether
@@ -242,7 +293,7 @@ impl Solver {
         };
 
         // Phase 2: Go through all registered extensions and notify them of the assertion.
-        for extension in self.extensions.iter_mut() {
+        for extension in self.extensions_mut() {
             extension.on_assert(formula)?;
         }
 
@@ -306,14 +357,15 @@ impl Solver {
         }
 
         // Phase 2: Go through all registered extensions and notify them of the assertion.
-        for extension in self.extensions.iter_mut() {
+        for extension in self.extensions_mut() {
             extension.on_soft_assert(formula, class, weight)?;
         }
 
         Ok(())
     }
 
-    /// Runs a single pre-check round across all registered extensions. Returns `true` if
+    /// Runs a single pre-check round across all registered extensions (including the
+    /// enumeration extension, which goes last). Returns `true` if
     /// all extensions are "satisfied" with the current solver state and no new assertions
     /// were introduced.
     ///
@@ -322,38 +374,51 @@ impl Solver {
     /// The method can fail if any extension fails during its pre-check call. This typically
     /// leaves the solver in an inconsistent state where it cannot be used anymore.
     fn pre_check(&mut self) -> anyhow::Result<bool> {
-        for extension in self.extensions.iter_mut() {
+        // Stop at the first extension that requests new assertions. These are added only after
+        // the loop, because the extensions remain borrowed while iterating.
+        let mut hard_to_add = Vec::new();
+        let mut soft_to_add = Vec::new();
+        for extension in self.extensions_mut() {
             // Phase 1: Check and enforce hard constraints.
-            let to_add = extension.pre_check()?;
-            if !to_add.is_empty() {
-                info!(
-                    "Pre-check introduced {} assertion(s). Restarting pre-check after adding them.",
-                    to_add.len()
-                );
-                for formula in to_add {
-                    self.assert(&formula)?;
-                }
-                return Ok(false);
+            hard_to_add = extension.pre_check()?;
+            if !hard_to_add.is_empty() {
+                break;
             }
 
             // Phase 2: Check and enforce soft constraints.
-            let to_add = extension.pre_check_soft()?;
-            if !to_add.is_empty() {
-                info!(
-                    "Pre-check introduced {} soft assertion(s). Restarting pre-check after adding them.",
-                    to_add.len()
-                );
-                for (formula, class, weight) in to_add {
-                    self.assert_soft(&formula, class, &weight)?;
-                }
-                return Ok(false);
+            soft_to_add = extension.pre_check_soft()?;
+            if !soft_to_add.is_empty() {
+                break;
             }
+        }
+
+        if !hard_to_add.is_empty() {
+            info!(
+                "Pre-check introduced {} assertion(s). Restarting pre-check after adding them.",
+                hard_to_add.len()
+            );
+            for formula in hard_to_add {
+                self.assert(&formula)?;
+            }
+            return Ok(false);
+        }
+
+        if !soft_to_add.is_empty() {
+            info!(
+                "Pre-check introduced {} soft assertion(s). Restarting pre-check after adding them.",
+                soft_to_add.len()
+            );
+            for (formula, class, weight) in soft_to_add {
+                self.assert_soft(&formula, class, &weight)?;
+            }
+            return Ok(false);
         }
 
         Ok(true)
     }
 
-    /// Runs a single post-check round across all registered extensions. Returns `true` if
+    /// Runs a single post-check round across all registered extensions (including the
+    /// enumeration extension, which goes last). Returns `true` if
     /// all extensions are "satisfied" with the obtained [`Model`] and no new assertions
     /// were introduced.
     ///
@@ -365,36 +430,48 @@ impl Solver {
     /// The method can fail if any extension fails during its post-check call. This typically
     /// leaves the solver in an inconsistent state where it cannot be used anymore.
     fn post_check(&mut self, model: &Model) -> anyhow::Result<bool> {
-        for extension in self.extensions.iter_mut() {
+        // Stop at the first extension that requests new assertions. These are added only after
+        // the loop, because the extensions remain borrowed while iterating.
+        let mut hard_to_add = Vec::new();
+        let mut soft_to_add = Vec::new();
+        for extension in self.extensions_mut() {
             // Phase 1: Check and enforce hard constraints.
-            let to_add = extension.post_check(model)?;
-            if !to_add.is_empty() {
-                info!(
-                    "Result is spurious. Generated {} additional assertion(s) in post-check. Total hard/soft stored: {}/{}.",
-                    to_add.len(),
-                    self.hard_constraints.len(),
-                    self.soft_constraints.len()
-                );
-                for formula in to_add {
-                    self.assert(&formula)?;
-                }
-                return Ok(false);
+            hard_to_add = extension.post_check(model)?;
+            if !hard_to_add.is_empty() {
+                break;
             }
 
             // Phase 2: Check and enforce soft constraints.
-            let to_add = extension.post_check_soft(model)?;
-            if !to_add.is_empty() {
-                info!(
-                    "Result is spurious. Generated {} additional soft assertion(s) in post-check. Total hard/soft stored: {}/{}.",
-                    to_add.len(),
-                    self.hard_constraints.len(),
-                    self.soft_constraints.len()
-                );
-                for (formula, class, weight) in to_add {
-                    self.assert_soft(&formula, class, &weight)?;
-                }
-                return Ok(false);
+            soft_to_add = extension.post_check_soft(model)?;
+            if !soft_to_add.is_empty() {
+                break;
             }
+        }
+
+        if !hard_to_add.is_empty() {
+            info!(
+                "Result is spurious. Generated {} additional assertion(s) in post-check. Total hard/soft stored: {}/{}.",
+                hard_to_add.len(),
+                self.hard_constraints.len(),
+                self.soft_constraints.len()
+            );
+            for formula in hard_to_add {
+                self.assert(&formula)?;
+            }
+            return Ok(false);
+        }
+
+        if !soft_to_add.is_empty() {
+            info!(
+                "Result is spurious. Generated {} additional soft assertion(s) in post-check. Total hard/soft stored: {}/{}.",
+                soft_to_add.len(),
+                self.hard_constraints.len(),
+                self.soft_constraints.len()
+            );
+            for (formula, class, weight) in soft_to_add {
+                self.assert_soft(&formula, class, &weight)?;
+            }
+            return Ok(false);
         }
 
         Ok(true)
@@ -404,6 +481,14 @@ impl Solver {
     ///
     /// Returns `Ok(Some(model))` if SAT (after extensions accept the model), `Ok(None)` if
     /// UNSAT, and `Err` if an extension fails or Z3 returns [`SatResult::Unknown`].
+    ///
+    /// If an [`EnumerationExtension`] is attached (see [`Solver::attach_enumeration`]), the
+    /// verified model is also passed to [`EnumerationExtension::on_solution`], and the returned
+    /// blocking formula is asserted before the model is returned. Repeated calls therefore
+    /// enumerate solutions. Once [`EnumerationExtension::limit_reached`] holds, the method
+    /// returns `Ok(None)` without solving. That is, with an enumeration extension attached,
+    /// `Ok(None)` means "no more solutions, or the limit has been reached". See also
+    /// [`Solver::check_enumerate`].
     ///
     /// # Errors
     ///
@@ -415,6 +500,16 @@ impl Solver {
     /// `Err` reserved for extension failures. Prefer that if we later need to print `?` or
     /// distinguish "Z3 gave up" (solver still usable) from "extension left the solver invalid".
     pub fn check(&mut self) -> anyhow::Result<Option<Model>> {
+        if let Some(enumeration) = self.enumeration.as_ref()
+            && enumeration.limit_reached()
+        {
+            info!(
+                "Enumeration limit reached after {} solution(s). Skipping check.",
+                enumeration.solutions_found()
+            );
+            return Ok(None);
+        }
+
         loop {
             // Phase 1: Apply pre-check until "fixed point" (all extensions introduced all
             // requested assertions).
@@ -465,9 +560,57 @@ impl Solver {
                     self.hard_constraints.len(),
                     self.soft_constraints.len()
                 );
+
+                // Phase 4: Exclude the verified solution from subsequent checks
+                // if an enumeration extension is attached.
+                if let Some(enumeration) = self.enumeration.as_mut()
+                    && let Some(blocking_formula) = enumeration.on_solution(&model)?
+                {
+                    self.assert(&blocking_formula)?;
+                }
+
                 return Ok(Some(model));
             }
         }
+    }
+
+    /// Enumerate solutions using the attached [`EnumerationExtension`], passing each one to the
+    /// `handler`, together with its index (starting at 1). This is equivalent to calling
+    /// [`Solver::check`] until it returns `Ok(None)`, i.e., until there are no more solutions
+    /// or the limit of the enumeration extension is reached.
+    ///
+    /// Returns the total number of solutions found by the enumeration extension (this
+    /// includes solutions returned by earlier [`Solver::check`] calls).
+    ///
+    /// # Errors
+    ///
+    /// Fails if no enumeration extension is attached, if any [`Solver::check`] call fails,
+    /// or if the `handler` fails (the enumeration then stops immediately).
+    pub fn check_enumerate(
+        &mut self,
+        mut handler: impl FnMut(&Solver, &Model, usize) -> anyhow::Result<()>,
+    ) -> anyhow::Result<usize> {
+        if self.enumeration.is_none() {
+            bail!("Solver::check_enumerate requires an attached enumeration extension");
+        }
+
+        while let Some(model) = self.check()? {
+            let index = self
+                .enumeration_extension()
+                .map_or(0, |it| it.solutions_found());
+            handler(self, &model, index)?;
+        }
+
+        let enumeration = self
+            .enumeration_extension()
+            .expect("Correctness violation: Enumeration extension must be attached.");
+        let found = enumeration.solutions_found();
+        if enumeration.limit_reached() {
+            info!("Enumeration stopped at the limit after {found} solution(s).");
+        } else {
+            info!("Enumeration exhausted all {found} solution(s).");
+        }
+        Ok(found)
     }
 }
 

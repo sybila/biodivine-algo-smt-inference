@@ -19,8 +19,7 @@ use z3::ast::Bool;
 fn monotonicity_extension(solver: &Solver) -> Option<&dyn MonotonicityExtension> {
     solver
         .extensions()
-        .iter()
-        .find_map(|ext| monotonicity_extension_from_solver(ext.as_ref()))
+        .find_map(monotonicity_extension_from_solver)
 }
 
 impl ProblemEncoder {
