@@ -21,12 +21,13 @@ cargo run --release --bin inference_problem_solver_weighted -- [OPTIONS] <INPUT_
 
 Use `--help` to list the available options. The input file is an `.aeon` model file containing desired regulations of the influence graph, with the constraint language described below.
 
-By default, `solver_prototype` prints `0`/`1` to indicate that the query is UNSAT/SAT. Z3 `UNKNOWN` is reported as an error rather than `?`. If the model is Boolean, you can print it to a file using `--output-path`. For Boolean and multivalued models, you can also print the update rules directly using a proprietary format with `--print-update-rules`, and state valuations with `--print-state-valuations`. `--print-perturbations` prints the value of each perturbed variable and regulation (see **Perturbations** below). The `.aeon` output and the printed update rules always describe the unperturbed network.
+By default, `solver_prototype` prints `0`/`1` to indicate that the query is UNSAT/SAT. Z3 `UNKNOWN` is reported as an error rather than `?`. If the model is Boolean, you can print it to a file using `--output-path`. For Boolean and multivalued models, you can also print the update rules directly using a proprietary format with `--print-update-rules`, and state valuations with `--print-state-valuations`. `--print-perturbations` prints the value of each perturbed variable and regulation (see **Perturbations** below). The `.aeon` output and the printed update rules always describe the unperturbed network. 
+Each reported solution starts with a `=== Solution #n ===` header (without enumeration, only if something is printed), followed by a `--- … ---` section per print option; update rules name their arguments after the regulators.
 
 Use `--solver` to choose a monotonicity strategy: `instantiated-eager` (default), `instantiated-lazy`, `quantified-individual`, or `quantified-merge`. 
 Use `--soft-constraint-strategy` to choose how soft constraints are treated: `forbidden` (reject a problem that contains any soft constraint; default), `hard` (assert as hard), `ignored` (record but do not enforce), or `enforced` (optimize). 
-`--print-soft-constraints` prints a per-class summary of soft constraints for every reported solution: under `enforced`, first the penalty bounds reported by Z3's optimization (when enumerating, each solution is optimal among those not yet enumerated, so its penalty can only grow), then more details about the satisfied soft constraints and penalties. 
-`--print-intermediate-results` prints incremental optimize models (states, perturbations, and softs only; no update-rule decode or `.aeon` save).
+`--print-soft-constraints` prints, per priority class, the penalty of every reported solution and the number of soft constraints it violates; under `enforced`, also the penalty bounds reported by Z3's optimization (when enumerating, each solution is optimal among those not yet enumerated, so its penalty can only grow). 
+`--print-intermediate-results` prints incremental optimize models, each under a `=== Intermediate model #k (optimizing solution #n) ===` header (states, perturbations, and softs only; no update-rule decode or `.aeon` save). When enumerating, it applies to every solution, so the intermediate models are interleaved with the solutions.
 
 The deprecated binaries use `--solver` for the same monotonicity encodings and can print `?` for UNKNOWN. The deprecated weighted binary is single-solution only.
 
@@ -131,8 +132,8 @@ The parser rejects unknown keys, values outside the domain, regulations that do 
 
 ### Enumeration of solutions
 
-> WARNING: Enumeration of multiple solutions in the weighted solver variant is not supported, but is technically
-> feasible and will be coming in later versions.
+> WARNING: Enumeration of multiple solutions is not supported by the deprecated weighted solver
+> (`inference_problem_solver_weighted`). `solver_prototype` supports it (see "Soft constraints and optimization").
 
 **Output.** By default, the solver reports `0`/`1` to indicate that the problem is UNSAT/SAT. The deprecated binaries
 can also report `?` if the solving process is interrupted; `solver_prototype` treats Z3 `UNKNOWN` as an error. If you
@@ -155,9 +156,18 @@ projected items:
 | `@perturbation/regulator->target`    | a perturbed regulation in a perturbation   |
 | `@perturbation/*`                    | everything perturbed by a perturbation     |
 | `@*/*`                               | everything perturbed by all perturbations  |
+| `%soft`                              | the set of violated soft constraints (only with `--soft-constraint-strategy=enforced`, see below) |
 
 `solver_prototype` projects onto `*/*`, `$*`, and `@*/*` by default. Don't forget to escape `$` when running from
 `bash`.
+
+**Soft constraints and optimization.** With `--soft-constraint-strategy=enforced`, every solution is the cheapest
+remaining one, so solutions are enumerated in the order of increasing penalty (shown per solution with
+`--print-soft-constraints`). Projecting onto `%soft` (only allowed with `enforced`) blocks the soft constraints that
+a solution violates: every later solution must satisfy at least one soft constraint that it violated. This enumerates
+the solutions whose sets of satisfied soft constraints are maximal, cheapest first (a solution that violates nothing
+ends the enumeration). Combined with other projected items, a later solution either differs in those items,
+or improves on the violated soft constraints.
 
 **Perturbations.** Projecting onto a perturbed variable or regulation enumerates its inferred value and, for a
 candidate, whether it is perturbed. The value of an unperturbed candidate and a declared constant value are never

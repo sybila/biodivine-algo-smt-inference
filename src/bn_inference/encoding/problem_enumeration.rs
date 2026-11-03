@@ -51,6 +51,9 @@ impl ProblemEncoder {
                 BlockingAtom::FunctionPoints(var_name) => {
                     terms.extend(self.mk_function_term(self.get_variable(var_name)));
                 }
+                BlockingAtom::MaximalSoftConstraints => {
+                    terms.push(ProjectionTerm::MaximalSoftConstraints);
+                }
                 BlockingAtom::AllPerturbations => {
                     for perturbation in self.problem.perturbations() {
                         self.push_perturbation_terms(&mut terms, &perturbation);

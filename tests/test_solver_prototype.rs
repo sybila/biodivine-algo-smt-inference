@@ -43,7 +43,7 @@ fn run_inference_enumerate_functions() {
         .assert()
         .success()
         .stdout(contains("Solution #2").and(contains("Solution #3").not()))
-        .stdout(contains("1 <- (x_0 == 1);").and(contains("1 <- (x_0 == 0);")));
+        .stdout(contains("1 <- (b == 1)").and(contains("1 <- (b == 0)")));
 }
 
 #[test]
@@ -73,7 +73,7 @@ fn run_inference_toy_model_4v_enforced() {
         .assert()
         .success()
         .stdout(ends_with("1\n"))
-        .stdout(contains("penalty bounds: [1, 1]"));
+        .stdout(contains("Z3 bounds [1, 1]"));
 }
 
 #[test]
@@ -109,9 +109,9 @@ fn run_inference_perturbed_sat() {
         .success()
         .stdout(contains("Solution #2").and(contains("Solution #3").not()))
         .stdout(
-            contains("{\"a\": 1, \"b\": 0}")
-                .and(contains("{\"a\": 1, \"b\": 1}"))
-                .and(contains("{\"a\": 0, \"b\": 0}")),
+            contains("fix1: a = 1, b = 0")
+                .and(contains("fix1: a = 1, b = 1"))
+                .and(contains("fix2: a = 0, b = 0")),
         );
 }
 
@@ -147,8 +147,8 @@ fn run_inference_perturbed_inferred_values() {
             .assert()
             .success()
             .stdout(contains("Solution #1").and(contains("Solution #2").not()))
-            .stdout(contains("Perturbation `ctrl`: a = 1"))
-            .stdout(contains("State `t`: {\"a\": 1, \"b\": 1}"));
+            .stdout(contains("ctrl: a = 1"))
+            .stdout(contains("t: a = 1, b = 1"));
     }
 }
 
@@ -179,9 +179,9 @@ fn run_inference_perturbed_inferred_soft_constraints() {
         .arg("--print-state-valuations")
         .assert()
         .success()
-        .stdout(contains("Perturbation `ctrl`: a = 1"))
-        .stdout(contains("State `t`: {\"a\": 1, \"b\": 1, \"c\": 0}"))
-        .stdout(contains("model penalty: `1` out of `3`"))
+        .stdout(contains("ctrl: a = 1"))
+        .stdout(contains("t: a = 1, b = 1, c = 0"))
+        .stdout(contains("class 0: penalty 1 of 3"))
         .stdout(ends_with("1\n"));
 }
 
@@ -198,10 +198,10 @@ fn run_inference_perturbed_candidates() {
         .success()
         .stdout(contains("Solution #4").and(contains("Solution #5").not()))
         .stdout(
-            contains("Perturbation `ctrl`: a = unperturbed, c = 1")
-                .and(contains("Perturbation `ctrl`: a = 0, c = 1"))
-                .and(contains("Perturbation `ctrl`: a = 1, c = unperturbed"))
-                .and(contains("Perturbation `ctrl`: a = 1, c = 1")),
+            contains("ctrl: a = unperturbed, c = 1")
+                .and(contains("ctrl: a = 0, c = 1"))
+                .and(contains("ctrl: a = 1, c = unperturbed"))
+                .and(contains("ctrl: a = 1, c = 1")),
         );
 }
 
@@ -219,12 +219,10 @@ fn run_inference_perturbed_regulations() {
         .success()
         .stdout(contains("Solution #4").and(contains("Solution #5").not()))
         .stdout(
-            contains("Perturbation `ctrl`: a -> b = unperturbed, b -> a = 0")
-                .and(contains(
-                    "Perturbation `ctrl`: a -> b = 1, b -> a = unperturbed",
-                ))
-                .and(contains("Perturbation `ctrl`: a -> b = 1, b -> a = 0"))
-                .and(contains("Perturbation `ctrl`: a -> b = 1, b -> a = 1")),
+            contains("ctrl: a -> b = unperturbed, b -> a = 0")
+                .and(contains("ctrl: a -> b = 1, b -> a = unperturbed"))
+                .and(contains("ctrl: a -> b = 1, b -> a = 0"))
+                .and(contains("ctrl: a -> b = 1, b -> a = 1")),
         );
 }
 
@@ -257,4 +255,18 @@ fn run_inference_enumerate_functions_with_each_point_blocking_strategy() {
             .success()
             .stdout(contains("Solution #1").and(contains("Solution #61").not()));
     }
+}
+
+#[test]
+fn run_inference_rejects_soft_projection_without_optimization() {
+    // Enumeration by soft constraints needs optimization (`enforced`).
+    Command::cargo_bin("solver_prototype")
+        .unwrap()
+        .arg("data/example_weighted/prefer-fixed-point.aeon")
+        .arg("--soft-constraint-strategy=hard")
+        .arg("--solutions=5")
+        .arg("--projection=%soft")
+        .assert()
+        .failure()
+        .stderr(contains("requires the `enforced` soft constraint strategy"));
 }

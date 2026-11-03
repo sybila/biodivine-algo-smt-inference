@@ -10,6 +10,9 @@
 //! projected functions is never reported twice, but several combinations can be merged into one
 //! reported solution. There are some alternatives to that (term-based blocking) that can be adapted
 //! later.
+//!
+//! Soft constraints ([`ProjectionTerm::MaximalSoftConstraints`]) are blocked by the set of soft
+//! constraints a solution violates.
 
 use crate::smt_solver::extensions::FunctionName;
 use crate::smt_solver::utils::{MapDynAst, TypedAst, extract_function_applications};
@@ -67,6 +70,12 @@ pub enum ProjectionTerm {
     //       and simplifying would drop some dead `ite` branches, but does not fix the general
     //       relevance problem. See also the TODO on `ProblemEncoder::state_atoms`.
     FunctionPoints(FuncDecl),
+    /// Every later solution must satisfy some soft constraint that the solution violates (soft
+    /// constraints are collected from all soft assertions). Under optimization (`ENFORCED`), this
+    /// enumerates the solutions with maximal sets of satisfied soft constraints, cheapest first.
+    /// Not an equivalence class: combined with other terms, a later solution either differs in
+    /// them, or satisfies one of the violated constraints.
+    MaximalSoftConstraints,
 }
 
 /// An [`EnumerationExtension`] that enumerates solutions differing in the given [`ProjectionTerm`]s
@@ -84,6 +93,8 @@ pub struct ProjectionEnumeration {
     first_pre_check_pending: bool,
     /// Applications introduced by our own blocks ([`PointBlockingStrategy::ExcludeBlocks`]).
     block_applications: HashSet<TypedAst>,
+    /// Collected soft constraints, if there is a [`ProjectionTerm::MaximalSoftConstraints`] term.
+    soft_constraints: Option<Vec<Bool>>,
 }
 
 impl ProjectionEnumeration {
@@ -103,6 +114,10 @@ impl ProjectionEnumeration {
                 _ => None,
             })
             .collect();
+        let soft_constraints = terms
+            .iter()
+            .any(|term| matches!(term, ProjectionTerm::MaximalSoftConstraints))
+            .then(Vec::new);
         ProjectionEnumeration {
             terms,
             max_solutions,
@@ -111,6 +126,7 @@ impl ProjectionEnumeration {
             point_blocking_strategy: PointBlockingStrategy::default(),
             first_pre_check_pending: true,
             block_applications: HashSet::new(),
+            soft_constraints,
         }
     }
 
@@ -181,17 +197,21 @@ impl ProjectionEnumeration {
                     clauses.insert(mk_value_eq(term, model)?);
                 }
                 ProjectionTerm::Guarded { selector, value } => {
-                    let is_selected = model
-                        .eval(selector, true)
-                        .and_then(|it| it.as_bool())
-                        .ok_or_else(|| anyhow!("Selector `{selector}` cannot be evaluated."))?;
-                    if !is_selected {
+                    if !eval_bool(selector, model)? {
                         clauses.insert(selector.not());
                         continue;
                     }
                     clauses.insert(selector.clone());
                     if let Some(value) = value {
                         clauses.insert(mk_value_eq(value, model)?);
+                    }
+                }
+                ProjectionTerm::MaximalSoftConstraints => {
+                    // "Violates at least what `model` violates."
+                    for constraint in self.soft_constraints.iter().flatten() {
+                        if !eval_bool(constraint, model)? {
+                            clauses.insert(constraint.not());
+                        }
                     }
                 }
                 ProjectionTerm::FunctionPoints(declaration) => {
@@ -241,6 +261,14 @@ impl ProjectionEnumeration {
     }
 }
 
+/// The value of the Boolean `formula` in `model` (with model completion).
+fn eval_bool(formula: &Bool, model: &Model) -> anyhow::Result<bool> {
+    model
+        .eval(formula, true)
+        .and_then(|it| it.as_bool())
+        .ok_or_else(|| anyhow!("Formula `{formula}` cannot be evaluated."))
+}
+
 /// Build a formula `term == value`, where `value` is the constant `term` evaluates to in `model`.
 fn mk_value_eq(term: &TypedAst, model: &Model) -> anyhow::Result<Bool> {
     let value = term
@@ -260,6 +288,9 @@ impl SolverExtension for ProjectionEnumeration {
         _class: u32,
         _weight: &BigRational,
     ) -> anyhow::Result<()> {
+        if let Some(soft_constraints) = &mut self.soft_constraints {
+            soft_constraints.push(formula.clone());
+        }
         self.collect_applications(formula)
     }
 
@@ -301,6 +332,8 @@ mod tests {
     use super::{PointBlockingStrategy, ProjectionEnumeration, ProjectionTerm};
     use crate::smt_solver::utils::TypedAst;
     use crate::smt_solver::{SoftConstraintStrategy, Solver, SolverExtension};
+    use num_rational::BigRational;
+    use num_traits::One;
     use std::collections::{BTreeSet, HashSet};
     use z3::ast::{Bool, Int};
     use z3::{FuncDecl, Model, Sort};
@@ -535,6 +568,29 @@ mod tests {
             })?;
             assert!(functions.len() <= 4);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn maximal_soft_constraints_reports_maximal_satisfied_sets() -> anyhow::Result<()> {
+        // Soft `a`, `b` (weight 1) and hard `!(a & b)`: the optimum violates exactly one of them.
+        // After violating `{a}`, `a` must hold; after `{b}`, also `b`, which is UNSAT. Violating
+        // `{a, b}` is dominated by both, so it is never reported.
+        let (a, b) = (Bool::new_const("a"), Bool::new_const("b"));
+        let mut solver = Solver::new(SoftConstraintStrategy::ENFORCED, vec![])?;
+        let terms = vec![ProjectionTerm::MaximalSoftConstraints];
+        solver.attach_enumeration(Box::new(ProjectionEnumeration::new(terms, None)))?;
+        solver.assert(&Bool::and(&[a.clone(), b.clone()]).not())?;
+        solver.assert_soft(&a, 0, &BigRational::one())?;
+        solver.assert_soft(&b, 0, &BigRational::one())?;
+
+        let mut violated = BTreeSet::new();
+        let found = solver.check_enumerate(|_, model, _| {
+            violated.insert((!eval_bool(&a, model), !eval_bool(&b, model)));
+            Ok(())
+        })?;
+        assert_eq!(found, 2);
+        assert_eq!(violated, BTreeSet::from([(true, false), (false, true)]));
         Ok(())
     }
 }

@@ -81,6 +81,12 @@ pub enum BlockingAtom {
     /// Block how a perturbation perturbs one regulation (represented as `@perturbation/regulator->target`).
     /// Same rules as for [`BlockingAtom::PerturbationVariable`].
     PerturbationRegulation(String, String, String),
+
+    /// Block the soft constraints violated by a solution (represented as `%soft`): every later
+    /// solution must satisfy at least one soft constraint that the solution violates. Under
+    /// optimization (the only supported soft constraint strategy), this enumerates the solutions
+    /// with maximal sets of satisfied soft constraints, cheapest first.
+    MaximalSoftConstraints,
 }
 
 impl BlockingAtom {
@@ -136,7 +142,8 @@ impl BlockingAtom {
             }
             BlockingAtom::AllStates
             | BlockingAtom::AllFunctions
-            | BlockingAtom::AllPerturbations => Ok(()),
+            | BlockingAtom::AllPerturbations
+            | BlockingAtom::MaximalSoftConstraints => Ok(()),
         }
     }
 }
@@ -147,6 +154,8 @@ impl FromStr for BlockingAtom {
     fn from_str(input: &str) -> Result<Self, Self::Err> {
         if input == "$*" {
             Ok(BlockingAtom::AllFunctions)
+        } else if input == "%soft" {
+            Ok(BlockingAtom::MaximalSoftConstraints)
         } else if let Some(caps) = RE_DOLLAR_NAME.captures(input) {
             Ok(BlockingAtom::FunctionPoints(caps[1].to_string()))
         } else if let Some(caps) = RE_AT_NAME_SLASH_REGULATION.captures(input) {
@@ -177,7 +186,7 @@ impl FromStr for BlockingAtom {
             }
         } else {
             Err(anyhow!(
-                "Input `{input}` is not an update function (`$name`), a state expression (`state/variable`), or a perturbation expression (`@perturbation/variable` or `@perturbation/regulator->target`)"
+                "Input `{input}` is not an update function (`$name`), a state expression (`state/variable`), a perturbation expression (`@perturbation/variable` or `@perturbation/regulator->target`), or `%soft`"
             ))
         }
     }

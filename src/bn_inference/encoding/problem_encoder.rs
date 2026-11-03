@@ -4,7 +4,8 @@ use crate::bn_inference::constraints::{
     RegulatorIsEssential, RegulatorIsMonotone, SoftConstraint, ValueComparison,
 };
 use crate::bn_inference::{
-    EnumerationOptions, InferenceProblem, PerturbationMode, PerturbationValue, PerturbedElement,
+    BlockingAtom, EnumerationOptions, InferenceProblem, PerturbationMode, PerturbationValue,
+    PerturbedElement,
 };
 use crate::smt_solver::extensions::bounded_int::BoundedIntExtension;
 use crate::smt_solver::extensions::monotonicity::{
@@ -301,8 +302,9 @@ impl ProblemEncoder {
     ///
     /// Returns an error if [`Self::check_sidecars`] has not been run, if a sidecar check
     /// failed, if `strategy` is [`SoftConstraintStrategy::FORBIDDEN`] and the problem contains
-    /// a [`SoftConstraint`], if the enumeration projection is not valid, if [`Self::into_solver`]
-    /// was already called, or if [`Solver::new`] / asserting a constraint fails.
+    /// a [`SoftConstraint`], if the enumeration projection is not valid (or projects onto soft
+    /// constraints without [`SoftConstraintStrategy::ENFORCED`]), if [`Self::into_solver`] was
+    /// already called, or if [`Solver::new`] / asserting a constraint fails.
     pub fn into_solver(
         &mut self,
         strategy: SoftConstraintStrategy,
@@ -328,6 +330,9 @@ impl ProblemEncoder {
             bail!("SoftConstraintStrategy::FORBIDDEN rejects problems that contain SoftConstraint");
         }
         // Validate the projection before anything is built.
+        if let Some(options) = enumeration_options {
+            check_enumeration_strategy(options, strategy)?;
+        }
         let enumeration = enumeration_options
             .map(|options| self.mk_projection_enumeration(options))
             .transpose()?;
@@ -540,4 +545,23 @@ impl ProblemEncoder {
             .map(|func| func.name())
             .collect()
     }
+}
+
+/// Check that the enumeration `options` are supported under the soft constraint `strategy`.
+/// Enumeration by soft constraints needs optimization, so it requires
+/// [`SoftConstraintStrategy::ENFORCED`].
+fn check_enumeration_strategy(
+    options: &EnumerationOptions,
+    strategy: SoftConstraintStrategy,
+) -> Result<(), anyhow::Error> {
+    if strategy != SoftConstraintStrategy::ENFORCED
+        && options
+            .projection
+            .contains(&BlockingAtom::MaximalSoftConstraints)
+    {
+        bail!(
+            "Projecting onto soft constraints (`%soft`) requires the `enforced` soft constraint strategy (got `{strategy:?}`)"
+        );
+    }
+    Ok(())
 }
