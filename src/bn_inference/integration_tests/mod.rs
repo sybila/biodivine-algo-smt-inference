@@ -86,7 +86,7 @@ fn prepare_solver_for_enumeration(
 ) -> Result<(ProblemEncoder, Solver), anyhow::Error> {
     let enumeration = EnumerationOptions {
         projection: projection.to_vec(),
-        max_solutions: None,
+        ..Default::default()
     };
     prepare_exact_solver_with(
         problem,

@@ -131,39 +131,59 @@ The parser rejects unknown keys, values outside the domain, regulations that do 
 
 ### Enumeration of solutions
 
-> WARNING: Enumeration of multiple solutions in the weighted solver variant is not 
-supported, but is technically feasible
-> and will be coming in later versions. 
-By default, the solver will report `0`/`1` to indicate that the problem is UNSAT/SAT. The deprecated
-binaries can also report `?` if the solving process is interrupted; `solver_prototype` treats Z3
-`UNKNOWN` as an error. If you specify some `--print-*` argument, the respective part of the solution will
-be also printed (assuming the solution exists).
+> WARNING: Enumeration of multiple solutions in the weighted solver variant is not supported, but is technically
+> feasible and will be coming in later versions.
 
-If you want to enumerate more than one solution, use `--solutions=X` to indicate an upper limit (at least 1). You can then
-use one or more `--projection=X` arguments to indicate that you only want the enumerated solutions to be unique
-with respect to some subset of the specification (specific variable in a state = `state/var`, all variables in
-a state = `state/*`, specific variable across all states = `*/var`, all state data = `*/*`, specific update function
- = `$var`, all update functions = `$*`, perturbed variable in a perturbation = `@perturbation/var`,
-perturbed regulation in a perturbation = `@perturbation/regulator->target`, everything perturbed by a perturbation
-= `@perturbation/*`, everything perturbed by all perturbations = `@*/*`; don't forget to escape `$`
-if running from `bash`). `solver_prototype` projects onto `*/*`, `$*`, and `@*/*` by default. Projecting onto a perturbed
-variable or regulation enumerates its inferred value and, for a candidate, whether it is perturbed. The value of an
-unperturbed candidate and a declared constant value are never enumerated. Function points are taken from every
-occurrence in the constraints, including the unused branch of a perturbed candidate, so `$*` can list solutions that
-differ only at such points.
-The solver will
-still print everything that was requested, but only enforce uniqueness for the items indicated by `--projection`.
+**Output.** By default, the solver reports `0`/`1` to indicate that the problem is UNSAT/SAT. The deprecated binaries
+can also report `?` if the solving process is interrupted; `solver_prototype` treats Z3 `UNKNOWN` as an error. If you
+specify some `--print-*` argument, the respective part of the solution is printed as well (assuming a solution exists).
 
-**Important note on function enumeration:** Currently, the solver does not enumerate specific functions, but rather
-"classes of partial function specifications", such that all functions in a class are indistinguishable by the provided
-inference problem. Due to some technical limitations, the class is simply reported using one representative function.
-In the future, we want to provide a more rigorous way to print the whole class, not just one function from it.
+**Multiple solutions.** Use `--solutions=X` to set an upper limit on the number of solutions (at least 1). Use one or
+more `--projection=X` arguments to require that the enumerated solutions are unique only with respect to some part of
+the specification. The solver still prints everything that was requested, but only enforces uniqueness for the
+projected items:
 
-As an example, consider an inference problem that does not use function `f(x, y)` at all. Then, the solver will only
-report one "class of functions" (represented by `f(x, y) = false`), because from the point of view of the inference
-problem, it is irrelevant which `f` is chosen. Similarly, if the inference problem only requires that `f(1,1) = 1`,
-the solver will only report `f(x,y) = x & y` because all the other functions that satisfy the specification agree
-with `x & y` on the value of `f(1,1)`. In other words, multiple function classes are typically only reported when
-there are multiple different "sets of points" that the inference problem can enforce about `f`. For example, if
-the inference problem enforces `f(1,1) = 1` OR `f(0,0) = 1`, then there would be two function classes, one represented
-using `x & y` and the other represented by `!x & !y`.
+| Projection                           | Items that must differ                     |
+|--------------------------------------|--------------------------------------------|
+| `state/var`                          | a specific variable in a state             |
+| `state/*`                            | all variables in a state                   |
+| `*/var`                              | a specific variable across all states      |
+| `*/*`                                | all state data                             |
+| `$var`                               | a specific update function                 |
+| `$*`                                 | all update functions                       |
+| `@perturbation/var`                  | a perturbed variable in a perturbation     |
+| `@perturbation/regulator->target`    | a perturbed regulation in a perturbation   |
+| `@perturbation/*`                    | everything perturbed by a perturbation     |
+| `@*/*`                               | everything perturbed by all perturbations  |
+
+`solver_prototype` projects onto `*/*`, `$*`, and `@*/*` by default. Don't forget to escape `$` when running from
+`bash`.
+
+**Perturbations.** Projecting onto a perturbed variable or regulation enumerates its inferred value and, for a
+candidate, whether it is perturbed. The value of an unperturbed candidate and a declared constant value are never
+enumerated.
+
+**Update functions.** The solver does not enumerate individual functions, but *classes* of functions that the
+inference problem cannot tell apart: they agree at all *points* (argument values) the problem uses. Each class is
+reported using one representative function. In the future, we want to provide a more rigorous way to print the whole
+class, not just one function from it. Each combination of update functions is reported at most once, but several
+combinations can be "merged" into one reported solution, so the solver may not enumerate every individual solution.
+
+For example, if the inference problem does not use function `f(x, y)` at all, the solver reports only one class
+(represented by `f(x, y) = false`), because it is irrelevant which `f` is chosen. Similarly, if the problem only
+requires `f(1,1) = 1`, the solver only reports `f(x,y) = x & y`, because all the other functions that satisfy the
+specification agree with `x & y` at `(1,1)`. Multiple classes are reported when the problem allows different values
+at the points it uses: if it enforces `f(1,1) = 1` OR `f(0,0) = 1`, there are three classes, represented by `x & y`,
+`!x & !y`, and `(x & y) | (!x & !y)`.
+
+The points of each function are taken from every occurrence in the constraints, so `$*` can list solutions that differ
+only at such points. `--fn-point-blocking-strategy` selects which points are blocked:
+
+| Strategy            | Blocked points                                                        | Result                                                                                  |
+|---------------------|-----------------------------------------------------------------------|-----------------------------------------------------------------------------------------|
+| `all` (default)     | every point that appears in any solver assertion, including the points introduced by earlier blocks | finest classes (sometimes close to individual functions), the most solutions, growing blocking clauses |
+| `exclude-blocks`    | like `all`, except the points introduced by blocks                     | in between                                                                              |
+| `first-pre-check`   | only the points known before the first solution                       | coarsest classes, the fewest solutions                                                  |
+
+Unless new function applications are added during the enumeration (e.g., by a lazy solver extension),
+`exclude-blocks` and `first-pre-check` block the same points and report the same solutions.

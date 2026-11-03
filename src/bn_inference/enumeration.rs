@@ -2,6 +2,7 @@ use crate::bn_inference::constraints::check_perturbation_exists;
 use crate::bn_inference::constraints::check_state_exists;
 use crate::bn_inference::constraints::check_variable_name_exists;
 use crate::bn_inference::{InferenceProblem, PerturbedElement};
+use crate::smt_solver::extensions::projection_enumeration::PointBlockingStrategy;
 use anyhow::anyhow;
 use regex::Regex;
 use std::str::FromStr;
@@ -29,6 +30,18 @@ static RE_AT_NAME_SLASH_NAME: LazyLock<Regex> = LazyLock::new(|| {
 
 /// Represents a single "object" that can be blocked during solution enumeration. When multiple
 /// blocking atoms are defined, the enumerated solutions must differ in at least one atom.
+///
+/// Update functions ([`BlockingAtom::AllFunctions`], [`BlockingAtom::FunctionPoints`]) are blocked
+/// by their partial specification, given by the function points that appear in the inference
+/// constraints:
+/// - This does not actually enumerate *all* admissible update functions, only those that are
+///   "observably different" in the context of the SMT query. To enumerate all functions, we would
+///   need to also enumerate all functions admissible under the point-wise partial specification.
+/// - A fully specified function generates no additional constraints, so it simply repeats the same
+///   result until the options for the remaining blocking atoms are exhausted.
+/// - Each combination of the projected functions is reported at most once. How many combinations
+///   are merged into one reported solution depends on
+///   [`EnumerationOptions::point_blocking_strategy`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum BlockingAtom {
     /// Blocks all variables valuations across all states (represented as `*/*`).
@@ -43,20 +56,12 @@ pub enum BlockingAtom {
     /// Block the valuation of a single variable in a given state (represented as `state/variable`).
     VariableInState(String, String),
 
-    /// Block all update functions using (represented as `$*`).
+    /// Block the partial specifications of all update functions (represented as `$*`).
+    /// See [`BlockingAtom`] for how update functions are blocked.
     AllFunctions,
 
-    /// Block the partial specification of an update function given by the points that
-    /// appear in the inference constraints (represented as `$variable`).
-    ///
-    /// Note (1): This does not actually enumerate *all* admissible update functions, only those
-    /// that are "observably different" in the context of the SMT query. To enumerate all
-    /// functions, we need to also enumerate all functions admissible under the point-wise
-    /// partial function specification.
-    ///
-    /// Note (2): If the function is fully specified, this should not generate any additional
-    /// constraints and will simply repeat the same result until other options for the remaining
-    /// blocking atoms are exhausted.
+    /// Block the partial specification of the given update function (represented as
+    /// `$variable`). See [`BlockingAtom`] for how update functions are blocked.
     FunctionPoints(String),
 
     /// Block the perturbed elements (variables and regulations) of all perturbations
@@ -179,11 +184,16 @@ impl FromStr for BlockingAtom {
 }
 
 /// Settings of solution enumeration (see [`crate::bn_inference::ProblemEncoder::into_solver`]).
-#[derive(Clone, Debug)]
+///
+/// The default has an empty projection (i.e., at most one solution), no limit, and the default
+/// [`PointBlockingStrategy`].
+#[derive(Clone, Debug, Default)]
 pub struct EnumerationOptions {
     /// Enumerated solutions must differ in at least one of these atoms. An empty projection
     /// means all solutions are considered the same (i.e., at most one solution is enumerated).
     pub projection: Vec<BlockingAtom>,
     /// The maximum number of enumerated solutions (`None` means no limit).
     pub max_solutions: Option<usize>,
+    /// Which points of the projected update functions are blocked.
+    pub point_blocking_strategy: PointBlockingStrategy,
 }

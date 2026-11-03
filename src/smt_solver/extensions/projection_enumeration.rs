@@ -1,12 +1,47 @@
+//! Enumeration of solutions that differ in a *projection*: a list of [`ProjectionTerm`]s.
+//!
+//! After every solution, [`ProjectionEnumeration`] builds a *block*: a formula that holds in
+//! every model agreeing with the solution on the projected terms. The negated block is asserted,
+//! so later solutions differ in at least one projected term.
+//!
+//! Constants are blocked by their values. Uninterpreted functions are blocked point-based:
+//! `f(p) = v` for the points `p` of the collected applications of `f` (see
+//! [`PointBlockingStrategy`]). This only depends on the values of `f`, so the same combination of
+//! projected functions is never reported twice, but several combinations can be merged into one
+//! reported solution. There are some alternatives to that (term-based blocking) that can be adapted
+//! later.
+
 use crate::smt_solver::extensions::FunctionName;
 use crate::smt_solver::utils::{MapDynAst, TypedAst, extract_function_applications};
 use crate::smt_solver::{EnumerationExtension, SolverExtension};
 use anyhow::anyhow;
 use linked_hash_set::LinkedHashSet;
 use num_rational::BigRational;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use z3::ast::{Ast, Bool};
 use z3::{FuncDecl, Model};
+
+/// Selects which applications of the projected functions are collected, i.e., which points of
+/// these functions are blocked. Blocking more points reports more (finer) solutions (by breaking
+/// the "solution classes" into smaller ones), but the blocks get larger.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PointBlockingStrategy {
+    /// Collect every application in every assertion, during the whole enumeration, including
+    /// the `f(const)` applications introduced by the blocks (and the bounds and lemmas derived from
+    /// them). Finest solutions (close to individual networks); the blocks grow up to the whole
+    /// domain of each function.
+    #[default]
+    All,
+    /// Like [`PointBlockingStrategy::All`], but skip the `f(const)` applications introduced by the
+    /// blocks (unless they were collected before). A genuine application added later that is the
+    /// same term as a block application is skipped too. If no new applications appear after the
+    /// first pre-check, this is equivalent to [`PointBlockingStrategy::FirstPreCheck`].
+    ExcludeBlocks,
+    /// Collect only the applications asserted until the first pre-check finishes (constraints and
+    /// the first round of bounds and lemmas), like the original iterator. Coarsest solutions,
+    /// blocks of constant size.
+    FirstPreCheck,
+}
 
 /// A single projected element whose value distinguishes solutions enumerated by
 /// [`ProjectionEnumeration`].
@@ -21,46 +56,34 @@ pub enum ProjectionTerm {
         selector: Bool,
         value: Option<TypedAst>,
     },
-    /// Solutions differ in the evaluated points (argument values and output value) of the
-    /// applications of this uninterpreted function. The applications are collected from all
-    /// (hard and soft) assertions during the whole enumeration. Soft assertions count even if
-    /// the solver does not enforce them, the same way as for any other extension.
-    ///
-    /// TODO: This is the point-based blocking of the original `InferenceProblemIterator`. It is
-    ///   to be replaced by term-based blocking, which fixes the application terms together with
-    ///   their argument terms instead of introducing new `f(const)` terms.
-    ///
-    /// TODO: Collecting applications from all assertions also collects the `f(const)`
-    ///   applications introduced by our own blocking formulas (and the bounds and lemmas that
-    ///   other extensions derive from them). These points are only constrained by the blocks,
-    ///   so later blocks also distinguish solutions that differ only there. As a result, one
-    ///   class of solutions (w.r.t. the projection) can be reported more than once, by
-    ///   different representatives. Term-based blocking introduces no new applications,
-    ///   which resolves this.
+    /// Solutions differ in the values of this uninterpreted function at the points of its
+    /// collected applications (from hard and soft assertions, see [`PointBlockingStrategy`]).
     //
     // TODO: These is all based on syntactic occurrences, not points the current model depends on.
     //       Blocking them can enumerate completions that differ only at unused inputs: dead
     //       `ite` branches of candidate perturbations, unused state/perturbation atoms,
     //       unsatisfied soft constraints, and applications that appear only in extension
-    //       lemmas or bounds. Substituting the candidate selectors and simplifying would drop
-    //       some dead `ite` branches, but does not fix the general relevance problem. See also
-    //       the TODO on `ProblemEncoder::state_atoms`.
+    //       lemmas or bounds (e.g., essentiality witnesses). Substituting the candidate selectors
+    //       and simplifying would drop some dead `ite` branches, but does not fix the general
+    //       relevance problem. See also the TODO on `ProblemEncoder::state_atoms`.
     FunctionPoints(FuncDecl),
 }
 
-/// An [`EnumerationExtension`] implementation that enumerates solutions that differ in the values
-/// of the given [`ProjectionTerm`] list. Solutions that only differ in other symbols are considered
-/// the same, and only one of them is reported.
-///
-/// Optionally, the number of enumerated solutions can be limited by `max_solutions`.
+/// An [`EnumerationExtension`] that enumerates solutions differing in the given [`ProjectionTerm`]s
+/// (see the module documentation), optionally limited to `max_solutions`.
 #[derive(Debug)]
 pub struct ProjectionEnumeration {
     terms: Vec<ProjectionTerm>,
     max_solutions: Option<usize>,
     solutions_found: usize,
-    /// Applications of the functions of all [`ProjectionTerm::FunctionPoints`] terms.
-    /// These are gradually collected from all assertions.
+    /// Collected applications of the functions of all [`ProjectionTerm::FunctionPoints`] terms.
     applications: BTreeMap<FunctionName, LinkedHashSet<TypedAst>>,
+    /// Which function applications are to be collected.
+    point_blocking_strategy: PointBlockingStrategy,
+    /// Cleared once the first pre-check finishes ([`PointBlockingStrategy::FirstPreCheck`]).
+    first_pre_check_pending: bool,
+    /// Applications introduced by our own blocks ([`PointBlockingStrategy::ExcludeBlocks`]).
+    block_applications: HashSet<TypedAst>,
 }
 
 impl ProjectionEnumeration {
@@ -85,7 +108,16 @@ impl ProjectionEnumeration {
             max_solutions,
             solutions_found: 0,
             applications,
+            point_blocking_strategy: PointBlockingStrategy::default(),
+            first_pre_check_pending: true,
+            block_applications: HashSet::new(),
         }
+    }
+
+    /// Use the given [`PointBlockingStrategy`] (the default is [`PointBlockingStrategy::All`]).
+    pub fn with_fn_point_blocking_strategy(mut self, strategy: PointBlockingStrategy) -> Self {
+        self.point_blocking_strategy = strategy;
+        self
     }
 
     /// The terms that distinguish enumerated solutions.
@@ -98,22 +130,51 @@ impl ProjectionEnumeration {
         self.max_solutions
     }
 
-    /// Remember the applications of all projected functions that appear in `formula`
-    /// (see the TODO on [`ProjectionTerm::FunctionPoints`]).
+    /// Collect the applications of projected functions in `formula` (see [`Self::should_collect`]).
     fn collect_applications(&mut self, formula: &Bool) -> anyhow::Result<()> {
+        if !self.is_collecting_applications() {
+            return Ok(()); // Skip the (potentially expensive) extraction of applications.
+        }
+
         for application in extract_function_applications(formula) {
-            if let Some(known) = self.applications.get_mut(&application.decl().name()) {
-                known.insert(TypedAst::try_from(application)?);
+            let name = application.decl().name();
+            if !self.applications.contains_key(&name) {
+                continue; // Not a projected function.
+            }
+            let application = TypedAst::try_from(application)?;
+            if self.should_collect(&application) {
+                self.applications
+                    .get_mut(&name)
+                    .expect("Correctness violation: Projected function must be tracked.")
+                    .insert(application);
             }
         }
         Ok(())
     }
 
-    /// Build a formula that is true in every model that shares the values of all projected
-    /// terms with the given `model`.
-    fn mk_block(&self, model: &Model) -> anyhow::Result<Bool> {
+    /// Whether any new application can still be collected: there are some projected functions,
+    /// and the first pre-check has not finished yet under [`PointBlockingStrategy::FirstPreCheck`].
+    fn is_collecting_applications(&self) -> bool {
+        !self.applications.is_empty()
+            && (self.point_blocking_strategy != PointBlockingStrategy::FirstPreCheck
+                || self.first_pre_check_pending)
+    }
+
+    /// Whether a new application is collected under the [`PointBlockingStrategy`]. Already
+    /// collected applications stay collected.
+    fn should_collect(&self, application: &TypedAst) -> bool {
+        match self.point_blocking_strategy {
+            PointBlockingStrategy::All => true,
+            PointBlockingStrategy::ExcludeBlocks => !self.block_applications.contains(application),
+            PointBlockingStrategy::FirstPreCheck => self.first_pre_check_pending,
+        }
+    }
+
+    /// Build the block of `model`, together with the function applications it introduces.
+    fn mk_block(&self, model: &Model) -> anyhow::Result<(Bool, Vec<TypedAst>)> {
         // Some terms can repeat (e.g., overlapping projections), so keep each clause once.
         let mut clauses = LinkedHashSet::new();
+        let mut block_applications = Vec::new();
         for term in &self.terms {
             match term {
                 ProjectionTerm::Value(term) => {
@@ -134,24 +195,25 @@ impl ProjectionEnumeration {
                     }
                 }
                 ProjectionTerm::FunctionPoints(declaration) => {
-                    for point in self.mk_function_points(declaration, model)? {
-                        clauses.insert(point);
+                    for (application, output) in self.mk_function_points(declaration, model)? {
+                        clauses.insert(application.eq(&output)?);
+                        block_applications.push(application);
                     }
                 }
             }
         }
-        Ok(Bool::and(&Vec::from_iter(clauses)))
+        Ok((Bool::and(&Vec::from_iter(clauses)), block_applications))
     }
 }
 
 impl ProjectionEnumeration {
-    /// Build a formula `f(args) == output` for every unique point (argument values and output
-    /// value) of the collected applications of `declaration`, evaluated in `model`.
+    /// The unique points of the collected applications of `declaration` in `model`, each as an
+    /// application `f(p)` with constant arguments, together with its constant value.
     fn mk_function_points(
         &self,
         declaration: &FuncDecl,
         model: &Model,
-    ) -> anyhow::Result<Vec<Bool>> {
+    ) -> anyhow::Result<Vec<(TypedAst, TypedAst)>> {
         // Helper function to evaluate a term in the given model.
         let eval = |term: &TypedAst| {
             term.eval_in(model)
@@ -168,13 +230,14 @@ impl ProjectionEnumeration {
                 .collect::<anyhow::Result<Vec<_>>>()?;
             points.insert((arguments, eval(application)?));
         }
-        points
+        let points = points
             .into_iter()
             .map(|(arguments, output)| {
                 let point = declaration.apply(&arguments.iter().dyn_vec());
-                TypedAst::cast_dynamic(output.ast_type(), point).eq(&output)
+                (TypedAst::cast_dynamic(output.ast_type(), point), output)
             })
-            .collect()
+            .collect();
+        Ok(points)
     }
 }
 
@@ -199,6 +262,13 @@ impl SolverExtension for ProjectionEnumeration {
     ) -> anyhow::Result<()> {
         self.collect_applications(formula)
     }
+
+    fn pre_check(&mut self) -> anyhow::Result<Vec<Bool>> {
+        // This extension runs last and pre-check stops at the first extension that adds
+        // assertions, so the first call means the first pre-check has finished.
+        self.first_pre_check_pending = false;
+        Ok(Vec::new())
+    }
 }
 
 impl EnumerationExtension for ProjectionEnumeration {
@@ -208,7 +278,12 @@ impl EnumerationExtension for ProjectionEnumeration {
             // No further solution will be requested, so blocking would only add overhead.
             return Ok(None);
         }
-        Ok(Some(self.mk_block(model)?.not()))
+        let (block, block_applications) = self.mk_block(model)?;
+        if self.point_blocking_strategy == PointBlockingStrategy::ExcludeBlocks {
+            // Remember the applications introduced by this block, so that they are not collected.
+            self.block_applications.extend(block_applications);
+        }
+        Ok(Some(block.not()))
     }
 
     fn solutions_found(&self) -> usize {
@@ -223,12 +298,40 @@ impl EnumerationExtension for ProjectionEnumeration {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProjectionEnumeration, ProjectionTerm};
+    use super::{PointBlockingStrategy, ProjectionEnumeration, ProjectionTerm};
     use crate::smt_solver::utils::TypedAst;
     use crate::smt_solver::{SoftConstraintStrategy, Solver, SolverExtension};
-    use std::collections::BTreeSet;
-    use z3::Model;
+    use std::collections::{BTreeSet, HashSet};
     use z3::ast::{Bool, Int};
+    use z3::{FuncDecl, Model, Sort};
+
+    const STRATEGIES: [PointBlockingStrategy; 3] = [
+        PointBlockingStrategy::All,
+        PointBlockingStrategy::ExcludeBlocks,
+        PointBlockingStrategy::FirstPreCheck,
+    ];
+
+    /// `f(argument)` for a Boolean function `f`.
+    fn apply(f: &FuncDecl, argument: &Bool) -> Bool {
+        f.apply(&[argument]).as_bool().unwrap()
+    }
+
+    /// A solver enumerating the Boolean function `f: Bool -> Bool` (and nothing else) with the
+    /// given strategy. Returns the solver and `f`.
+    fn function_solver(strategy: PointBlockingStrategy) -> anyhow::Result<(Solver, FuncDecl)> {
+        let mk_f = || FuncDecl::new("f", &[&Sort::bool()], &Sort::bool());
+        let mut solver = Solver::new(SoftConstraintStrategy::HARD, vec![])?;
+        let enumeration =
+            ProjectionEnumeration::new(vec![ProjectionTerm::FunctionPoints(mk_f())], None)
+                .with_fn_point_blocking_strategy(strategy);
+        solver.attach_enumeration(Box::new(enumeration))?;
+        Ok((solver, mk_f()))
+    }
+
+    /// Assert a tautology that mentions `application`, so that it is collected.
+    fn mention(solver: &mut Solver, application: &Bool) -> anyhow::Result<()> {
+        solver.assert(&Bool::or(&[application.clone(), application.not()]))
+    }
 
     fn eval_bool(formula: &Bool, model: &Model) -> bool {
         model
@@ -363,6 +466,75 @@ mod tests {
         let enumeration = ProjectionEnumeration::new(Vec::new(), None);
         assert!(solver.attach_enumeration(Box::new(enumeration)).is_err());
         assert!(solver.enumeration_extension().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn point_blocking_strategies_collect_different_applications() -> anyhow::Result<()> {
+        // `f(true)` and `f(x)` are asserted before the first check, `f(z)` between two checks.
+        // With `x = false`, the first block introduces `f(false)` (a new block term) and
+        // `f(true)` (already collected before, so it stays collected).
+        for strategy in STRATEGIES {
+            let (mut solver, f) = function_solver(strategy)?;
+            let (x, z) = (Bool::new_const("x"), Bool::new_const("z"));
+            let (f_true, f_false) = (
+                apply(&f, &Bool::from_bool(true)),
+                apply(&f, &Bool::from_bool(false)),
+            );
+            let (f_x, f_z) = (apply(&f, &x), apply(&f, &z));
+            solver.assert(&x.not())?;
+            mention(&mut solver, &f_true)?;
+            mention(&mut solver, &f_x)?;
+            assert!(solver.check()?.is_some());
+            mention(&mut solver, &f_z)?;
+            assert!(solver.check()?.is_some());
+
+            let enumeration = solver
+                .enumeration_extension()
+                .and_then(|it| it.downcast_ref::<ProjectionEnumeration>())
+                .unwrap();
+            let collected = enumeration.applications["f"]
+                .iter()
+                .map(|it| it.to_string())
+                .collect::<BTreeSet<_>>();
+            let names = |terms: &[&Bool]| {
+                terms
+                    .iter()
+                    .map(|it| it.to_string())
+                    .collect::<BTreeSet<_>>()
+            };
+            let expected = match strategy {
+                // Every block point is collected, so `f(false)` as well.
+                PointBlockingStrategy::All => names(&[&f_true, &f_false, &f_x, &f_z]),
+                PointBlockingStrategy::ExcludeBlocks => names(&[&f_true, &f_x, &f_z]),
+                PointBlockingStrategy::FirstPreCheck => names(&[&f_true, &f_x]),
+            };
+            assert_eq!(collected, expected, "{strategy:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn point_blocking_reports_each_function_at_most_once() -> anyhow::Result<()> {
+        // `f: Bool -> Bool` has 4 total functions. Whatever is blocked, two reported solutions
+        // must never have the same `f`.
+        for strategy in STRATEGIES {
+            let (mut solver, f) = function_solver(strategy)?;
+            let x = Bool::new_const("x");
+            mention(&mut solver, &apply(&f, &x))?;
+
+            let mut functions = HashSet::new();
+            solver.check_enumerate(|_, model, _| {
+                let table = [false, true]
+                    .map(|input| eval_bool(&apply(&f, &Bool::from_bool(input)), model));
+                assert!(
+                    functions.insert(table),
+                    "{strategy:?} reported {table:?} twice"
+                );
+                Ok(())
+            })?;
+            assert!(functions.len() <= 4);
+        }
         Ok(())
     }
 }

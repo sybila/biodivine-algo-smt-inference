@@ -5,6 +5,7 @@ use biodivine_algo_smt_inference::bn_inference::{
     BlockingAtom, EnumerationOptions, InferenceProblem, ProblemEncoder,
 };
 use biodivine_algo_smt_inference::smt_solver::extensions::monotonicity::MonotonicityEncoding;
+use biodivine_algo_smt_inference::smt_solver::extensions::projection_enumeration::PointBlockingStrategy;
 use biodivine_algo_smt_inference::smt_solver::{SoftConstraintStrategy, Solver};
 use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation};
 use clap::Parser;
@@ -108,6 +109,13 @@ struct Arguments {
     /// value of `var` in `p`, `@p/r->t` = inferred value of regulation `r -> t` in `p`).
     #[clap(long, value_parser = parse_blocking_atom, default_values = ["*/*", "$*", "@*/*"])]
     projection: Vec<BlockingAtom>,
+
+    /// Which points of the update functions are blocked during enumeration (for `$` projections).
+    /// `all` (default): every point, including those introduced by earlier blocks (finest, most
+    /// solutions). `exclude-blocks`: all but the block points. `first-pre-check`: only the points
+    /// known before the first solution (coarsest, fewest solutions). See README for details.
+    #[clap(long, value_parser = PossibleValuesParser::new(["all", "exclude-blocks", "first-pre-check"]), default_value = "all")]
+    fn_point_blocking_strategy: String,
 }
 
 fn soft_constraint_strategy(soft_constraint_strategy: &str) -> SoftConstraintStrategy {
@@ -117,6 +125,15 @@ fn soft_constraint_strategy(soft_constraint_strategy: &str) -> SoftConstraintStr
         "forbidden" => SoftConstraintStrategy::FORBIDDEN,
         "ignored" => SoftConstraintStrategy::IGNORED,
         other => unreachable!("clap restricts `--soft-constraint-strategy` values: {other}"),
+    }
+}
+
+fn point_blocking_strategy(strategy: &str) -> PointBlockingStrategy {
+    match strategy {
+        "all" => PointBlockingStrategy::All,
+        "exclude-blocks" => PointBlockingStrategy::ExcludeBlocks,
+        "first-pre-check" => PointBlockingStrategy::FirstPreCheck,
+        other => unreachable!("clap restricts `--fn-point-blocking-strategy` values: {other}"),
     }
 }
 
@@ -416,6 +433,7 @@ fn main() -> Result<(), anyhow::Error> {
     let enumeration = (args.solutions > 1).then(|| EnumerationOptions {
         projection: args.projection.clone(),
         max_solutions: Some(args.solutions),
+        point_blocking_strategy: point_blocking_strategy(&args.fn_point_blocking_strategy),
     });
     let mut solver = encoder.into_solver(soft_strategy, enumeration.as_ref())?;
     let encoder = Rc::new(encoder);

@@ -73,7 +73,8 @@ impl ProblemEncoder {
             }
         }
 
-        Ok(ProjectionEnumeration::new(terms, options.max_solutions))
+        Ok(ProjectionEnumeration::new(terms, options.max_solutions)
+            .with_fn_point_blocking_strategy(options.point_blocking_strategy))
     }
 
     /// The value of the given variable in the given state.

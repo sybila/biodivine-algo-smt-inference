@@ -238,3 +238,23 @@ fn run_inference_rejects_zero_solutions() {
         .failure()
         .stderr(contains("the number of solutions must be at least 1"));
 }
+
+#[test]
+fn run_inference_enumerate_functions_with_each_point_blocking_strategy() {
+    // The 3-cycle has 60 distinct networks (by brute force over all 64 networks and 8 initial
+    // states). Every strategy reports each combination of update functions at most once, so it
+    // can never report more than 60 solutions when projecting on functions.
+    for fn_point_blocking_strategy in ["all", "exclude-blocks", "first-pre-check"] {
+        Command::cargo_bin("solver_prototype")
+            .unwrap()
+            .arg("data/example_simple/three-state-cycle.aeon")
+            .arg("--solutions=200")
+            .arg("--projection=$*")
+            .arg(format!(
+                "--fn-point-blocking-strategy={fn_point_blocking_strategy}"
+            ))
+            .assert()
+            .success()
+            .stdout(contains("Solution #1").and(contains("Solution #61").not()));
+    }
+}
