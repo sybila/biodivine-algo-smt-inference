@@ -1,18 +1,18 @@
 //! Enumeration of solutions that differ in a *projection*: a list of [`ProjectionTerm`]s.
 //!
-//! After every solution, [`ProjectionEnumeration`] builds a *block*: a formula that holds in
-//! every model agreeing with the solution on the projected terms. The negated block is asserted,
-//! so later solutions differ in at least one projected term.
+//! After every solution, [`ProjectionEnumeration`] asserts a *blocking clause* (*block* for
+//! short): a disjunction of literals, each saying that a later solution differs from this one in
+//! a projected term (e.g., `x != 1`). So later solutions differ in at least one projected term.
 //!
 //! Constants are blocked by their values. Uninterpreted functions are blocked point-based:
-//! `f(p) = v` for the points `p` of the collected applications of `f` (see
+//! `f(p) != v` for the points `p` of the collected applications of `f` (see
 //! [`PointBlockingStrategy`]). This only depends on the values of `f`, so the same combination of
 //! projected functions is never reported twice, but several combinations can be merged into one
 //! reported solution. There are some alternatives to that (term-based blocking) that can be adapted
 //! later.
 //!
 //! Soft constraints ([`ProjectionTerm::MaximalSoftConstraints`]) are blocked by the set of soft
-//! constraints a solution violates.
+//! constraints a solution violates: a later solution must satisfy one of them.
 
 use crate::smt_solver::extensions::FunctionName;
 use crate::smt_solver::utils::{MapDynAst, TypedAst, extract_function_applications};
@@ -186,43 +186,44 @@ impl ProjectionEnumeration {
         }
     }
 
-    /// Build the block of `model`, together with the function applications it introduces.
-    fn mk_block(&self, model: &Model) -> anyhow::Result<(Bool, Vec<TypedAst>)> {
-        // Some terms can repeat (e.g., overlapping projections), so keep each clause once.
-        let mut clauses = LinkedHashSet::new();
+    /// Build the blocking clause of `model`, together with the function applications it
+    /// introduces. Each literal says that a later solution differs from `model` in one item.
+    fn mk_blocking_clause(&self, model: &Model) -> anyhow::Result<(Bool, Vec<TypedAst>)> {
+        // Some terms can repeat (e.g., overlapping projections), so keep each literal once.
+        let mut literals = LinkedHashSet::new();
         let mut block_applications = Vec::new();
         for term in &self.terms {
             match term {
                 ProjectionTerm::Value(term) => {
-                    clauses.insert(mk_value_eq(term, model)?);
+                    literals.insert(mk_value_eq(term, model)?.not());
                 }
                 ProjectionTerm::Guarded { selector, value } => {
                     if !eval_bool(selector, model)? {
-                        clauses.insert(selector.not());
+                        literals.insert(selector.clone());
                         continue;
                     }
-                    clauses.insert(selector.clone());
+                    literals.insert(selector.not());
                     if let Some(value) = value {
-                        clauses.insert(mk_value_eq(value, model)?);
+                        literals.insert(mk_value_eq(value, model)?.not());
                     }
                 }
                 ProjectionTerm::MaximalSoftConstraints => {
-                    // "Violates at least what `model` violates."
+                    // Satisfy some soft constraint that `model` violates.
                     for constraint in self.soft_constraints.iter().flatten() {
                         if !eval_bool(constraint, model)? {
-                            clauses.insert(constraint.not());
+                            literals.insert(constraint.clone());
                         }
                     }
                 }
                 ProjectionTerm::FunctionPoints(declaration) => {
                     for (application, output) in self.mk_function_points(declaration, model)? {
-                        clauses.insert(application.eq(&output)?);
+                        literals.insert(application.eq(&output)?.not());
                         block_applications.push(application);
                     }
                 }
             }
         }
-        Ok((Bool::and(&Vec::from_iter(clauses)), block_applications))
+        Ok((Bool::or(&Vec::from_iter(literals)), block_applications))
     }
 }
 
@@ -309,12 +310,12 @@ impl EnumerationExtension for ProjectionEnumeration {
             // No further solution will be requested, so blocking would only add overhead.
             return Ok(None);
         }
-        let (block, block_applications) = self.mk_block(model)?;
+        let (blocking_clause, block_applications) = self.mk_blocking_clause(model)?;
         if self.point_blocking_strategy == PointBlockingStrategy::ExcludeBlocks {
             // Remember the applications introduced by this block, so that they are not collected.
             self.block_applications.extend(block_applications);
         }
-        Ok(Some(block.not()))
+        Ok(Some(blocking_clause))
     }
 
     fn solutions_found(&self) -> usize {

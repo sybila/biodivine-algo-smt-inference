@@ -167,7 +167,7 @@ remaining one, so solutions are enumerated in the order of increasing penalty (s
 a solution violates: every later solution must satisfy at least one soft constraint that it violated. This enumerates
 the solutions whose sets of satisfied soft constraints are maximal, cheapest first (a solution that violates nothing
 ends the enumeration). Combined with other projected items, a later solution either differs in those items,
-or improves on the violated soft constraints.
+or satisfies one of the violated soft constraints.
 
 **Perturbations.** Projecting onto a perturbed variable or regulation enumerates its inferred value and, for a
 candidate, whether it is perturbed. The value of an unperturbed candidate and a declared constant value are never

@@ -119,12 +119,12 @@ pub type DynSolverExtension = Box<dyn SolverExtension>;
 ///
 /// Additionally, every model that passes the post-check of all extensions (i.e., a *verified*
 /// model, not just a potential candidate) is passed to [`EnumerationExtension::on_solution`],
-/// and the returned blocking formula is asserted before the model is returned from
+/// and the returned blocking clause is asserted before the model is returned from
 /// [`crate::smt_solver::Solver::check`].
 pub trait EnumerationExtension: SolverExtension {
     /// Called for every verified model, right before [`crate::smt_solver::Solver::check`]
-    /// returns it. Returns the formula that is asserted to exclude this solution from all
-    /// subsequent checks (i.e., the negated block), or `None` if this enumeration extension
+    /// returns it. Returns the blocking clause, which is asserted to exclude this solution from
+    /// all subsequent checks, or `None` if this enumeration extension
     /// reached its limit (no further solution will be searched for, so blocking is unnecessary).
     fn on_solution(&mut self, model: &Model) -> anyhow::Result<Option<Bool>>;
 

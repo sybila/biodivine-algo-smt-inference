@@ -484,7 +484,7 @@ impl Solver {
     ///
     /// If an [`EnumerationExtension`] is attached (see [`Solver::attach_enumeration`]), the
     /// verified model is also passed to [`EnumerationExtension::on_solution`], and the returned
-    /// blocking formula is asserted before the model is returned. Repeated calls therefore
+    /// blocking clause is asserted before the model is returned. Repeated calls therefore
     /// enumerate solutions. Once [`EnumerationExtension::limit_reached`] holds, the method
     /// returns `Ok(None)` without solving. That is, with an enumeration extension attached,
     /// `Ok(None)` means "no more solutions, or the limit has been reached". See also
@@ -564,9 +564,9 @@ impl Solver {
                 // Phase 4: Exclude the verified solution from subsequent checks
                 // if an enumeration extension is attached.
                 if let Some(enumeration) = self.enumeration.as_mut()
-                    && let Some(blocking_formula) = enumeration.on_solution(&model)?
+                    && let Some(blocking_clause) = enumeration.on_solution(&model)?
                 {
-                    self.assert(&blocking_formula)?;
+                    self.assert(&blocking_clause)?;
                 }
 
                 return Ok(Some(model));
