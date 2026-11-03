@@ -16,7 +16,7 @@ mod iteration;
 /// Test fixed and inferred perturbation values.
 mod perturbations;
 
-use crate::bn_inference::{InferenceProblem, ProblemEncoder};
+use crate::bn_inference::{BlockingAtom, EnumerationOptions, InferenceProblem, ProblemEncoder};
 use crate::smt_solver::SoftConstraintStrategy;
 use crate::smt_solver::Solver;
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
@@ -50,7 +50,7 @@ fn assert_sidecars_block_solver(mut encoder: ProblemEncoder) -> Result<(), anyho
         !encoder.check_sidecars()?,
         "a failed sidecar check must stay failed"
     );
-    let Err(err) = encoder.into_solver(SoftConstraintStrategy::HARD) else {
+    let Err(err) = encoder.into_solver(SoftConstraintStrategy::HARD, None) else {
         anyhow::bail!("into_solver must reject a failed sidecar check");
     };
     anyhow::ensure!(
@@ -73,12 +73,42 @@ fn prepare_solver_for_exact(
     propagate_observations: bool,
     encoding: MonotonicityEncoding,
 ) -> Result<(ProblemEncoder, Solver), anyhow::Error> {
+    prepare_exact_solver_with(problem, propagate_observations, encoding, None)
+}
+
+/// Same as [`prepare_solver_for_exact`], but the solver enumerates all solutions that differ
+/// in the given `projection` (each [`Solver::check`] blocks the returned solution).
+fn prepare_solver_for_enumeration(
+    problem: InferenceProblem,
+    propagate_observations: bool,
+    encoding: MonotonicityEncoding,
+    projection: &[BlockingAtom],
+) -> Result<(ProblemEncoder, Solver), anyhow::Error> {
+    let enumeration = EnumerationOptions {
+        projection: projection.to_vec(),
+        max_solutions: None,
+    };
+    prepare_exact_solver_with(
+        problem,
+        propagate_observations,
+        encoding,
+        Some(&enumeration),
+    )
+}
+
+/// Shared implementation of [`prepare_solver_for_exact`] and [`prepare_solver_for_enumeration`].
+fn prepare_exact_solver_with(
+    problem: InferenceProblem,
+    propagate_observations: bool,
+    encoding: MonotonicityEncoding,
+    enumeration: Option<&EnumerationOptions>,
+) -> Result<(ProblemEncoder, Solver), anyhow::Error> {
     let mut encoder = ProblemEncoder::prepare(problem, propagate_observations, encoding, true)?;
     anyhow::ensure!(
         encoder.check_sidecars()?,
         "sidecar checks must hold before into_solver"
     );
-    let solver = encoder.into_solver(SoftConstraintStrategy::HARD)?;
+    let solver = encoder.into_solver(SoftConstraintStrategy::HARD, enumeration)?;
     Ok((encoder, solver))
 }
 
@@ -100,6 +130,6 @@ fn prepare_solver_for_optimize(
         encoder.check_sidecars()?,
         "sidecar checks must hold before into_solver"
     );
-    let solver = encoder.into_solver(SoftConstraintStrategy::ENFORCED)?;
+    let solver = encoder.into_solver(SoftConstraintStrategy::ENFORCED, None)?;
     Ok((encoder, solver))
 }

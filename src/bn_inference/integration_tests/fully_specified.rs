@@ -149,7 +149,7 @@ fn into_solver_requires_sidecar_check() {
     let mut encoder =
         ProblemEncoder::prepare(problem, true, MonotonicityEncoding::InstantiatedEager, true)
             .unwrap();
-    let Err(err) = encoder.into_solver(SoftConstraintStrategy::HARD) else {
+    let Err(err) = encoder.into_solver(SoftConstraintStrategy::HARD, None) else {
         panic!("into_solver must reject a skipped sidecar check");
     };
     assert!(err.to_string().contains("check_sidecars"), "{err}");

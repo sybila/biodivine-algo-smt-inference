@@ -24,8 +24,8 @@ Use `--help` to list the available options. The input file is an `.aeon` model f
 By default, `solver_prototype` prints `0`/`1` to indicate that the query is UNSAT/SAT. Z3 `UNKNOWN` is reported as an error rather than `?`. If the model is Boolean, you can print it to a file using `--output-path`. For Boolean and multivalued models, you can also print the update rules directly using a proprietary format with `--print-update-rules`, and state valuations with `--print-state-valuations`. `--print-perturbations` prints the value of each perturbed variable and regulation (see **Perturbations** below). The `.aeon` output and the printed update rules always describe the unperturbed network.
 
 Use `--solver` to choose a monotonicity strategy: `instantiated-eager` (default), `instantiated-lazy`, `quantified-individual`, or `quantified-merge`. 
-Use `--soft-constraint-strategy` to choose how soft constraints are treated: `forbidden` (reject a problem that contains any soft constraint; default), `hard` (assert as hard), `ignored` (record but do not enforce), or `enforced` (optimize). Under `enforced`, the solver prints Optimize penalty bounds per priority class. 
-`--print-soft-constraints` prints a per-class violation summary. 
+Use `--soft-constraint-strategy` to choose how soft constraints are treated: `forbidden` (reject a problem that contains any soft constraint; default), `hard` (assert as hard), `ignored` (record but do not enforce), or `enforced` (optimize). 
+`--print-soft-constraints` prints a per-class summary of soft constraints for every reported solution: under `enforced`, first the penalty bounds reported by Z3's optimization (when enumerating, each solution is optimal among those not yet enumerated, so its penalty can only grow), then more details about the satisfied soft constraints and penalties. 
 `--print-intermediate-results` prints incremental optimize models (states, perturbations, and softs only; no update-rule decode or `.aeon` save).
 
 The deprecated binaries use `--solver` for the same monotonicity encodings and can print `?` for UNKNOWN. The deprecated weighted binary is single-solution only.
@@ -139,7 +139,7 @@ binaries can also report `?` if the solving process is interrupted; `solver_prot
 `UNKNOWN` as an error. If you specify some `--print-*` argument, the respective part of the solution will
 be also printed (assuming the solution exists).
 
-If you want to enumerate more than one solution, use `--solutions=X` to indicate an upper limit. You can then
+If you want to enumerate more than one solution, use `--solutions=X` to indicate an upper limit (at least 1). You can then
 use one or more `--projection=X` arguments to indicate that you only want the enumerated solutions to be unique
 with respect to some subset of the specification (specific variable in a state = `state/var`, all variables in
 a state = `state/*`, specific variable across all states = `*/var`, all state data = `*/*`, specific update function

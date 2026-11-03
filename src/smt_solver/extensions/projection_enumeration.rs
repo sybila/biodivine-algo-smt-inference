@@ -1,13 +1,16 @@
-use crate::smt_solver::utils::TypedAst;
+use crate::smt_solver::extensions::FunctionName;
+use crate::smt_solver::utils::{MapDynAst, TypedAst, extract_function_applications};
 use crate::smt_solver::{EnumerationExtension, SolverExtension};
 use anyhow::anyhow;
 use linked_hash_set::LinkedHashSet;
-use z3::Model;
-use z3::ast::Bool;
+use num_rational::BigRational;
+use std::collections::BTreeMap;
+use z3::ast::{Ast, Bool};
+use z3::{FuncDecl, Model};
 
 /// A single projected element whose value distinguishes solutions enumerated by
 /// [`ProjectionEnumeration`].
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub enum ProjectionTerm {
     /// Solutions differ in the value of this term.
     Value(TypedAst),
@@ -18,6 +21,31 @@ pub enum ProjectionTerm {
         selector: Bool,
         value: Option<TypedAst>,
     },
+    /// Solutions differ in the evaluated points (argument values and output value) of the
+    /// applications of this uninterpreted function. The applications are collected from all
+    /// (hard and soft) assertions during the whole enumeration. Soft assertions count even if
+    /// the solver does not enforce them, the same way as for any other extension.
+    ///
+    /// TODO: This is the point-based blocking of the original `InferenceProblemIterator`. It is
+    ///   to be replaced by term-based blocking, which fixes the application terms together with
+    ///   their argument terms instead of introducing new `f(const)` terms.
+    ///
+    /// TODO: Collecting applications from all assertions also collects the `f(const)`
+    ///   applications introduced by our own blocking formulas (and the bounds and lemmas that
+    ///   other extensions derive from them). These points are only constrained by the blocks,
+    ///   so later blocks also distinguish solutions that differ only there. As a result, one
+    ///   class of solutions (w.r.t. the projection) can be reported more than once, by
+    ///   different representatives. Term-based blocking introduces no new applications,
+    ///   which resolves this.
+    //
+    // TODO: These is all based on syntactic occurrences, not points the current model depends on.
+    //       Blocking them can enumerate completions that differ only at unused inputs: dead
+    //       `ite` branches of candidate perturbations, unused state/perturbation atoms,
+    //       unsatisfied soft constraints, and applications that appear only in extension
+    //       lemmas or bounds. Substituting the candidate selectors and simplifying would drop
+    //       some dead `ite` branches, but does not fix the general relevance problem. See also
+    //       the TODO on `ProblemEncoder::state_atoms`.
+    FunctionPoints(FuncDecl),
 }
 
 /// An [`EnumerationExtension`] implementation that enumerates solutions that differ in the values
@@ -30,6 +58,9 @@ pub struct ProjectionEnumeration {
     terms: Vec<ProjectionTerm>,
     max_solutions: Option<usize>,
     solutions_found: usize,
+    /// Applications of the functions of all [`ProjectionTerm::FunctionPoints`] terms.
+    /// These are gradually collected from all assertions.
+    applications: BTreeMap<FunctionName, LinkedHashSet<TypedAst>>,
 }
 
 impl ProjectionEnumeration {
@@ -39,10 +70,21 @@ impl ProjectionEnumeration {
     /// Note that an empty list of terms means all solutions are considered the same,
     /// i.e., at most one solution is enumerated.
     pub fn new(terms: Vec<ProjectionTerm>, max_solutions: Option<usize>) -> Self {
+        // Initialize the application collections (empty for now) for all functions.
+        let applications = terms
+            .iter()
+            .filter_map(|term| match term {
+                ProjectionTerm::FunctionPoints(declaration) => {
+                    Some((declaration.name(), LinkedHashSet::new()))
+                }
+                _ => None,
+            })
+            .collect();
         ProjectionEnumeration {
             terms,
             max_solutions,
             solutions_found: 0,
+            applications,
         }
     }
 
@@ -54,6 +96,17 @@ impl ProjectionEnumeration {
     /// The maximum number of enumerated solutions (`None` means no limit).
     pub fn max_solutions(&self) -> Option<usize> {
         self.max_solutions
+    }
+
+    /// Remember the applications of all projected functions that appear in `formula`
+    /// (see the TODO on [`ProjectionTerm::FunctionPoints`]).
+    fn collect_applications(&mut self, formula: &Bool) -> anyhow::Result<()> {
+        for application in extract_function_applications(formula) {
+            if let Some(known) = self.applications.get_mut(&application.decl().name()) {
+                known.insert(TypedAst::try_from(application)?);
+            }
+        }
+        Ok(())
     }
 
     /// Build a formula that is true in every model that shares the values of all projected
@@ -80,9 +133,48 @@ impl ProjectionEnumeration {
                         clauses.insert(mk_value_eq(value, model)?);
                     }
                 }
+                ProjectionTerm::FunctionPoints(declaration) => {
+                    for point in self.mk_function_points(declaration, model)? {
+                        clauses.insert(point);
+                    }
+                }
             }
         }
         Ok(Bool::and(&Vec::from_iter(clauses)))
+    }
+}
+
+impl ProjectionEnumeration {
+    /// Build a formula `f(args) == output` for every unique point (argument values and output
+    /// value) of the collected applications of `declaration`, evaluated in `model`.
+    fn mk_function_points(
+        &self,
+        declaration: &FuncDecl,
+        model: &Model,
+    ) -> anyhow::Result<Vec<Bool>> {
+        // Helper function to evaluate a term in the given model.
+        let eval = |term: &TypedAst| {
+            term.eval_in(model)
+                .ok_or_else(|| anyhow!("Term `{term}` cannot be evaluated."))
+        };
+
+        let mut points = LinkedHashSet::new();
+        for application in &self.applications[&declaration.name()] {
+            let arguments = application
+                .typed_children()
+                .ok_or_else(|| anyhow!("Application `{application}` has invalid arguments."))?
+                .iter()
+                .map(eval)
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            points.insert((arguments, eval(application)?));
+        }
+        points
+            .into_iter()
+            .map(|(arguments, output)| {
+                let point = declaration.apply(&arguments.iter().dyn_vec());
+                TypedAst::cast_dynamic(output.ast_type(), point).eq(&output)
+            })
+            .collect()
     }
 }
 
@@ -94,7 +186,20 @@ fn mk_value_eq(term: &TypedAst, model: &Model) -> anyhow::Result<Bool> {
     term.eq(&term.ast_type().new_value(value))
 }
 
-impl SolverExtension for ProjectionEnumeration {}
+impl SolverExtension for ProjectionEnumeration {
+    fn on_assert(&mut self, formula: &Bool) -> anyhow::Result<()> {
+        self.collect_applications(formula)
+    }
+
+    fn on_soft_assert(
+        &mut self,
+        formula: &Bool,
+        _class: u32,
+        _weight: &BigRational,
+    ) -> anyhow::Result<()> {
+        self.collect_applications(formula)
+    }
+}
 
 impl EnumerationExtension for ProjectionEnumeration {
     fn on_solution(&mut self, model: &Model) -> anyhow::Result<Option<Bool>> {

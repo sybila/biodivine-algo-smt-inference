@@ -64,15 +64,16 @@ fn run_inference_toy_model_4v_fully_specified() {
 
 #[test]
 fn run_inference_toy_model_4v_enforced() {
-    // Same 4v model: `enforced` should SAT with penalty bounds `[Some(1), Some(1)]`.
+    // Same 4v model: `enforced` should SAT with penalty bounds `[1, 1]`.
     Command::cargo_bin("solver_prototype")
         .unwrap()
         .arg("data/toy_models/4v-activ-fully-spec.aeon")
         .arg("--soft-constraint-strategy=enforced")
+        .arg("--print-soft-constraints")
         .assert()
         .success()
         .stdout(ends_with("1\n"))
-        .stdout(contains("[Some(1), Some(1)]"));
+        .stdout(contains("penalty bounds: [1, 1]"));
 }
 
 #[test]
@@ -225,4 +226,15 @@ fn run_inference_perturbed_regulations() {
                 .and(contains("Perturbation `ctrl`: a -> b = 1, b -> a = 0"))
                 .and(contains("Perturbation `ctrl`: a -> b = 1, b -> a = 1")),
         );
+}
+
+#[test]
+fn run_inference_rejects_zero_solutions() {
+    Command::cargo_bin("solver_prototype")
+        .unwrap()
+        .arg("data/example_simple/two-fixed-points.aeon")
+        .arg("--solutions=0")
+        .assert()
+        .failure()
+        .stderr(contains("the number of solutions must be at least 1"));
 }

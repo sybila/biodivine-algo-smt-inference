@@ -2,7 +2,7 @@ use biodivine_algo_smt_inference::bn_inference::constraints::{
     SoftConstraint, StateIsFixedPoint, ValueComparison,
 };
 use biodivine_algo_smt_inference::bn_inference::{
-    BlockingAtom, InferenceProblem, InferenceProblemIterator, ProblemEncoder,
+    BlockingAtom, EnumerationOptions, InferenceProblem, ProblemEncoder,
 };
 use biodivine_algo_smt_inference::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use biodivine_algo_smt_inference::smt_solver::{SoftConstraintStrategy, Solver};
@@ -15,10 +15,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::str::FromStr;
 use std::time::Instant;
+use z3::ast::Dynamic;
 use z3::{Model, set_global_param};
 
 fn parse_blocking_atom(input: &str) -> Result<BlockingAtom, String> {
     BlockingAtom::from_str(input).map_err(|err| err.to_string())
+}
+
+fn parse_solution_count(input: &str) -> Result<usize, String> {
+    let count = input.parse::<usize>().map_err(|err| err.to_string())?;
+    if count == 0 {
+        return Err("the number of solutions must be at least 1".to_string());
+    }
+    Ok(count)
 }
 
 #[derive(Parser)]
@@ -69,7 +78,8 @@ struct Arguments {
     print_perturbations: bool,
 
     /// If set to `true`, the solver will also print a summary of violated soft constraints
-    /// for found solutions.
+    /// for found solutions. With `--soft-constraint-strategy=enforced`, the summary starts with
+    /// the penalty bounds reported by the Z3 optimization.
     /// If `verbose` is set to `debug`, it also prints every violated constraint.
     #[clap(long, default_value = "false")]
     print_soft_constraints: bool,
@@ -85,11 +95,10 @@ struct Arguments {
     #[arg(long, short, num_args = 0..=1, default_missing_value = "info", require_equals = true)]
     verbose: Option<String>,
 
-    /// The number of solutions to enumerate. May not include all unique solutions (for functions
-    /// equivalent w.r.t. inference constraints, only one representative example is listed).
-    ///
-    /// If zero, only 0/1 is printed to indicate UNSAT/SAT.
-    #[clap(long = "solutions", default_value_t = 1)]
+    /// The number of solutions to enumerate (at least 1). May not include all unique solutions
+    /// (for functions equivalent w.r.t. inference constraints, only one representative example
+    /// is listed).
+    #[clap(long = "solutions", default_value_t = 1, value_parser = parse_solution_count)]
     solutions: usize,
 
     /// Blocking atoms used for solution projection during enumeration (e.g. `*/*` = all state data,
@@ -132,7 +141,7 @@ fn print_solution_details(
     solution_index: usize,
 ) -> Result<(), anyhow::Error> {
     if solution_index > 0 {
-        println!("<<< Solution #{solution_index} >>>");
+        println!("<<< Solution #{solution_index} found >>>");
     }
 
     // Intermediate optimize models pass `solver = None` and skip update-rule decode / `.aeon` save.
@@ -194,6 +203,16 @@ fn print_solution_details(
 
     if args.print_soft_constraints {
         println!("=== Constraint satisfaction ===");
+        // Bounds reported by Z3 for the optimization that produced this solution. During
+        // enumeration, each solution is optimal among those not blocked yet, so the bounds
+        // are specific to this solution.
+        if let Some(solver) = solver
+            && solver.soft_constraint_strategy() == SoftConstraintStrategy::ENFORCED
+        {
+            println!("Reported by Z3:");
+            print_priority_class_bounds(encoder, solver)?;
+        }
+        println!("Evaluated in the model:");
         print_violated_clauses(encoder, model)?;
     }
 
@@ -265,13 +284,32 @@ fn print_priority_class_bounds(
         priority_classes.insert(c.priority_class);
     }
     for cls in 0..priority_classes.len() {
+        let cls = u32::try_from(cls)?;
         println!(
-            "Priority class `{cls}` penalty bounds: [{:?}, {:?}]",
-            solver.get_lower(u32::try_from(cls)?),
-            solver.get_upper(u32::try_from(cls)?),
+            "Priority class `{cls}` penalty bounds: [{}, {}]",
+            format_bound(solver.get_lower(cls)),
+            format_bound(solver.get_upper(cls)),
         );
     }
     Ok(())
+}
+
+/// Format z3's `Optimize` objective bound as an integer or a fraction (e.g., `1` or `3/2`).
+/// Other values (e.g., infinite bounds) use the Z3 representation, and a missing bound is `?`.
+fn format_bound(bound: Option<Dynamic>) -> String {
+    let Some(bound) = bound else {
+        return "?".to_string();
+    };
+    let rational = if let Some(value) = bound.as_int().and_then(|it| it.as_i64()) {
+        Some((value, 1))
+    } else {
+        bound.as_real().and_then(|it| it.as_rational())
+    };
+    match rational {
+        Some((numerator, 1)) => numerator.to_string(),
+        Some((numerator, denominator)) => format!("{numerator}/{denominator}"),
+        None => bound.to_string(),
+    }
 }
 
 fn main() -> Result<(), anyhow::Error> {
@@ -373,7 +411,13 @@ fn main() -> Result<(), anyhow::Error> {
         println!("0");
         return Ok(());
     }
-    let mut solver = encoder.into_solver(soft_strategy)?;
+
+    // Set up solution enumeration only if user requested multiple solutions.
+    let enumeration = (args.solutions > 1).then(|| EnumerationOptions {
+        projection: args.projection.clone(),
+        max_solutions: Some(args.solutions),
+    });
+    let mut solver = encoder.into_solver(soft_strategy, enumeration.as_ref())?;
     let encoder = Rc::new(encoder);
 
     if args.print_intermediate_results && soft_strategy == SoftConstraintStrategy::ENFORCED {
@@ -399,61 +443,23 @@ fn main() -> Result<(), anyhow::Error> {
 
     info!("Checking for solution...");
 
-    // `--solutions <= 1` solves once and reports that model (or only SAT/UNSAT when the
-    // limit is 0). Enumeration must not solve first: the iterator's first `next` is the
-    // first check, and a prior check would repeat the same model.
     let sat = if args.solutions > 1 {
         info!("Enumeration projection: {:?}", args.projection);
-
-        let mut iterator =
-            InferenceProblemIterator::new(encoder.as_ref(), solver, &args.projection)?;
-        let mut found = 0;
-
-        while found < args.solutions {
-            let Some(model) = iterator.next() else {
-                break;
-            };
-            let model = model?;
-            found += 1;
-
-            info!("Found solution {found}.");
-
-            print_solution_details(
-                encoder.as_ref(),
-                Some(iterator.solver()),
-                &model,
-                &psbn,
-                &args,
-                found,
-            )?;
-        }
-
-        info!(
-            "Enumerated {found} solution(s) (limit: {}).",
-            args.solutions
-        );
-        let sat = found > 0;
-        info!("Has solution? {sat}");
-
-        if soft_strategy == SoftConstraintStrategy::ENFORCED {
-            print_priority_class_bounds(encoder.as_ref(), iterator.solver())?;
-        }
-        sat
+        let found = solver.check_enumerate(|solver, model, index| {
+            info!("Found valid solution {index}.");
+            print_solution_details(&encoder, Some(solver), model, &psbn, &args, index)
+        })?;
+        found > 0
     } else {
-        let first_model = solver.check()?;
-        let sat = first_model.is_some();
-        info!("Has solution? {sat}");
-
-        if sat && args.solutions == 1 {
-            let model = first_model.expect("Correctness violation: SAT result without a model.");
-            print_solution_details(&encoder, Some(&solver), &model, &psbn, &args, 0)?;
+        match solver.check()? {
+            Some(model) => {
+                print_solution_details(&encoder, Some(&solver), &model, &psbn, &args, 0)?;
+                true
+            }
+            None => false,
         }
-
-        if soft_strategy == SoftConstraintStrategy::ENFORCED {
-            print_priority_class_bounds(encoder.as_ref(), &solver)?;
-        }
-        sat
     };
+    info!("Has solution? {sat}");
 
     if sat {
         println!("1");

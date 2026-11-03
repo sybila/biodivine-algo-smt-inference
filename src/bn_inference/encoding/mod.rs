@@ -12,6 +12,8 @@ mod perturbation_encoder;
 mod problem_decoder;
 /// Implementation of [`ProblemEncoder`] responsible for encoding an [`InferenceProblem`] into SMT.
 mod problem_encoder;
+/// Implementation of [`ProblemEncoder`] responsible for enumeration encoding.
+mod problem_enumeration;
 mod sidecar;
 
 pub(crate) use sidecar::SidecarQuery;
