@@ -78,7 +78,7 @@ impl ProblemEncoder {
     //
     // Note: An inferred atom (or candidate selector) that no assertion references is
     //  unconstrained: it decodes to Z3's default value (`0`, or `false` = unperturbed), which
-    //  in this caselies in the domain and matches the intent. See also the note on 
+    //  in this caselies in the domain and matches the intent. See also the note on
     //  `ProblemEncoder::state_atoms`.
     pub fn decode_perturbed_element(
         &self,
