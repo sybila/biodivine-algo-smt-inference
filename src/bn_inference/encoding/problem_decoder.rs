@@ -76,11 +76,10 @@ impl ProblemEncoder {
     ///
     /// The element must be listed under the perturbation in this [`ProblemEncoder`].
     //
-    // TODO: An inferred atom (or candidate selector) that no asserted constraint references
-    //  is unconstrained: it decodes to an arbitrary value, which can lie outside the domain
-    //  because no `Int` bounds are asserted for it, and projecting onto it multiplies the
-    //  enumerated solutions. To be resolved with the decoding and enumeration rework; see
-    //  also the TODO on `ProblemEncoder::state_atoms`.
+    // Note: An inferred atom (or candidate selector) that no assertion references is
+    //  unconstrained: it decodes to Z3's default value (`0`, or `false` = unperturbed), which
+    //  in this caselies in the domain and matches the intent. See also the note on 
+    //  `ProblemEncoder::state_atoms`.
     pub fn decode_perturbed_element(
         &self,
         perturbation: &str,

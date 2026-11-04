@@ -134,11 +134,11 @@ pub fn extract_function_points<'a>(
 /// efficient than calling [`extract_function_points`] for each function.
 ///
 // TODO: A syntactic occurrence is not always a point this `model` depends on.
-//       Dead `ite` branches of candidate perturbations, unused state/perturbation
-//       atoms, unsatisfied soft constraints, and extension lemmas/bounds can mention
-//       `f` without pinning it, so decode can print an arbitrary completion.
+//       Dead `ite` branches of candidate perturbations, otherwise unconstrained state or
+//       perturbation atoms, unsatisfied soft constraints, and extension lemmas/bounds can
+//       mention `f` without pinning it, so decode can print an arbitrary completion.
 //       Substituting the candidate perturbation selectors and simplifying would help for
-//       explicit `ite`s, but is not a general relevance test. See also the TODO on
+//       explicit `ite`s, but is not a general relevance test. See also the note on
 //       `ProblemEncoder::state_atoms`.
 pub fn extract_function_points_batch<'a>(
     assertions: impl IntoIterator<Item = &'a Bool>,

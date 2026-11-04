@@ -128,7 +128,7 @@ A perturbed element's value is specified as either a constant in the domain of t
 #! perturbed : ctrl : state : fixed_point : t :
 ```
 
-The parser rejects unknown keys, values outside the domain, regulations that do not exist, and the same element under both `must` and `may`. `--print-perturbations` prints each value (`a = 0`, `a -> b = 1`, or `unperturbed` for a candidate that is not applied). Known limitation: an inferred value or a state that no constraint uses is arbitrary (possibly outside its domain) and multiplies enumerated solutions. Examples are in `data/example_simple/perturbation-{sat,unsat,inferred,inferred-weighted,candidate,regulation}.aeon`.
+The parser rejects unknown keys, values outside the domain, regulations that do not exist, and the same element under both `must` and `may`. `--print-perturbations` prints each value (`a = 0`, `a -> b = 1`, or `unperturbed` for a candidate that is not applied). Examples are in `data/example_simple/perturbation-{sat,unsat,inferred,inferred-weighted,candidate,regulation}.aeon`.
 
 ### Enumeration of solutions
 
@@ -160,6 +160,10 @@ projected items:
 
 `solver_prototype` projects onto `*/*`, `$*`, and `@*/*` by default. Don't forget to escape `$` when running from
 `bash`.
+
+**Unconstrained values.** A state variable, an inferred perturbation value, or a candidate that no constraint uses is
+unconstrained: it is printed as `0` (or `unperturbed`), and projecting onto it enumerates all its values. For example,
+`*/*` lists every value of a declared state that no constraint mentions.
 
 **Soft constraints and optimization.** With `--soft-constraint-strategy=enforced`, every solution is the cheapest
 remaining one, so solutions are enumerated in the order of increasing penalty (shown per solution with

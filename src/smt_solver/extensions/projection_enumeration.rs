@@ -67,13 +67,14 @@ pub enum ProjectionTerm {
     /// Solutions differ in the values of this uninterpreted function at the points of its
     /// collected applications (from hard and soft assertions, see [`PointBlockingStrategy`]).
     //
-    // TODO: These is all based on syntactic occurrences, not points the current model depends on.
+    // TODO: This is all based on syntactic occurrences, not points the current model depends on.
     //       Blocking them can enumerate completions that differ only at unused inputs: dead
-    //       `ite` branches of candidate perturbations, unused state/perturbation atoms,
-    //       unsatisfied soft constraints, and applications that appear only in extension
-    //       lemmas or bounds (e.g., essentiality witnesses). Substituting the candidate selectors
-    //       and simplifying would drop some dead `ite` branches, but does not fix the general
-    //       relevance problem. See also the TODO on `ProblemEncoder::state_atoms`.
+    //       `ite` branches of candidate perturbations, otherwise unconstrained state or
+    //       perturbation atoms, unsatisfied soft constraints, and applications that appear only
+    //       in extension lemmas or bounds (e.g., essentiality witnesses). Substituting the
+    //       candidate selectors and simplifying would drop some dead `ite` branches, but does
+    //       not fix the general relevance problem. See also the note on
+    //       `ProblemEncoder::state_atoms`.
     FunctionPoints(FuncDecl),
     /// Every later solution must satisfy some soft constraint that the solution violates (soft
     /// constraints are collected from all soft assertions). Requires optimization (`ENFORCED`,
