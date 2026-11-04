@@ -194,8 +194,8 @@ impl FromStr for BlockingAtom {
 
 /// Settings of solution enumeration (see [`crate::bn_inference::ProblemEncoder::into_solver`]).
 ///
-/// The default has an empty projection (i.e., at most one solution), no limit, and the default
-/// [`PointBlockingStrategy`].
+/// The default has an empty projection (i.e., at most one solution), no limit, the default
+/// [`PointBlockingStrategy`], and enumerates all solutions (not only optimal ones).
 #[derive(Clone, Debug, Default)]
 pub struct EnumerationOptions {
     /// Enumerated solutions must differ in at least one of these atoms. An empty projection
@@ -205,4 +205,6 @@ pub struct EnumerationOptions {
     pub max_solutions: Option<usize>,
     /// Which points of the projected update functions are blocked.
     pub point_blocking_strategy: PointBlockingStrategy,
+    /// Only enumerate optimal solutions (requires the solver with `ENFORCED` soft constraint strategy).
+    pub optimal_only: bool,
 }

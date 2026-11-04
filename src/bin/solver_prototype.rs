@@ -12,6 +12,7 @@ use clap::Parser;
 use clap::builder::PossibleValuesParser;
 use log::{debug, error, info};
 use num_rational::BigRational;
+use num_traits::Zero;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -39,8 +40,8 @@ struct Arguments {
     model_path: String,
 
     /// If specified, a satisfying BN is saved to this file (only supported for Boolean
-    /// inference problems!). When enumerating, solution index is appended before
-    /// the file extension (e.g., `.2.aeon`).
+    /// inference problems!). When enumerating, the solution index is inserted before the `.aeon`
+    /// extension, or appended if there is none (e.g., `out.aeon` -> `out.2.aeon`).
     #[clap(short, long)]
     output_path: Option<String>,
 
@@ -121,6 +122,11 @@ struct Arguments {
     /// known before the first solution (coarsest, fewest solutions). See README for details.
     #[clap(long, value_parser = PossibleValuesParser::new(["all", "exclude-blocks", "first-pre-check"]), default_value = "all")]
     fn_point_blocking_strategy: String,
+
+    /// When enumerating, only report optimal solutions (those with the same penalty as the first
+    /// one) and stop afterwards. Requires `--soft-constraint-strategy=enforced`.
+    #[clap(long, default_value = "false")]
+    optimal_only: bool,
 }
 
 fn soft_constraint_strategy(soft_constraint_strategy: &str) -> SoftConstraintStrategy {
@@ -174,7 +180,7 @@ fn report_solution(
 ) -> Result<(), anyhow::Error> {
     if let Some(output_path) = &args.output_path {
         let output_path = match index {
-            Some(index) => output_path.replace(".aeon", &format!("{index}.aeon")),
+            Some(index) => numbered_output_path(output_path, index),
             None => output_path.clone(),
         };
         info!("Exporting inferred Boolean network to {output_path}...");
@@ -193,6 +199,15 @@ fn report_solution(
         println!("=== Solution #{} ===", index.unwrap_or(1));
     }
     print_details(encoder, Some(solver), model, psbn, args)
+}
+
+/// The output path of the `index`-th solution: `out.aeon` -> `out.<index>.aeon`, and any other
+/// path (without the `.aeon` extension) -> `<path>.<index>`.
+fn numbered_output_path(path: &str, index: usize) -> String {
+    match path.strip_suffix(".aeon") {
+        Some(stem) => format!("{stem}.{index}.aeon"),
+        None => format!("{path}.{index}"),
+    }
 }
 
 /// Print the parts of a model selected by `args`, followed by an empty line (if anything is
@@ -290,6 +305,11 @@ fn print_soft_constraints(
         let Some(constraint) = constraint.downcast_ref::<SoftConstraint>() else {
             continue;
         };
+        // Zero-weight soft constraints are only the placeholders that fix the order of priority
+        // classes (see `initialize_constraints_and_weights`); parsed weights must be positive.
+        if constraint.weight.is_zero() {
+            continue;
+        }
 
         let data = per_class_data.entry(constraint.priority_class).or_default();
         data.total += &constraint.weight;
@@ -316,12 +336,15 @@ fn print_soft_constraints(
 
     let optimize =
         solver.filter(|it| it.soft_constraint_strategy() == SoftConstraintStrategy::ENFORCED);
-    for (cls, data) in &per_class_data {
+    // Z3 numbers its objectives in the order of creation, and the inference problem creates
+    // them in ascending class order (see `initialize_constraints_and_weights`), so the
+    // objective of a class is its position among the (sorted) classes.
+    for (objective, (cls, data)) in (0u32..).zip(&per_class_data) {
         let bounds = match optimize {
             Some(solver) => format!(
                 ", Z3 bounds [{}, {}]",
-                format_bound(solver.get_lower(*cls)),
-                format_bound(solver.get_upper(*cls)),
+                format_bound(solver.get_lower(objective)),
+                format_bound(solver.get_upper(objective)),
             ),
             None => String::new(),
         };
@@ -457,6 +480,7 @@ fn main() -> Result<(), anyhow::Error> {
         projection: args.projection.clone(),
         max_solutions: Some(args.solutions),
         point_blocking_strategy: point_blocking_strategy(&args.fn_point_blocking_strategy),
+        optimal_only: args.optimal_only,
     });
     let mut solver = encoder.into_solver(soft_strategy, enumeration.as_ref())?;
     let encoder = Rc::new(encoder);

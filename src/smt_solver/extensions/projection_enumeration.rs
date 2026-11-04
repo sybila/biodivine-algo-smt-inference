@@ -13,15 +13,20 @@
 //!
 //! Soft constraints ([`ProjectionTerm::MaximalSoftConstraints`]) are blocked by the set of soft
 //! constraints a solution violates: a later solution must satisfy one of them.
+//!
+//! Under `ENFORCED` soft constraint strategy, the enumeration can also be limited to optimal
+//! solutions (see [`ProjectionEnumeration::with_optimal_only`]).
 
 use crate::smt_solver::extensions::FunctionName;
 use crate::smt_solver::utils::{MapDynAst, TypedAst, extract_function_applications};
 use crate::smt_solver::{EnumerationExtension, SolverExtension};
-use anyhow::anyhow;
+use anyhow::{anyhow, bail};
+use either::Either;
 use linked_hash_set::LinkedHashSet;
 use num_rational::BigRational;
+use num_traits::Zero;
 use std::collections::{BTreeMap, HashSet};
-use z3::ast::{Ast, Bool};
+use z3::ast::{Ast, Bool, Real};
 use z3::{FuncDecl, Model};
 
 /// Selects which applications of the projected functions are collected, i.e., which points of
@@ -71,8 +76,9 @@ pub enum ProjectionTerm {
     //       relevance problem. See also the TODO on `ProblemEncoder::state_atoms`.
     FunctionPoints(FuncDecl),
     /// Every later solution must satisfy some soft constraint that the solution violates (soft
-    /// constraints are collected from all soft assertions). Under optimization (`ENFORCED`), this
-    /// enumerates the solutions with maximal sets of satisfied soft constraints, cheapest first.
+    /// constraints are collected from all soft assertions). Requires optimization (`ENFORCED`,
+    /// checked when the extension is loaded), where this enumerates the solutions with maximal
+    /// sets of satisfied soft constraints, cheapest first.
     /// Not an equivalence class: combined with other terms, a later solution either differs in
     /// them, or satisfies one of the violated constraints.
     MaximalSoftConstraints,
@@ -93,8 +99,17 @@ pub struct ProjectionEnumeration {
     first_pre_check_pending: bool,
     /// Applications introduced by our own blocks ([`PointBlockingStrategy::ExcludeBlocks`]).
     block_applications: HashSet<TypedAst>,
-    /// Collected soft constraints, if there is a [`ProjectionTerm::MaximalSoftConstraints`] term.
-    soft_constraints: Option<Vec<Bool>>,
+    /// Collected soft assertions (formula, priority class, weight), see
+    /// [`Self::is_collecting_soft_constraints`].
+    soft_constraints: Vec<(Bool, u32, BigRational)>,
+    /// A helper flag whether there is a [`ProjectionTerm::MaximalSoftConstraints`] term. Just
+    /// used for performance optimization.
+    projects_soft_constraints: bool,
+    /// Only enumerate solutions as good as the first one (see [`Self::with_optimal_only`]).
+    optimal_only: bool,
+    /// The cost bound of [`Self::with_optimal_only`], built with the first solution and asserted
+    /// in the next pre-check.
+    pending_optimal_bound: Option<Bool>,
 }
 
 impl ProjectionEnumeration {
@@ -114,10 +129,9 @@ impl ProjectionEnumeration {
                 _ => None,
             })
             .collect();
-        let soft_constraints = terms
+        let projects_soft_constraints = terms
             .iter()
-            .any(|term| matches!(term, ProjectionTerm::MaximalSoftConstraints))
-            .then(Vec::new);
+            .any(|term| matches!(term, ProjectionTerm::MaximalSoftConstraints));
         ProjectionEnumeration {
             terms,
             max_solutions,
@@ -126,13 +140,28 @@ impl ProjectionEnumeration {
             point_blocking_strategy: PointBlockingStrategy::default(),
             first_pre_check_pending: true,
             block_applications: HashSet::new(),
-            soft_constraints,
+            soft_constraints: Vec::new(),
+            projects_soft_constraints,
+            optimal_only: false,
+            pending_optimal_bound: None,
         }
     }
 
     /// Use the given [`PointBlockingStrategy`] (the default is [`PointBlockingStrategy::All`]).
     pub fn with_fn_point_blocking_strategy(mut self, strategy: PointBlockingStrategy) -> Self {
         self.point_blocking_strategy = strategy;
+        self
+    }
+
+    /// Only enumerate optimal solutions (default `false`). Requires optimization
+    /// (`SoftConstraintStrategy::ENFORCED`, checked when the extension is loaded), where the
+    /// first solution is optimal: after it, every
+    /// priority class is bounded by its cost in the first solution (the total weight of its
+    /// violated soft constraints), so worse solutions become unsatisfiable. This relies on Z3's
+    /// default lexicographic priorities, and soft assertions added after the first solution are
+    /// not bounded.
+    pub fn with_optimal_only(mut self, optimal_only: bool) -> Self {
+        self.optimal_only = optimal_only;
         self
     }
 
@@ -166,6 +195,12 @@ impl ProjectionEnumeration {
             }
         }
         Ok(())
+    }
+
+    /// Whether soft assertions are collected: they are needed by a
+    /// [`ProjectionTerm::MaximalSoftConstraints`] term and by [`Self::with_optimal_only`].
+    fn is_collecting_soft_constraints(&self) -> bool {
+        self.projects_soft_constraints || self.optimal_only
     }
 
     /// Whether any new application can still be collected: there are some projected functions,
@@ -209,7 +244,7 @@ impl ProjectionEnumeration {
                 }
                 ProjectionTerm::MaximalSoftConstraints => {
                     // Satisfy some soft constraint that `model` violates.
-                    for constraint in self.soft_constraints.iter().flatten() {
+                    for (constraint, _, _) in &self.soft_constraints {
                         if !eval_bool(constraint, model)? {
                             literals.insert(constraint.clone());
                         }
@@ -224,6 +259,28 @@ impl ProjectionEnumeration {
             }
         }
         Ok((Bool::or(&Vec::from_iter(literals)), block_applications))
+    }
+
+    /// For every priority class, the total weight of the violated soft constraints is at most
+    /// its value in `model` (see [`Self::with_optimal_only`]).
+    fn mk_optimal_bound(&self, model: &Model) -> anyhow::Result<Bool> {
+        // Per class: the penalty terms `ite(c, 0, w)` and the cost of `model`.
+        let mut classes: BTreeMap<u32, (Vec<Real>, BigRational)> = BTreeMap::new();
+        for (constraint, class, weight) in &self.soft_constraints {
+            let (penalties, cost) = classes
+                .entry(*class)
+                .or_insert_with(|| (Vec::new(), BigRational::zero()));
+            let zero = Real::from_big_rational(&BigRational::zero());
+            penalties.push(constraint.ite(&zero, &Real::from_big_rational(weight)));
+            if !eval_bool(constraint, model)? {
+                *cost += weight;
+            }
+        }
+        let bounds = classes
+            .into_values()
+            .map(|(penalties, cost)| Real::add(&penalties).le(Real::from_big_rational(&cost)))
+            .collect::<Vec<_>>();
+        Ok(Bool::and(&bounds))
     }
 }
 
@@ -279,6 +336,24 @@ fn mk_value_eq(term: &TypedAst, model: &Model) -> anyhow::Result<Bool> {
 }
 
 impl SolverExtension for ProjectionEnumeration {
+    /// Soft constraint projection and [`Self::with_optimal_only`] need an optimizing solver
+    /// (`SoftConstraintStrategy::ENFORCED`); other strategies have no cheapest-first order.
+    fn on_load(&mut self, solver: &Either<z3::Solver, z3::Optimize>) -> anyhow::Result<()> {
+        if solver.is_left() {
+            if self.projects_soft_constraints {
+                bail!(
+                    "Projecting onto soft constraints (`%soft`) requires the `enforced` soft constraint strategy"
+                );
+            }
+            if self.optimal_only {
+                bail!(
+                    "Enumerating only optimal solutions requires the `enforced` soft constraint strategy"
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn on_assert(&mut self, formula: &Bool) -> anyhow::Result<()> {
         self.collect_applications(formula)
     }
@@ -286,11 +361,12 @@ impl SolverExtension for ProjectionEnumeration {
     fn on_soft_assert(
         &mut self,
         formula: &Bool,
-        _class: u32,
-        _weight: &BigRational,
+        class: u32,
+        weight: &BigRational,
     ) -> anyhow::Result<()> {
-        if let Some(soft_constraints) = &mut self.soft_constraints {
-            soft_constraints.push(formula.clone());
+        if self.is_collecting_soft_constraints() {
+            self.soft_constraints
+                .push((formula.clone(), class, weight.clone()));
         }
         self.collect_applications(formula)
     }
@@ -299,7 +375,7 @@ impl SolverExtension for ProjectionEnumeration {
         // This extension runs last and pre-check stops at the first extension that adds
         // assertions, so the first call means the first pre-check has finished.
         self.first_pre_check_pending = false;
-        Ok(Vec::new())
+        Ok(Vec::from_iter(self.pending_optimal_bound.take()))
     }
 }
 
@@ -309,6 +385,9 @@ impl EnumerationExtension for ProjectionEnumeration {
         if self.limit_reached() {
             // No further solution will be requested, so blocking would only add overhead.
             return Ok(None);
+        }
+        if self.optimal_only && self.solutions_found == 1 {
+            self.pending_optimal_bound = Some(self.mk_optimal_bound(model)?);
         }
         let (blocking_clause, block_applications) = self.mk_blocking_clause(model)?;
         if self.point_blocking_strategy == PointBlockingStrategy::ExcludeBlocks {
@@ -592,6 +671,28 @@ mod tests {
         })?;
         assert_eq!(found, 2);
         assert_eq!(violated, BTreeSet::from([(true, false), (false, true)]));
+        Ok(())
+    }
+
+    #[test]
+    fn optimal_only_stops_after_optimal_solutions() -> anyhow::Result<()> {
+        // Soft `a`, `b` (weight 1) and hard `!(a & b)`: three solutions, two of them optimal
+        // (penalty 1). The third one (penalty 2) is only reported without `optimal_only`.
+        let (a, b) = (Bool::new_const("a"), Bool::new_const("b"));
+        for (optimal_only, expected) in [(false, 3), (true, 2)] {
+            let mut solver = Solver::new(SoftConstraintStrategy::ENFORCED, vec![])?;
+            let terms = vec![
+                ProjectionTerm::Value(TypedAst::from(a.clone())),
+                ProjectionTerm::Value(TypedAst::from(b.clone())),
+            ];
+            let enumeration =
+                ProjectionEnumeration::new(terms, None).with_optimal_only(optimal_only);
+            solver.attach_enumeration(Box::new(enumeration))?;
+            solver.assert(&Bool::and(&[a.clone(), b.clone()]).not())?;
+            solver.assert_soft(&a, 0, &BigRational::one())?;
+            solver.assert_soft(&b, 0, &BigRational::one())?;
+            assert_eq!(solver.check_enumerate(|_, _, _| Ok(()))?, expected);
+        }
         Ok(())
     }
 }

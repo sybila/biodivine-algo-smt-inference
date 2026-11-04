@@ -21,7 +21,7 @@ cargo run --release --bin inference_problem_solver_weighted -- [OPTIONS] <INPUT_
 
 Use `--help` to list the available options. The input file is an `.aeon` model file containing desired regulations of the influence graph, with the constraint language described below.
 
-By default, `solver_prototype` prints `0`/`1` to indicate that the query is UNSAT/SAT. Z3 `UNKNOWN` is reported as an error rather than `?`. If the model is Boolean, you can print it to a file using `--output-path`. For Boolean and multivalued models, you can also print the update rules directly using a proprietary format with `--print-update-rules`, and state valuations with `--print-state-valuations`. `--print-perturbations` prints the value of each perturbed variable and regulation (see **Perturbations** below). The `.aeon` output and the printed update rules always describe the unperturbed network. 
+By default, `solver_prototype` prints `0`/`1` to indicate that the query is UNSAT/SAT. Z3 `UNKNOWN` is reported as an error rather than `?`. If the model is Boolean, you can print it to a file using `--output-path` (when enumerating, each solution goes to its own numbered file, e.g., `out.aeon` -> `out.1.aeon`, `out.2.aeon`, …). For Boolean and multivalued models, you can also print the update rules directly using a proprietary format with `--print-update-rules`, and state valuations with `--print-state-valuations`. `--print-perturbations` prints the value of each perturbed variable and regulation (see **Perturbations** below). The `.aeon` output and the printed update rules always describe the unperturbed network. 
 Each reported solution starts with a `=== Solution #n ===` header (without enumeration, only if something is printed), followed by a `--- … ---` section per print option; update rules name their arguments after the regulators.
 
 Use `--solver` to choose a monotonicity strategy: `instantiated-eager` (default), `instantiated-lazy`, `quantified-individual`, or `quantified-merge`. 
@@ -35,7 +35,7 @@ The deprecated binaries use `--solver` for the same monotonicity encodings and c
 
 Input for the inference process is an `.aeon` file, describing a partially specified Boolean network. Additional constraints for the inference solver are given as "annotations" within the `.aeon` file. The order of constraints in the file does not influence satisfiability, but it can influence computation time, since it also changes the order in which assertions are given to the solver.
 
-**Soft constraints** For some constraints, we indicate that they can be augmented with `weight` (decimal; default is `1.0`) and `priority_class` (int; default is `0`) to indicate that they are *soft constraints*. The `solver_prototype` default `--soft-constraint-strategy=forbidden` rejects any problem that contains them. Under `enforced`, they do not have to be satisfied, but the solver will try to minimize the weight of violated soft constraints in each priority class, with priority classes being sorted in ascending order. `hard` treats them as required; `ignored` drops them. Some examples are given later in this tutorial. 
+**Soft constraints** For some constraints, we indicate that they can be augmented with `weight` (**positive** decimal; default is `1.0`) and `priority_class` (int; default is `0`) to indicate that they are *soft constraints*. The `solver_prototype` default `--soft-constraint-strategy=forbidden` rejects any problem that contains them. Under `enforced`, they do not have to be satisfied, but the solver will try to minimize the weight of violated soft constraints in each priority class, with priority classes being sorted in ascending order. `hard` treats them as required; `ignored` drops them. Some examples are given later in this tutorial. 
 
 **Regulation constraints** The influence graph within the `.aeon` file directly encodes the regulation properties, which are interpreted according to the following mapping:
 
@@ -167,7 +167,10 @@ remaining one, so solutions are enumerated in the order of increasing penalty (s
 a solution violates: every later solution must satisfy at least one soft constraint that it violated. This enumerates
 the solutions whose sets of satisfied soft constraints are maximal, cheapest first (a solution that violates nothing
 ends the enumeration). Combined with other projected items, a later solution either differs in those items,
-or satisfies one of the violated soft constraints.
+or satisfies one of the violated soft constraints. 
+With `--optimal-only` (also only with `enforced`), the enumeration
+only reports optimal solutions, i.e., those with the same penalty in every priority class as the initial one, and stops
+afterwards (e.g., `--optimal-only --projection='$*'` lists the update functions of optimal models).
 
 **Perturbations.** Projecting onto a perturbed variable or regulation enumerates its inferred value and, for a
 candidate, whether it is perturbed. The value of an unperturbed candidate and a declared constant value are never

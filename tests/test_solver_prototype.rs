@@ -258,15 +258,17 @@ fn run_inference_enumerate_functions_with_each_point_blocking_strategy() {
 }
 
 #[test]
-fn run_inference_rejects_soft_projection_without_optimization() {
-    // Enumeration by soft constraints needs optimization (`enforced`).
-    Command::cargo_bin("solver_prototype")
-        .unwrap()
-        .arg("data/example_weighted/prefer-fixed-point.aeon")
-        .arg("--soft-constraint-strategy=hard")
-        .arg("--solutions=5")
-        .arg("--projection=%soft")
-        .assert()
-        .failure()
-        .stderr(contains("requires the `enforced` soft constraint strategy"));
+fn run_inference_rejects_soft_enumeration_without_optimization() {
+    // Enumeration by soft constraints and of optimal solutions needs optimization (`enforced`).
+    for option in ["--projection=%soft", "--optimal-only"] {
+        Command::cargo_bin("solver_prototype")
+            .unwrap()
+            .arg("data/example_weighted/prefer-fixed-point.aeon")
+            .arg("--soft-constraint-strategy=hard")
+            .arg("--solutions=5")
+            .arg(option)
+            .assert()
+            .failure()
+            .stderr(contains("requires the `enforced` soft constraint strategy"));
+    }
 }
