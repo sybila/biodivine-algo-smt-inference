@@ -21,12 +21,13 @@ cargo run --release --bin inference_problem_solver_weighted -- [OPTIONS] <INPUT_
 
 Use `--help` to list the available options. The input file is an `.aeon` model file containing desired regulations of the influence graph, with the constraint language described below.
 
-By default, `solver_prototype` prints `0`/`1` to indicate that the query is UNSAT/SAT. Z3 `UNKNOWN` is reported as an error rather than `?`. If the model is Boolean, you can print it to a file using `--output-path`. For Boolean and multivalued models, you can also print the update rules directly using a proprietary format with `--print-update-rules`, and state valuations with `--print-state-valuations`. `--print-perturbations` prints the value of each perturbed variable and regulation (see **Perturbations** below). The `.aeon` output and the printed update rules always describe the unperturbed network.
+By default, `solver_prototype` prints `0`/`1` to indicate that the query is UNSAT/SAT. Z3 `UNKNOWN` is reported as an error rather than `?`. If the model is Boolean, you can print it to a file using `--output-path` (when enumerating, each solution goes to its own numbered file, e.g., `out.aeon` -> `out.1.aeon`, `out.2.aeon`, …). For Boolean and multivalued models, you can also print the update rules directly using a proprietary format with `--print-update-rules`, and state valuations with `--print-state-valuations`. `--print-perturbations` prints the value of each perturbed variable and regulation (see **Perturbations** below). The `.aeon` output and the printed update rules always describe the unperturbed network. 
+Each reported solution starts with a `=== Solution #n ===` header (without enumeration, only if something is printed), followed by a `--- … ---` section per print option; update rules name their arguments after the regulators.
 
 Use `--solver` to choose a monotonicity strategy: `instantiated-eager` (default), `instantiated-lazy`, `quantified-individual`, or `quantified-merge`. 
-Use `--soft-constraint-strategy` to choose how soft constraints are treated: `forbidden` (reject a problem that contains any soft constraint; default), `hard` (assert as hard), `ignored` (record but do not enforce), or `enforced` (optimize). Under `enforced`, the solver prints Optimize penalty bounds per priority class. 
-`--print-soft-constraints` prints a per-class violation summary. 
-`--print-intermediate-results` prints incremental optimize models (states, perturbations, and softs only; no update-rule decode or `.aeon` save).
+Use `--soft-constraint-strategy` to choose how soft constraints are treated: `forbidden` (reject a problem that contains any soft constraint; default), `hard` (assert as hard), `ignored` (record but do not enforce), or `enforced` (optimize). 
+`--print-soft-constraints` prints, per priority class, the penalty of every reported solution and the number of soft constraints it violates; under `enforced`, also the penalty bounds reported by Z3's optimization (when enumerating, each solution is optimal among those not yet enumerated, so its penalty can only grow). 
+`--print-intermediate-results` prints incremental optimize models, each under a `=== Intermediate model #k (optimizing solution #n) ===` header (states, perturbations, and softs only; no update-rule decode or `.aeon` save). When enumerating, it applies to every solution, so the intermediate models are interleaved with the solutions.
 
 The deprecated binaries use `--solver` for the same monotonicity encodings and can print `?` for UNKNOWN. The deprecated weighted binary is single-solution only.
 
@@ -34,7 +35,7 @@ The deprecated binaries use `--solver` for the same monotonicity encodings and c
 
 Input for the inference process is an `.aeon` file, describing a partially specified Boolean network. Additional constraints for the inference solver are given as "annotations" within the `.aeon` file. The order of constraints in the file does not influence satisfiability, but it can influence computation time, since it also changes the order in which assertions are given to the solver.
 
-**Soft constraints** For some constraints, we indicate that they can be augmented with `weight` (decimal; default is `1.0`) and `priority_class` (int; default is `0`) to indicate that they are *soft constraints*. The `solver_prototype` default `--soft-constraint-strategy=forbidden` rejects any problem that contains them. Under `enforced`, they do not have to be satisfied, but the solver will try to minimize the weight of violated soft constraints in each priority class, with priority classes being sorted in ascending order. `hard` treats them as required; `ignored` drops them. Some examples are given later in this tutorial. 
+**Soft constraints** For some constraints, we indicate that they can be augmented with `weight` (**positive** decimal; default is `1.0`) and `priority_class` (int; default is `0`) to indicate that they are *soft constraints*. The `solver_prototype` default `--soft-constraint-strategy=forbidden` rejects any problem that contains them. Under `enforced`, they do not have to be satisfied, but the solver will try to minimize the weight of violated soft constraints in each priority class, with priority classes being sorted in ascending order. `hard` treats them as required; `ignored` drops them. Some examples are given later in this tutorial. 
 
 **Regulation constraints** The influence graph within the `.aeon` file directly encodes the regulation properties, which are interpreted according to the following mapping:
 
@@ -127,43 +128,81 @@ A perturbed element's value is specified as either a constant in the domain of t
 #! perturbed : ctrl : state : fixed_point : t :
 ```
 
-The parser rejects unknown keys, values outside the domain, regulations that do not exist, and the same element under both `must` and `may`. `--print-perturbations` prints each value (`a = 0`, `a -> b = 1`, or `unperturbed` for a candidate that is not applied). Known limitation: an inferred value or a state that no constraint uses is arbitrary (possibly outside its domain) and multiplies enumerated solutions. Examples are in `data/example_simple/perturbation-{sat,unsat,inferred,inferred-weighted,candidate,regulation}.aeon`.
+The parser rejects unknown keys, values outside the domain, regulations that do not exist, and the same element under both `must` and `may`. `--print-perturbations` prints each value (`a = 0`, `a -> b = 1`, or `unperturbed` for a candidate that is not applied). Examples are in `data/example_simple/perturbation-{sat,unsat,inferred,inferred-weighted,candidate,regulation}.aeon`.
 
 ### Enumeration of solutions
 
-> WARNING: Enumeration of multiple solutions in the weighted solver variant is not 
-supported, but is technically feasible
-> and will be coming in later versions. 
-By default, the solver will report `0`/`1` to indicate that the problem is UNSAT/SAT. The deprecated
-binaries can also report `?` if the solving process is interrupted; `solver_prototype` treats Z3
-`UNKNOWN` as an error. If you specify some `--print-*` argument, the respective part of the solution will
-be also printed (assuming the solution exists).
+> WARNING: Enumeration of multiple solutions is not supported by the deprecated weighted solver
+> (`inference_problem_solver_weighted`). `solver_prototype` supports it (see "Soft constraints and optimization").
 
-If you want to enumerate more than one solution, use `--solutions=X` to indicate an upper limit. You can then
-use one or more `--projection=X` arguments to indicate that you only want the enumerated solutions to be unique
-with respect to some subset of the specification (specific variable in a state = `state/var`, all variables in
-a state = `state/*`, specific variable across all states = `*/var`, all state data = `*/*`, specific update function
- = `$var`, all update functions = `$*`, perturbed variable in a perturbation = `@perturbation/var`,
-perturbed regulation in a perturbation = `@perturbation/regulator->target`, everything perturbed by a perturbation
-= `@perturbation/*`, everything perturbed by all perturbations = `@*/*`; don't forget to escape `$`
-if running from `bash`). `solver_prototype` projects onto `*/*`, `$*`, and `@*/*` by default. Projecting onto a perturbed
-variable or regulation enumerates its inferred value and, for a candidate, whether it is perturbed. The value of an
-unperturbed candidate and a declared constant value are never enumerated. Function points are taken from every
-occurrence in the constraints, including the unused branch of a perturbed candidate, so `$*` can list solutions that
-differ only at such points.
-The solver will
-still print everything that was requested, but only enforce uniqueness for the items indicated by `--projection`.
+**Output.** By default, the solver reports `0`/`1` to indicate that the problem is UNSAT/SAT. The deprecated binaries
+can also report `?` if the solving process is interrupted; `solver_prototype` treats Z3 `UNKNOWN` as an error. If you
+specify some `--print-*` argument, the respective part of the solution is printed as well (assuming a solution exists).
 
-**Important note on function enumeration:** Currently, the solver does not enumerate specific functions, but rather
-"classes of partial function specifications", such that all functions in a class are indistinguishable by the provided
-inference problem. Due to some technical limitations, the class is simply reported using one representative function.
-In the future, we want to provide a more rigorous way to print the whole class, not just one function from it.
+**Multiple solutions.** Use `--solutions=X` to set an upper limit on the number of solutions (at least 1). Use one or
+more `--projection=X` arguments to require that the enumerated solutions are unique only with respect to some part of
+the specification. The solver still prints everything that was requested, but only enforces uniqueness for the
+projected items:
 
-As an example, consider an inference problem that does not use function `f(x, y)` at all. Then, the solver will only
-report one "class of functions" (represented by `f(x, y) = false`), because from the point of view of the inference
-problem, it is irrelevant which `f` is chosen. Similarly, if the inference problem only requires that `f(1,1) = 1`,
-the solver will only report `f(x,y) = x & y` because all the other functions that satisfy the specification agree
-with `x & y` on the value of `f(1,1)`. In other words, multiple function classes are typically only reported when
-there are multiple different "sets of points" that the inference problem can enforce about `f`. For example, if
-the inference problem enforces `f(1,1) = 1` OR `f(0,0) = 1`, then there would be two function classes, one represented
-using `x & y` and the other represented by `!x & !y`.
+| Projection                           | Items that must differ                     |
+|--------------------------------------|--------------------------------------------|
+| `state/var`                          | a specific variable in a state             |
+| `state/*`                            | all variables in a state                   |
+| `*/var`                              | a specific variable across all states      |
+| `*/*`                                | all state data                             |
+| `$var`                               | a specific update function                 |
+| `$*`                                 | all update functions                       |
+| `@perturbation/var`                  | a perturbed variable in a perturbation     |
+| `@perturbation/regulator->target`    | a perturbed regulation in a perturbation   |
+| `@perturbation/*`                    | everything perturbed by a perturbation     |
+| `@*/*`                               | everything perturbed by all perturbations  |
+| `%soft`                              | the set of violated soft constraints (only with `--soft-constraint-strategy=enforced`, see below) |
+
+`solver_prototype` projects onto `*/*`, `$*`, and `@*/*` by default. Don't forget to escape `$` when running from
+`bash`.
+
+**Unconstrained values.** A state variable, an inferred perturbation value, or a candidate that no constraint uses is
+unconstrained: it is printed as `0` (or `unperturbed`), and projecting onto it enumerates all its values. For example,
+`*/*` lists every value of a declared state that no constraint mentions.
+
+**Soft constraints and optimization.** With `--soft-constraint-strategy=enforced`, every solution is the cheapest
+remaining one, so solutions are enumerated in the order of increasing penalty (shown per solution with
+`--print-soft-constraints`). Projecting onto `%soft` (only allowed with `enforced`) blocks the soft constraints that
+a solution violates: every later solution must satisfy at least one soft constraint that it violated. This enumerates
+the solutions whose sets of satisfied soft constraints are maximal, cheapest first (a solution that violates nothing
+ends the enumeration). Combined with other projected items, a later solution either differs in those items,
+or satisfies one of the violated soft constraints. 
+With `--optimal-only` (also only with `enforced`), the enumeration
+only reports optimal solutions, i.e., those with the same penalty in every priority class as the initial one, and stops
+afterwards (e.g., `--optimal-only --projection='$*'` lists the update functions of optimal models). Note that every enumerated
+solution usually requires a full optimization run, so enumerating many solutions under `enforced` soft constraints can be slow; a limit,
+`--optimal-only`, or `%soft` keeps it manageable.
+
+**Perturbations.** Projecting onto a perturbed variable or regulation enumerates its inferred value and, for a
+candidate, whether it is perturbed. The value of an unperturbed candidate and a declared constant value are never
+enumerated.
+
+**Update functions.** The solver does not enumerate individual functions, but *classes* of functions that the
+inference problem cannot tell apart: they agree at all *points* (argument values) the problem uses. Each class is
+reported using one representative function. In the future, we want to provide a more rigorous way to print the whole
+class, not just one function from it. Each combination of update functions is reported at most once, but several
+combinations can be "merged" into one reported solution, so the solver may not enumerate every individual solution.
+
+For example, if the inference problem does not use function `f(x, y)` at all, the solver reports only one class
+(represented by `f(x, y) = false`), because it is irrelevant which `f` is chosen. Similarly, if the problem only
+requires `f(1,1) = 1`, the solver only reports `f(x,y) = x & y`, because all the other functions that satisfy the
+specification agree with `x & y` at `(1,1)`. Multiple classes are reported when the problem allows different values
+at the points it uses: if it enforces `f(1,1) = 1` OR `f(0,0) = 1`, there are three classes, represented by `x & y`,
+`!x & !y`, and `(x & y) | (!x & !y)`.
+
+The points of each function are taken from every occurrence in the constraints, so `$*` can list solutions that differ
+only at such points. `--fn-point-blocking-strategy` selects which points are blocked:
+
+| Strategy            | Blocked points                                                        | Result                                                                                  |
+|---------------------|-----------------------------------------------------------------------|-----------------------------------------------------------------------------------------|
+| `all` (default)     | every point that appears in any solver assertion, including the points introduced by earlier blocks | finest classes (sometimes close to individual functions), the most solutions, growing blocking clauses |
+| `exclude-blocks`    | like `all`, except the points introduced by blocks                     | in between                                                                              |
+| `first-pre-check`   | only the points known before the first solution                       | coarsest classes, the fewest solutions                                                  |
+
+Unless new function applications are added during the enumeration (e.g., by a lazy solver extension),
+`exclude-blocks` and `first-pre-check` block the same points and report the same solutions.

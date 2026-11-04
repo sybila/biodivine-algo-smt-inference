@@ -1,7 +1,6 @@
-use crate::bn_inference::InferenceProblemIterator;
 use crate::bn_inference::constraints::StateIsFixedPoint;
 use crate::bn_inference::constraints::{CmpOp, ComparedValue, ValueComparison};
-use crate::bn_inference::integration_tests::prepare_solver_for_exact;
+use crate::bn_inference::integration_tests::prepare_solver_for_enumeration;
 use crate::bn_inference::{BlockingAtom, InferenceProblem};
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use biodivine_lib_param_bn::BooleanNetwork;
@@ -28,13 +27,15 @@ fn iterate_all_naive_fixed_points() -> Result<(), anyhow::Error> {
     problem.declare_state("fix");
     problem.assert_constraint(StateIsFixedPoint::new("fix"))?;
 
-    let (encoder, solver) =
-        prepare_solver_for_exact(problem, true, MonotonicityEncoding::QuantifiedIndividual)?;
-    let iterator = InferenceProblemIterator::new(&encoder, solver, &[BlockingAtom::AllStates])?;
+    let (encoder, mut solver) = prepare_solver_for_enumeration(
+        problem,
+        true,
+        MonotonicityEncoding::QuantifiedIndividual,
+        &[BlockingAtom::AllStates],
+    )?;
 
     let mut states = HashSet::new();
-    for model in iterator {
-        let model = model?;
+    while let Some(model) = solver.check()? {
         states.insert(encoder.decode_state("fix", &model));
     }
 
@@ -62,20 +63,16 @@ fn iterate_unconstrainted_function() -> Result<(), anyhow::Error> {
 
     let problem = InferenceProblem::from_partially_specified_network(&psbn)?;
 
-    let (encoder, solver) =
-        prepare_solver_for_exact(problem, true, MonotonicityEncoding::QuantifiedIndividual)?;
-    let mut iterator = InferenceProblemIterator::new(
-        &encoder,
-        solver,
+    let (encoder, mut solver) = prepare_solver_for_enumeration(
+        problem,
+        true,
+        MonotonicityEncoding::QuantifiedIndividual,
         &[BlockingAtom::FunctionPoints("a".to_string())],
     )?;
 
     let mut functions = HashSet::new();
-    // `next()` keeps `iterator` available for `solver()` during decoding.
-    #[allow(clippy::while_let_on_iterator)]
-    while let Some(model) = iterator.next() {
-        let model = model?;
-        functions.insert(encoder.decode_update_function(a, iterator.solver(), &model)?);
+    while let Some(model) = solver.check()? {
+        functions.insert(encoder.decode_update_function(a, &solver, &model)?);
     }
 
     assert_eq!(functions.len(), 1);
@@ -109,11 +106,10 @@ fn iterate_monotone_function_and_inputs() -> Result<(), anyhow::Error> {
     problem.assert_constraint(StateIsFixedPoint::new("fix"))?;
     problem.assert_constraint(ValueComparison::variable_assignment("fix", out, 1))?;
 
-    let (encoder, solver) =
-        prepare_solver_for_exact(problem, true, MonotonicityEncoding::QuantifiedIndividual)?;
-    let iterator = InferenceProblemIterator::new(
-        &encoder,
-        solver,
+    let (encoder, mut solver) = prepare_solver_for_enumeration(
+        problem,
+        true,
+        MonotonicityEncoding::QuantifiedIndividual,
         &[
             BlockingAtom::FunctionPoints("out".to_string()),
             BlockingAtom::VariableInState("fix".to_string(), "a".to_string()),
@@ -121,12 +117,12 @@ fn iterate_monotone_function_and_inputs() -> Result<(), anyhow::Error> {
         ],
     )?;
 
+    // Enumerate through the callback API, so that it is also covered by integration tests.
     let mut results = Vec::new();
-    for model in iterator {
-        let model = model?;
-        let fix = encoder.decode_state("fix", &model);
-        results.push(fix);
-    }
+    solver.check_enumerate(|_, model, _| {
+        results.push(encoder.decode_state("fix", model));
+        Ok(())
+    })?;
 
     assert_eq!(results.len(), 4);
 
@@ -177,19 +173,16 @@ fn iterate_partially_specified_function() -> Result<(), anyhow::Error> {
         ComparedValue::Constant(1),
     ))?;
 
-    let (encoder, solver) =
-        prepare_solver_for_exact(problem, true, MonotonicityEncoding::QuantifiedIndividual)?;
-    let mut iterator = InferenceProblemIterator::new(
-        &encoder,
-        solver,
+    let (encoder, mut solver) = prepare_solver_for_enumeration(
+        problem,
+        true,
+        MonotonicityEncoding::QuantifiedIndividual,
         &[BlockingAtom::FunctionPoints("out".to_string())],
     )?;
 
     let mut functions = Vec::new();
-    #[allow(clippy::while_let_on_iterator)]
-    while let Some(model) = iterator.next() {
-        let model = model?;
-        functions.push(encoder.decode_update_function(out, iterator.solver(), &model)?);
+    while let Some(model) = solver.check()? {
+        functions.push(encoder.decode_update_function(out, &solver, &model)?);
     }
 
     assert_eq!(functions.len(), 1);

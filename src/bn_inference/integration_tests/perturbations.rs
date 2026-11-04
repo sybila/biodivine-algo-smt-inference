@@ -2,11 +2,11 @@ use crate::bn_inference::constraints::{
     RegulatorIsEssential, RegulatorIsMonotone, StateIsFixedPoint,
 };
 use crate::bn_inference::integration_tests::{
-    for_each_monotonicity_encoding, prepare_solver_for_exact,
+    for_each_monotonicity_encoding, prepare_solver_for_enumeration, prepare_solver_for_exact,
 };
 use crate::bn_inference::{
-    BlockingAtom, InferenceProblem, InferenceProblemIterator, PerturbationEntry, PerturbationValue,
-    PerturbedElement, ProblemEncoder,
+    BlockingAtom, InferenceProblem, PerturbationEntry, PerturbationValue, PerturbedElement,
+    ProblemEncoder,
 };
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation, RegulatoryGraph};
@@ -51,12 +51,12 @@ fn enumerate_values_with(
     perturbation: &str,
     projection: &[BlockingAtom],
 ) -> Result<Vec<BTreeMap<String, Option<u32>>>, anyhow::Error> {
-    let (encoder, solver) = prepare_solver_for_exact(problem, true, encoding)?;
-    let iterator = InferenceProblemIterator::new(&encoder, solver, projection)?;
+    let (encoder, mut solver) =
+        prepare_solver_for_enumeration(problem, true, encoding, projection)?;
     let mut result = Vec::new();
-    for model in iterator {
+    while let Some(model) = solver.check()? {
         let decoded = encoder
-            .decode_perturbation(perturbation, &model?)
+            .decode_perturbation(perturbation, &model)
             .into_iter()
             .map(|(element, value)| (element.name(&encoder.problem), value))
             .collect();
@@ -84,14 +84,13 @@ fn count_solutions(
     problem: InferenceProblem,
     projection: &[BlockingAtom],
 ) -> Result<usize, anyhow::Error> {
-    let (encoder, solver) =
-        prepare_solver_for_exact(problem, true, MonotonicityEncoding::InstantiatedEager)?;
-    let mut count = 0;
-    for model in InferenceProblemIterator::new(&encoder, solver, projection)? {
-        model?;
-        count += 1;
-    }
-    Ok(count)
+    let (_encoder, mut solver) = prepare_solver_for_enumeration(
+        problem,
+        true,
+        MonotonicityEncoding::InstantiatedEager,
+        projection,
+    )?;
+    solver.check_enumerate(|_, _, _| Ok(()))
 }
 
 /// Parse the model and run [`ProblemEncoder::prepare`], which validates perturbations.
@@ -499,13 +498,15 @@ fn multivalued_inferred_value_respects_domain() -> Result<(), anyhow::Error> {
     )?;
     problem.assert_perturbed_constraint("ctrl", StateIsFixedPoint::new("s"))?;
 
-    let (encoder, solver) =
-        prepare_solver_for_exact(problem, false, MonotonicityEncoding::InstantiatedEager)?;
-    let iterator =
-        InferenceProblemIterator::new(&encoder, solver, &[BlockingAtom::from_str("@*/*")?])?;
+    let (encoder, mut solver) = prepare_solver_for_enumeration(
+        problem,
+        false,
+        MonotonicityEncoding::InstantiatedEager,
+        &[BlockingAtom::from_str("@*/*")?],
+    )?;
     let mut values = BTreeSet::new();
-    for model in iterator {
-        values.insert(encoder.decode_perturbation("ctrl", &model?)[&PerturbedElement::Variable(a)]);
+    while let Some(model) = solver.check()? {
+        values.insert(encoder.decode_perturbation("ctrl", &model)[&PerturbedElement::Variable(a)]);
     }
     assert_eq!(values, BTreeSet::from([Some(1), Some(2), Some(3)]));
     Ok(())
@@ -619,7 +620,7 @@ fn unperturbed_candidate_value_adds_no_duplicates() -> Result<(), anyhow::Error>
 
 /// Candidate enumeration count should equal perturbed plus unperturbed counts (no extra function points).
 #[test]
-#[ignore = "unused function points are not filtered yet; see TODOs on decode_update_function and unique_fn_applications"]
+#[ignore = "unused function points are not filtered yet; see TODOs on extract_function_points_batch and ProjectionTerm::FunctionPoints"]
 fn perturbed_candidate_adds_no_unused_function_points() -> Result<(), anyhow::Error> {
     // A candidate splits the solutions into the perturbed ones (as if `a` was declared) and the
     // unperturbed ones (as if `ctrl` was empty). When `a` is perturbed, `f_a(u)` still appears in
@@ -666,10 +667,11 @@ fn regulation_knockout_creates_fixed_point() -> Result<(), anyhow::Error> {
         let problem = problem_from_aeon(&model(
             "#! perturbation : ctrl : must : regulation : a : b : 1",
         ))?;
-        let (encoder, solver) = prepare_solver_for_exact(problem, true, encoding)?;
+        let (encoder, mut solver) =
+            prepare_solver_for_enumeration(problem, true, encoding, &[BlockingAtom::AllStates])?;
         let mut states = Vec::new();
-        for model in InferenceProblemIterator::new(&encoder, solver, &[BlockingAtom::AllStates])? {
-            states.push(encoder.decode_state("t", &model?));
+        while let Some(model) = solver.check()? {
+            states.push(encoder.decode_state("t", &model));
         }
         let a = encoder.problem.find_variable("a").unwrap();
         let b = encoder.problem.find_variable("b").unwrap();
@@ -786,11 +788,15 @@ $b: a
 #! perturbed : ctrl : state : fixed_point : t :
 "#;
     let problem = problem_from_aeon(model)?;
-    let (encoder, solver) =
-        prepare_solver_for_exact(problem, true, MonotonicityEncoding::InstantiatedEager)?;
+    let (encoder, mut solver) = prepare_solver_for_enumeration(
+        problem,
+        true,
+        MonotonicityEncoding::InstantiatedEager,
+        &[BlockingAtom::AllStates],
+    )?;
     let mut states = Vec::new();
-    for model in InferenceProblemIterator::new(&encoder, solver, &[BlockingAtom::AllStates])? {
-        states.push(encoder.decode_state("t", &model?));
+    while let Some(model) = solver.check()? {
+        states.push(encoder.decode_state("t", &model));
     }
     let a = encoder.problem.find_variable("a").unwrap();
     let b = encoder.problem.find_variable("b").unwrap();
@@ -820,13 +826,15 @@ fn multivalued_regulator_value_respects_domain() -> Result<(), anyhow::Error> {
     )?;
     problem.assert_perturbed_constraint("ctrl", StateIsFixedPoint::new("t"))?;
 
-    let (encoder, solver) =
-        prepare_solver_for_exact(problem, false, MonotonicityEncoding::InstantiatedEager)?;
-    let iterator =
-        InferenceProblemIterator::new(&encoder, solver, &[BlockingAtom::from_str("@*/*")?])?;
+    let (encoder, mut solver) = prepare_solver_for_enumeration(
+        problem,
+        false,
+        MonotonicityEncoding::InstantiatedEager,
+        &[BlockingAtom::from_str("@*/*")?],
+    )?;
     let mut values = BTreeSet::new();
-    for model in iterator {
-        values.insert(encoder.decode_perturbation("ctrl", &model?)[&element]);
+    while let Some(model) = solver.check()? {
+        values.insert(encoder.decode_perturbation("ctrl", &model)[&element]);
     }
     assert_eq!(values, BTreeSet::from([Some(1), Some(2), Some(3)]));
     Ok(())

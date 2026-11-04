@@ -43,7 +43,7 @@ fn run_inference_enumerate_functions() {
         .assert()
         .success()
         .stdout(contains("Solution #2").and(contains("Solution #3").not()))
-        .stdout(contains("1 <- (x_0 == 1);").and(contains("1 <- (x_0 == 0);")));
+        .stdout(contains("1 <- (b == 1)").and(contains("1 <- (b == 0)")));
 }
 
 #[test]
@@ -64,15 +64,16 @@ fn run_inference_toy_model_4v_fully_specified() {
 
 #[test]
 fn run_inference_toy_model_4v_enforced() {
-    // Same 4v model: `enforced` should SAT with penalty bounds `[Some(1), Some(1)]`.
+    // Same 4v model: `enforced` should SAT with penalty bounds `[1, 1]`.
     Command::cargo_bin("solver_prototype")
         .unwrap()
         .arg("data/toy_models/4v-activ-fully-spec.aeon")
         .arg("--soft-constraint-strategy=enforced")
+        .arg("--print-soft-constraints")
         .assert()
         .success()
         .stdout(ends_with("1\n"))
-        .stdout(contains("[Some(1), Some(1)]"));
+        .stdout(contains("Z3 bounds [1, 1]"));
 }
 
 #[test]
@@ -108,9 +109,9 @@ fn run_inference_perturbed_sat() {
         .success()
         .stdout(contains("Solution #2").and(contains("Solution #3").not()))
         .stdout(
-            contains("{\"a\": 1, \"b\": 0}")
-                .and(contains("{\"a\": 1, \"b\": 1}"))
-                .and(contains("{\"a\": 0, \"b\": 0}")),
+            contains("fix1: a = 1, b = 0")
+                .and(contains("fix1: a = 1, b = 1"))
+                .and(contains("fix2: a = 0, b = 0")),
         );
 }
 
@@ -146,8 +147,8 @@ fn run_inference_perturbed_inferred_values() {
             .assert()
             .success()
             .stdout(contains("Solution #1").and(contains("Solution #2").not()))
-            .stdout(contains("Perturbation `ctrl`: a = 1"))
-            .stdout(contains("State `t`: {\"a\": 1, \"b\": 1}"));
+            .stdout(contains("ctrl: a = 1"))
+            .stdout(contains("t: a = 1, b = 1"));
     }
 }
 
@@ -178,9 +179,9 @@ fn run_inference_perturbed_inferred_soft_constraints() {
         .arg("--print-state-valuations")
         .assert()
         .success()
-        .stdout(contains("Perturbation `ctrl`: a = 1"))
-        .stdout(contains("State `t`: {\"a\": 1, \"b\": 1, \"c\": 0}"))
-        .stdout(contains("model penalty: `1` out of `3`"))
+        .stdout(contains("ctrl: a = 1"))
+        .stdout(contains("t: a = 1, b = 1, c = 0"))
+        .stdout(contains("class 0: penalty 1 of 3"))
         .stdout(ends_with("1\n"));
 }
 
@@ -197,10 +198,10 @@ fn run_inference_perturbed_candidates() {
         .success()
         .stdout(contains("Solution #4").and(contains("Solution #5").not()))
         .stdout(
-            contains("Perturbation `ctrl`: a = unperturbed, c = 1")
-                .and(contains("Perturbation `ctrl`: a = 0, c = 1"))
-                .and(contains("Perturbation `ctrl`: a = 1, c = unperturbed"))
-                .and(contains("Perturbation `ctrl`: a = 1, c = 1")),
+            contains("ctrl: a = unperturbed, c = 1")
+                .and(contains("ctrl: a = 0, c = 1"))
+                .and(contains("ctrl: a = 1, c = unperturbed"))
+                .and(contains("ctrl: a = 1, c = 1")),
         );
 }
 
@@ -218,11 +219,56 @@ fn run_inference_perturbed_regulations() {
         .success()
         .stdout(contains("Solution #4").and(contains("Solution #5").not()))
         .stdout(
-            contains("Perturbation `ctrl`: a -> b = unperturbed, b -> a = 0")
-                .and(contains(
-                    "Perturbation `ctrl`: a -> b = 1, b -> a = unperturbed",
-                ))
-                .and(contains("Perturbation `ctrl`: a -> b = 1, b -> a = 0"))
-                .and(contains("Perturbation `ctrl`: a -> b = 1, b -> a = 1")),
+            contains("ctrl: a -> b = unperturbed, b -> a = 0")
+                .and(contains("ctrl: a -> b = 1, b -> a = unperturbed"))
+                .and(contains("ctrl: a -> b = 1, b -> a = 0"))
+                .and(contains("ctrl: a -> b = 1, b -> a = 1")),
         );
+}
+
+#[test]
+fn run_inference_rejects_zero_solutions() {
+    Command::cargo_bin("solver_prototype")
+        .unwrap()
+        .arg("data/example_simple/two-fixed-points.aeon")
+        .arg("--solutions=0")
+        .assert()
+        .failure()
+        .stderr(contains("the number of solutions must be at least 1"));
+}
+
+#[test]
+fn run_inference_enumerate_functions_with_each_point_blocking_strategy() {
+    // The 3-cycle has 60 distinct networks (by brute force over all 64 networks and 8 initial
+    // states). Every strategy reports each combination of update functions at most once, so it
+    // can never report more than 60 solutions when projecting on functions.
+    for fn_point_blocking_strategy in ["all", "exclude-blocks", "first-pre-check"] {
+        Command::cargo_bin("solver_prototype")
+            .unwrap()
+            .arg("data/example_simple/three-state-cycle.aeon")
+            .arg("--solutions=200")
+            .arg("--projection=$*")
+            .arg(format!(
+                "--fn-point-blocking-strategy={fn_point_blocking_strategy}"
+            ))
+            .assert()
+            .success()
+            .stdout(contains("Solution #1").and(contains("Solution #61").not()));
+    }
+}
+
+#[test]
+fn run_inference_rejects_soft_enumeration_without_optimization() {
+    // Enumeration by soft constraints and of optimal solutions needs optimization (`enforced`).
+    for option in ["--projection=%soft", "--optimal-only"] {
+        Command::cargo_bin("solver_prototype")
+            .unwrap()
+            .arg("data/example_weighted/prefer-fixed-point.aeon")
+            .arg("--soft-constraint-strategy=hard")
+            .arg("--solutions=5")
+            .arg(option)
+            .assert()
+            .failure()
+            .stderr(contains("requires the `enforced` soft constraint strategy"));
+    }
 }

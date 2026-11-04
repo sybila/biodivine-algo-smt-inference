@@ -310,6 +310,16 @@ impl IntAtom {
         }
     }
 
+    /// The atom with its argument named `arg_names[arg_index]` (e.g., `a <= 0`).
+    pub fn fmt_named<S: AsRef<str>>(&self, arg_names: &[S]) -> String {
+        format!(
+            "{} {} {}",
+            arg_names[self.arg_index].as_ref(),
+            self.op,
+            self.val
+        )
+    }
+
     pub fn eq(arg_index: usize, val: u32) -> IntAtom {
         IntAtom {
             arg_index,
@@ -335,19 +345,42 @@ impl Display for IntAtom {
     }
 }
 
+impl IntFunction {
+    /// The rules of the function, one per output level from the highest (e.g., `1 <- (a <= 0)`),
+    /// with argument `i` named `arg_names[i]`. Ends with `0 <- else` if level zero has no terms.
+    pub fn rules<S: AsRef<str>>(&self, arg_names: &[S]) -> impl Iterator<Item = String> {
+        let default = (!self.terms.contains_key(&0)).then(|| "0 <- else".to_string());
+        self.terms
+            .iter()
+            .rev()
+            .map(|(out, clauses)| format!("{out} <- {}", fmt_condition(clauses, arg_names)))
+            .chain(default)
+    }
+}
+
+/// Format a disjunction of conjunctions of atoms, e.g., `(a <= 0 & b >= 1) | (c == 2)`.
+fn fmt_condition<S: AsRef<str>>(clauses: &[Vec<IntAtom>], arg_names: &[S]) -> String {
+    clauses
+        .iter()
+        .map(|clause| {
+            let atoms = clause
+                .iter()
+                .map(|atom| atom.fmt_named(arg_names))
+                .join(" & ");
+            format!("({atoms})")
+        })
+        .join(" | ")
+}
+
 impl Display for IntFunction {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let arg_types = self.signature.0.iter().map(|it| it.to_string()).join(", ");
         writeln!(f, "f({arg_types}): {} {{ ", self.signature.1)?;
-        for (out, list) in self.terms.iter().rev() {
-            let clauses = list
-                .iter()
-                .map(|clause| {
-                    let clause = clause.iter().map(|it| it.to_string()).join(" & ");
-                    format!("({})", clause)
-                })
-                .join(" | ");
-            writeln!(f, "\t{out} <- {clauses};")?;
+        let arg_names = (0..self.signature.0.len())
+            .map(|i| format!("x_{i}"))
+            .collect::<Vec<_>>();
+        for (out, clauses) in self.terms.iter().rev() {
+            writeln!(f, "\t{out} <- {};", fmt_condition(clauses, &arg_names))?;
         }
         if !self.terms.contains_key(&0) {
             writeln!(f, "\t0 <- else")?;

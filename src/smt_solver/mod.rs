@@ -11,6 +11,8 @@ mod solver_extension;
 pub use quiet_segment::QuietSegment;
 pub use soft_constraint_strategy::SoftConstraintStrategy;
 pub use solver::Solver;
+pub use solver_extension::DynEnumerationExtension;
 pub use solver_extension::DynSolverExtension;
+pub use solver_extension::EnumerationExtension;
 pub use solver_extension::SolverExtension;
 pub use utils::{AstType, CmpOp, IntAtom, IntFunction, Monotonicity, TypedAst};

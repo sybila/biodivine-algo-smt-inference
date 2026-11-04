@@ -108,23 +108,64 @@ pub fn model_eval_int_function(expr: &TypedAst, model: &Model) -> (Vec<u32>, u32
     (args, output)
 }
 
-/// Identify all points (input combinations) that are exactly determined by the given
-/// assertions in the provided model and place them into an [`IntFunction`].
+/// A single-function variant of [`extract_function_points_batch`].
 ///
-/// Free-function form of the old `AbstractSolver::extract_function_points` default method.
+/// Do not use this function directly if you need to extract points for multiple functions.
+/// Use [`extract_function_points_batch`] instead for better efficiency.
 pub fn extract_function_points<'a>(
     assertions: impl IntoIterator<Item = &'a Bool>,
     f: &FuncDecl,
     model: &Model,
 ) -> Result<IntFunction, anyhow::Error> {
-    let signature = extract_function_type_signature(f)?;
-    let mut terms: BTreeMap<u32, Vec<Vec<IntAtom>>> = BTreeMap::new();
+    let function = extract_function_points_batch(assertions, &[f], model)?
+        .remove(&f.name())
+        .expect("Correctness violation: Requested function must be extracted.");
+    Ok(function)
+}
 
+/// For each requested function, identify all its points (input combinations) that
+/// are exactly determined by the given assertions in the provided model and place
+/// them into an [`IntFunction`] each.
+///
+/// The returned IntFunctions are plain representations of the points, without any
+/// post-processing such as monotonicity extension or clamping.
+///
+/// The extraction is performed in a single pass over solver assertions. This is more
+/// efficient than calling [`extract_function_points`] for each function.
+///
+// TODO: A syntactic occurrence is not always a point this `model` depends on.
+//       Dead `ite` branches of candidate perturbations, otherwise unconstrained state or
+//       perturbation atoms, unsatisfied soft constraints, and extension lemmas/bounds can
+//       mention `f` without pinning it, so decode can print an arbitrary completion.
+//       Substituting the candidate perturbation selectors and simplifying would help for
+//       explicit `ite`s, but is not a general relevance test. See also the note on
+//       `ProblemEncoder::state_atoms`.
+pub fn extract_function_points_batch<'a>(
+    assertions: impl IntoIterator<Item = &'a Bool>,
+    functions: &[&FuncDecl],
+    model: &Model,
+) -> Result<BTreeMap<String, IntFunction>, anyhow::Error> {
+    // Prepare an empty function for each requested declaration.
+    let mut result = BTreeMap::new();
+    for f in functions {
+        let function = IntFunction {
+            signature: extract_function_type_signature(f)?,
+            terms: BTreeMap::new(),
+        };
+        result.insert(f.name(), function);
+    }
+
+    // Scan all assertions once and group unique function applications by function name.
+    let mut seen_calls = HashSet::new();
     for assertion in assertions {
         for func_call in extract_function_applications(assertion) {
-            if func_call.decl().name() != f.name() {
+            let Some(function) = result.get_mut(&func_call.decl().name()) else {
+                continue;
+            };
+            if !seen_calls.insert(func_call.clone()) {
                 continue;
             }
+
             let func_call = TypedAst::try_from(func_call)?;
             let (args, output) = model_eval_int_function(&func_call, model);
             let args = args
@@ -133,13 +174,14 @@ pub fn extract_function_points<'a>(
                 .map(|(i, val)| IntAtom::eq(i, val))
                 .collect::<Vec<_>>();
 
-            terms.entry(output).or_default().push(args);
+            function.terms.entry(output).or_default().push(args);
         }
     }
 
-    let mut function = IntFunction { signature, terms };
-    function.remove_duplicates();
-    Ok(function)
+    for function in result.values_mut() {
+        function.remove_duplicates();
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

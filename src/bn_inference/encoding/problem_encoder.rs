@@ -4,7 +4,7 @@ use crate::bn_inference::constraints::{
     RegulatorIsEssential, RegulatorIsMonotone, SoftConstraint, ValueComparison,
 };
 use crate::bn_inference::{
-    InferenceProblem, PerturbationMode, PerturbationValue, PerturbedElement,
+    EnumerationOptions, InferenceProblem, PerturbationMode, PerturbationValue, PerturbedElement,
 };
 use crate::smt_solver::extensions::bounded_int::BoundedIntExtension;
 use crate::smt_solver::extensions::monotonicity::{
@@ -293,15 +293,21 @@ impl ProblemEncoder {
     /// [`SoftConstraint`]. The check runs before [`Solver::new`], so a forbidden soft problem
     /// does not produce a half-built solver.
     ///
+    /// If `enumeration` options are given, a projection enumeration extension is attached to the
+    /// solver (before any constraint is asserted), so that every [`Solver::check`] blocks
+    /// the returned solution (see also [`Solver::check_enumerate`]).
+    ///
     /// # Errors
     ///
     /// Returns an error if [`Self::check_sidecars`] has not been run, if a sidecar check
     /// failed, if `strategy` is [`SoftConstraintStrategy::FORBIDDEN`] and the problem contains
-    /// a [`SoftConstraint`], if [`Self::into_solver`] was already called, or if [`Solver::new`]
-    /// / asserting a constraint fails.
+    /// a [`SoftConstraint`], if the enumeration options are not valid (e.g., `%soft` or
+    /// `optimal_only` without [`SoftConstraintStrategy::ENFORCED`]), if [`Self::into_solver`] was
+    /// already called, or if [`Solver::new`] / asserting a constraint fails.
     pub fn into_solver(
         &mut self,
         strategy: SoftConstraintStrategy,
+        enumeration_options: Option<&EnumerationOptions>,
     ) -> Result<Solver, anyhow::Error> {
         match &self.sidecars {
             SidecarChecks::Pending(_) => {
@@ -322,10 +328,17 @@ impl ProblemEncoder {
         {
             bail!("SoftConstraintStrategy::FORBIDDEN rejects problems that contain SoftConstraint");
         }
+        let enumeration = enumeration_options
+            .map(|options| self.mk_projection_enumeration(options))
+            .transpose()?;
         let Some(extensions) = self.extensions.take() else {
             bail!("ProblemEncoder::into_solver can only be called once after prepare");
         };
         let mut solver = Solver::new(strategy, extensions)?;
+        // The enumeration extension must be attached before the constraints are asserted.
+        if let Some(enumeration) = enumeration {
+            solver.attach_enumeration(Box::new(enumeration))?;
+        }
         self.assert_into(&mut solver)?;
         Ok(solver)
     }

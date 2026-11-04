@@ -84,6 +84,22 @@ fn one_fixed_point_both_possible() -> Result<(), anyhow::Error> {
 }
 
 #[test]
+fn non_positive_weights_are_rejected() -> Result<(), anyhow::Error> {
+    let (bn, _, _, _) = make_one_fixed_point_network();
+    for weight in ["0", "-1"] {
+        let mut problem = InferenceProblem::from_partially_specified_network(&bn)?;
+        let properties = ModelAnnotation::from_model_string(&format!(
+            "#! state : declare : fix\n#! comparison : equal : `fix/a`: 1 : weight : {weight}"
+        ));
+        let error = problem
+            .initialize_constraints_and_weights(&bn, &properties)
+            .expect_err("non-positive weight must be rejected");
+        assert!(error.to_string().contains("must be positive"));
+    }
+    Ok(())
+}
+
+#[test]
 fn one_fixed_point_optimize() -> Result<(), anyhow::Error> {
     // Select a specification (110) that has distance 1 to 010 and distance 2 to 011, meaning
     // this should prefer the AND interpretation.

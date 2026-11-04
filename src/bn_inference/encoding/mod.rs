@@ -12,6 +12,8 @@ mod perturbation_encoder;
 mod problem_decoder;
 /// Implementation of [`ProblemEncoder`] responsible for encoding an [`InferenceProblem`] into SMT.
 mod problem_encoder;
+/// Implementation of [`ProblemEncoder`] responsible for enumeration encoding.
+mod problem_enumeration;
 mod sidecar;
 
 pub(crate) use sidecar::SidecarQuery;
@@ -70,13 +72,11 @@ pub struct ProblemEncoder {
     update_functions: BTreeMap<VariableId, UpdateFunctionDefinition>,
     /// Assigns each declared state the literals necessary to construct the state.
     ///
-    // TODO: Atoms that no asserted constraint references are unconstrained. This affects
-    //  state atoms of a declared but unused state, and inferred perturbation atoms that no
-    //  perturbed constraint reaches. Such an atom gets no `Int` bounds (the bounded-int
-    //  extension adds them only for asserted formulas), so it can decode to an out-of-domain
-    //  value. When it is projected during enumeration, it also multiplies the solutions.
-    //  Track which atoms the assertions reference, and skip the others in decoding and
-    //  blocking.
+    // Note: Atoms that no assertion references (e.g., all atoms of a declared but unused state,
+    //  or a variable that no constraint mentions in some state) are unconstrained. They decode
+    //  to Z3's default value (`0` / `false`), which lies in the domain since all domains start
+    //  at `0`. Projecting onto them enumerates all their values, still within the domain: once
+    //  a blocking clause mentions an atom, the bounded-int extension bounds the value to the domain.
     state_atoms: BTreeMap<String, BTreeMap<VariableId, TypedAst>>,
     /// Solver extensions configured during [`Self::prepare`]. Taken by [`Self::into_solver`].
     extensions: Option<Vec<DynSolverExtension>>,
