@@ -170,7 +170,9 @@ ends the enumeration). Combined with other projected items, a later solution eit
 or satisfies one of the violated soft constraints. 
 With `--optimal-only` (also only with `enforced`), the enumeration
 only reports optimal solutions, i.e., those with the same penalty in every priority class as the initial one, and stops
-afterwards (e.g., `--optimal-only --projection='$*'` lists the update functions of optimal models).
+afterwards (e.g., `--optimal-only --projection='$*'` lists the update functions of optimal models). Note that every enumerated
+solution usually requires a full optimization run, so enumerating many solutions under `enforced` soft constraints can be slow; a limit,
+`--optimal-only`, or `%soft` keeps it manageable.
 
 **Perturbations.** Projecting onto a perturbed variable or regulation enumerates its inferred value and, for a
 candidate, whether it is perturbed. The value of an unperturbed candidate and a declared constant value are never
