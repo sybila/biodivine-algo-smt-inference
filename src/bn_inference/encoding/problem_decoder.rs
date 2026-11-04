@@ -4,10 +4,13 @@ use crate::smt_solver::Solver;
 use crate::smt_solver::extensions::monotonicity::{
     MonotonicityExtension, monotonicity_extension_from_solver,
 };
-use crate::smt_solver::utils::{IntFunction, extract_function_points_batch};
+use crate::smt_solver::utils::{
+    FunctionApplications, IntFunction, collect_function_applications, decode_point_function,
+};
 
 use anyhow::anyhow;
 use biodivine_lib_param_bn::{BooleanNetwork, FnUpdate, Regulation, RegulatoryGraph, VariableId};
+use linked_hash_set::LinkedHashSet;
 use std::collections::BTreeMap;
 use z3::Model;
 use z3::ast::Bool;
@@ -143,14 +146,15 @@ impl ProblemEncoder {
                 ),
             })
             .collect::<Result<Vec<_>, anyhow::Error>>()?;
-        let declaration_refs = declarations
-            .iter()
-            .map(|(_, declaration)| *declaration)
-            .collect::<Vec<_>>();
 
-        // Extract plain function points from the solver assertions for all uninterpreted functions.
-        let mut decoded_uninterpreted =
-            extract_function_points_batch(solver.enforced_constraints(), &declaration_refs, model)?;
+        // Collect the applications of all requested functions in one pass over the assertions.
+        let mut applications = declarations
+            .iter()
+            .map(|(_, declaration)| (declaration.name(), LinkedHashSet::new()))
+            .collect::<FunctionApplications>();
+        for assertion in solver.enforced_constraints() {
+            collect_function_applications(assertion, &mut applications);
+        }
 
         let monotonicity = monotonicity_extension(solver);
         let mut decoded = BTreeMap::new();
@@ -158,15 +162,16 @@ impl ProblemEncoder {
             if decoded.contains_key(&variable) {
                 continue; // `variables` can contain duplicates.
             }
-            let mut point_function = decoded_uninterpreted
-                .remove(&declaration.name())
-                .expect("Correctness violation: Requested function must be extracted.");
-            // Extend the function points with monotonicity information.
-            extend_point_function_with_monotonicity(
-                &mut point_function,
-                &declaration.name(),
-                monotonicity,
-            );
+            let name = declaration.name();
+
+            // Decode the function points, then extend them according to the monotonicity.
+            let mut point_function =
+                decode_point_function(declaration, &applications[&name], model)?;
+            if let Some(function_monotonicity) = monotonicity
+                .and_then(|ext| ext.monotonicity_registry().function_monotonicity(&name))
+            {
+                point_function.relax_monotone_arguments(function_monotonicity.monotone_arguments());
+            }
             // Apply final post-processing (clamping and deduplication).
             self.finalize_int_function(variable, &mut point_function);
             decoded.insert(variable, point_function);
@@ -316,21 +321,4 @@ fn eval_bool(formula: &Bool, model: &Model) -> bool {
         .eval(formula, true)
         .and_then(|it| it.as_bool())
         .expect("Correctness violation: Formula does not evaluate to a Boolean.")
-}
-
-/// Extend the given function points according to the monotonicity.
-fn extend_point_function_with_monotonicity(
-    point_function: &mut IntFunction,
-    fn_name: &str,
-    monotonicity: Option<&dyn MonotonicityExtension>,
-) {
-    // The extracted points are equalities. If an argument is monotone, rewrite
-    // `x = v` as `x >= v` (positive) or `x <= v` (negative).
-    if let Some(fn_mono) =
-        monotonicity.and_then(|ext| ext.monotonicity_registry().function_monotonicity(fn_name))
-    {
-        for (i, polarity) in fn_mono.monotone_arguments() {
-            point_function.relax_monotone_argument(*i, *polarity);
-        }
-    }
 }

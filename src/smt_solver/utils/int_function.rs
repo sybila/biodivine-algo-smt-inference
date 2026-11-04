@@ -86,6 +86,15 @@ impl IntFunction {
         }
     }
 
+    /// Apply [`Self::relax_monotone_argument`] to every argument in `monotone_arguments`, so
+    /// that a function decoded from points is also defined on the points its monotonicity
+    /// implies. Same restrictions apply as for [`Self::relax_monotone_argument`].
+    pub fn relax_monotone_arguments(&mut self, monotone_arguments: &BTreeMap<usize, Monotonicity>) {
+        for (arg_index, monotonicity) in monotone_arguments {
+            self.relax_monotone_argument(*arg_index, *monotonicity);
+        }
+    }
+
     /// Convert this [`IntFunction`] to [`FnUpdate`] assuming all arguments and output of this
     /// function is Boolean.
     pub fn as_update_function(&self, args: &[VariableId]) -> Result<FnUpdate, anyhow::Error> {
