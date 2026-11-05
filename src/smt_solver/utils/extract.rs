@@ -123,13 +123,14 @@ pub type FunctionApplications = BTreeMap<String, LinkedHashSet<Dynamic>>;
 /// This can scan a whole list of assertions at once (call it for each of them), or collect
 /// applications incrementally as assertions arrive.
 ///
-// TODO: A syntactic occurrence is not always a point this `model` depends on.
+// TODO: A syntactic occurrence is not always a point the decoded model depends on.
 //       Dead `ite` branches of candidate perturbations, otherwise unconstrained state or
 //       perturbation atoms, unsatisfied soft constraints, and extension lemmas/bounds can
-//       mention `f` without pinning it, so decode can print an arbitrary completion.
-//       Substituting the candidate perturbation selectors and simplifying would help for
-//       explicit `ite`s, but is not a general relevance test. See also the note on
-//       `ProblemEncoder::state_atoms`.
+//       mention `f` without pinning it, so [`decode_point_function`] can print an arbitrary
+//       completion. A relevance filter needs the model, so it belongs between collecting and
+//       decoding, not here. Substituting the candidate perturbation selectors and simplifying
+//       would help for explicit `ite`s, but is not a general relevance test. See also the note
+//       on `ProblemEncoder::state_atoms`.
 pub fn collect_function_applications(formula: &Bool, applications: &mut FunctionApplications) {
     for application in extract_function_applications(formula) {
         if let Some(collected) = applications.get_mut(&application.decl().name()) {

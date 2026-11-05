@@ -3,6 +3,7 @@ use z3::SortKind;
 
 mod extract;
 mod int_function;
+mod rewrite;
 mod typed_ast;
 
 pub use extract::{
@@ -11,6 +12,7 @@ pub use extract::{
     extract_specific_function_applications, model_eval_int_function,
 };
 pub use int_function::{CmpOp, IntAtom, IntFunction};
+pub use rewrite::specialize_formula;
 pub use typed_ast::{AstType, MapDynAst, TypedAst};
 
 /// Polarity of a monotone function argument.

@@ -1,11 +1,12 @@
 use self::CmpOp::{EQ, GE, LE};
 use super::Monotonicity::{self, Negative, Positive};
-use super::typed_ast::AstType;
+use super::typed_ast::{AstType, TypedAst};
 use biodivine_lib_bdd::{Bdd, BddPartialValuation, BddVariable, BddVariableSet};
 use biodivine_lib_param_bn::{BinaryOp, FnUpdate, VariableId};
 use itertools::Itertools;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::{Display, Formatter};
+use z3::ast::{Bool, Int};
 
 /// A simple struct that represents an "integer function" by listing a disjunction
 /// of terms for each output level. Note that the lists of terms are not necessarily exclusive
@@ -92,6 +93,40 @@ impl IntFunction {
     pub fn relax_monotone_arguments(&mut self, monotone_arguments: &BTreeMap<usize, Monotonicity>) {
         for (arg_index, monotonicity) in monotone_arguments {
             self.relax_monotone_argument(*arg_index, *monotonicity);
+        }
+    }
+
+    /// This function applied to `args` as an SMT expression: the highest output level with a
+    /// matching clause, else `0` / `false` (the semantics of [`Self::rules`]). Used to put a
+    /// decoded candidate function into a formula (see [`crate::smt_solver::utils::specialize_formula`]).
+    /// Level-0 terms do not change the value, so the function need not be finalized first.
+    ///
+    /// # Panics
+    ///
+    /// `args` must match the argument types of the signature.
+    pub fn to_typed_ast(&self, args: &[TypedAst]) -> TypedAst {
+        assert_eq!(
+            args.len(),
+            self.signature.0.len(),
+            "Precondition violation: Wrong number of arguments."
+        );
+        let condition = |clauses: &Vec<Vec<IntAtom>>| {
+            let clauses = clauses
+                .iter()
+                .map(|clause| Bool::and(&Vec::from_iter(clause.iter().map(|it| it.to_bool(args)))))
+                .collect::<Vec<_>>();
+            Bool::or(&clauses)
+        };
+        let levels = self.terms.iter().filter(|(level, _)| **level > 0);
+        match self.signature.1 {
+            // True iff some clause of a non-zero level matches.
+            AstType::Bool => Bool::or(&Vec::from_iter(levels.map(|(_, it)| condition(it)))).into(),
+            // An `ite` chain built from the lowest level, so the highest level is checked first.
+            AstType::Int => levels
+                .fold(Int::from_u64(0), |value, (level, clauses)| {
+                    condition(clauses).ite(&Int::from_u64(u64::from(*level)), &value)
+                })
+                .into(),
         }
     }
 
@@ -316,6 +351,33 @@ impl IntAtom {
             arg_index,
             op: GE,
             val,
+        }
+    }
+
+    /// This atom as a formula over the arguments `args` (for [`IntFunction::to_typed_ast`]).
+    /// A `Bool` argument is read as `0` / `1`, e.g., `x >= 1` is `x` and `x <= 1` is `true`.
+    fn to_bool(self, args: &[TypedAst]) -> Bool {
+        let value = Int::from_u64(u64::from(self.val));
+        match &args[self.arg_index] {
+            TypedAst::Int(arg) => match self.op {
+                LE => arg.le(&value),
+                GE => arg.ge(&value),
+                EQ => arg.eq(&value),
+            },
+            TypedAst::Bool(arg) => {
+                // The values of `arg` (`0`, `1`) that satisfy the atom.
+                let (zero, one) = match self.op {
+                    LE => (true, self.val >= 1),
+                    GE => (self.val == 0, self.val <= 1),
+                    EQ => (self.val == 0, self.val == 1),
+                };
+                match (zero, one) {
+                    (true, true) => Bool::from_bool(true),
+                    (false, true) => arg.clone(),
+                    (true, false) => arg.not(),
+                    (false, false) => Bool::from_bool(false),
+                }
+            }
         }
     }
 
