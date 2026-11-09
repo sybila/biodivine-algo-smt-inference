@@ -4,6 +4,9 @@ use biodivine_algo_smt_inference::bn_inference::constraints::{
 use biodivine_algo_smt_inference::bn_inference::{
     BlockingAtom, EnumerationOptions, InferenceProblem, ProblemEncoder,
 };
+use biodivine_algo_smt_inference::smt_solver::extensions::all_fixed_points_cegar::{
+    AllFixedPointsCegarExtension, DEFAULT_MAX_CEX_PER_PROP_PER_ROUND,
+};
 use biodivine_algo_smt_inference::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use biodivine_algo_smt_inference::smt_solver::extensions::projection_enumeration::PointBlockingStrategy;
 use biodivine_algo_smt_inference::smt_solver::{SoftConstraintStrategy, Solver};
@@ -25,12 +28,21 @@ fn parse_blocking_atom(input: &str) -> Result<BlockingAtom, String> {
     BlockingAtom::from_str(input).map_err(|err| err.to_string())
 }
 
-fn parse_solution_count(input: &str) -> Result<usize, String> {
+/// Parse a count of `what` that must be at least 1.
+fn parse_positive_count(input: &str, what: &str) -> Result<usize, String> {
     let count = input.parse::<usize>().map_err(|err| err.to_string())?;
     if count == 0 {
-        return Err("the number of solutions must be at least 1".to_string());
+        return Err(format!("the number of {what} must be at least 1"));
     }
     Ok(count)
+}
+
+fn parse_solution_count(input: &str) -> Result<usize, String> {
+    parse_positive_count(input, "solutions")
+}
+
+fn parse_cex_per_prop_per_round(input: &str) -> Result<usize, String> {
+    parse_positive_count(input, "counterexamples per property and round")
 }
 
 #[derive(Parser)]
@@ -127,6 +139,12 @@ struct Arguments {
     /// one) and stop afterwards. Requires `--soft-constraint-strategy=enforced`.
     #[clap(long, default_value = "false")]
     optimal_only: bool,
+
+    /// The maximum number of counterexamples (at least 1) found in one CEGAR round, per each CEGAR-solved
+    /// property (such as `all_fixed_points`). Each counterexample adds one lemma to the main solver; the total
+    /// over all rounds is not limited.
+    #[clap(long, default_value_t = DEFAULT_MAX_CEX_PER_PROP_PER_ROUND, value_parser = parse_cex_per_prop_per_round)]
+    cegar_max_cex_per_prop_per_round: usize,
 }
 
 fn soft_constraint_strategy(soft_constraint_strategy: &str) -> SoftConstraintStrategy {
@@ -483,6 +501,9 @@ fn main() -> Result<(), anyhow::Error> {
         optimal_only: args.optimal_only,
     });
     let mut solver = encoder.into_solver(soft_strategy, enumeration.as_ref())?;
+    if let Some(all_fixed_points) = solver.find_extension_mut::<AllFixedPointsCegarExtension>() {
+        all_fixed_points.set_max_cex_per_prop_per_round(args.cegar_max_cex_per_prop_per_round);
+    }
     let encoder = Rc::new(encoder);
 
     // The number of the solution being optimized, and of its intermediate models so far.

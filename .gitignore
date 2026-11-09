@@ -42,3 +42,5 @@ venv/
 env/
 .env/
 **/__pycache__/
+
+CLAUDE.md

@@ -1,3 +1,6 @@
+mod all_fixed_points;
+pub use all_fixed_points::{AFP_COUNTEREXAMPLE_STATE, AllFixedPoints};
+
 mod state_is_fixed_point;
 pub use state_is_fixed_point::StateIsFixedPoint;
 

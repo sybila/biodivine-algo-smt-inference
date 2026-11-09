@@ -3,13 +3,14 @@ use crate::bn_inference::constraints::{
 };
 use crate::bn_inference::integration_tests::{
     for_each_monotonicity_encoding, prepare_solver_for_enumeration, prepare_solver_for_exact,
+    problem_from_aeon,
 };
 use crate::bn_inference::{
     BlockingAtom, InferenceProblem, PerturbationEntry, PerturbationValue, PerturbedElement,
     ProblemEncoder,
 };
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
-use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation, RegulatoryGraph};
+use biodivine_lib_param_bn::RegulatoryGraph;
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
@@ -20,15 +21,6 @@ b -?? a
 a -?? b
 b -?? b
 "#;
-
-/// Build a Boolean problem from an annotated `.aeon` string.
-fn problem_from_aeon(model: &str) -> Result<InferenceProblem, anyhow::Error> {
-    let psbn = BooleanNetwork::try_from(model).map_err(anyhow::Error::msg)?;
-    let annotation = ModelAnnotation::from_model_string(model);
-    let mut problem = InferenceProblem::from_partially_specified_network(&psbn)?;
-    problem.initialize_constraints(&psbn, &annotation)?;
-    Ok(problem)
-}
 
 /// Enumerate every model unique in `projection`, decoding `perturbation` from each.
 fn enumerate_values(

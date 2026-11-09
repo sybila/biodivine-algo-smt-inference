@@ -1,6 +1,7 @@
 use crate::bn_inference::constraints::{
-    ConstraintStrings, RawConstraint, RegulatorIsEssential, RegulatorIsMonotone, SoftConstraint,
-    StateComparison, StateIsFixedPoint, ValueComparison, check_perturbation_exists, sorted_map,
+    AllFixedPoints, ConstraintStrings, RawConstraint, RegulatorIsEssential, RegulatorIsMonotone,
+    SoftConstraint, StateComparison, StateIsFixedPoint, ValueComparison, check_perturbation_exists,
+    sorted_map,
 };
 use crate::bn_inference::{
     DynInferenceConstraint, InferenceConstraint, PerturbationEntry, PerturbationMode,
@@ -581,6 +582,10 @@ impl InferenceProblem {
             self.assert_constraint(c)?;
         }
 
+        for c in AllFixedPoints::read_from(psbn, annotation, false)? {
+            self.assert_constraint(c)?;
+        }
+
         self.assert_perturbed_annotations(psbn, annotation, false)?;
 
         Ok(())
@@ -753,7 +758,7 @@ impl InferenceProblem {
         Ok(result)
     }
 
-    /// Read `state` comparison, fixed-point, and value-comparison constraints under each
+    /// Read `state` comparison, fixed-point, value-comparison, and `all_fixed_points` constraints under each
     /// `perturbed / <name>` child and assert them in that perturbation context.
     fn assert_perturbed_annotations(
         &mut self,
@@ -777,6 +782,9 @@ impl InferenceProblem {
             }
             for (c, meta) in ValueComparison::read_from(psbn, annotation)? {
                 self.assert_parsed_constraint(perturbation.as_str(), c, meta, with_weights)?;
+            }
+            for c in AllFixedPoints::read_from(psbn, annotation, with_weights)? {
+                self.assert_perturbed_constraint(perturbation.as_str(), c)?;
             }
         }
         Ok(())
@@ -849,6 +857,10 @@ impl InferenceProblem {
 
         for (c, meta) in ValueComparison::read_from(psbn, annotation)? {
             self.assert_dyn_constraint(SoftConstraint::wrap_if_soft(c, meta)?)?;
+        }
+
+        for c in AllFixedPoints::read_from(psbn, annotation, true)? {
+            self.assert_constraint(c)?;
         }
 
         self.assert_perturbed_annotations(psbn, annotation, true)?;

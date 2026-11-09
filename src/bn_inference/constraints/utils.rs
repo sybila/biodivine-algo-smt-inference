@@ -19,6 +19,9 @@ impl ConstraintStrings {
     pub const MAY: &str = "may";
     pub const VARIABLE: &str = "variable";
     pub const REGULATION: &str = "regulation";
+    pub const ALL_FIXED_POINTS: &str = "all_fixed_points";
+    pub const WHEN: &str = "when";
+    pub const THEN: &str = "then";
 
     pub const EQUAL: &str = "equal";
     pub const NOT_EQUAL: &str = "not_equal";

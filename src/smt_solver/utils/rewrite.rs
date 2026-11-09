@@ -111,7 +111,7 @@ pub fn specialize_formula(
 #[cfg(test)]
 mod test {
     use super::{rewrite_applications, specialize_formula};
-    use crate::smt_solver::utils::{AstType, CmpOp, IntAtom, IntFunction};
+    use crate::smt_solver::utils::{AstType, IntAtom, IntFunction};
     use std::collections::BTreeMap;
     use z3::ast::{Ast, Bool, Dynamic, Int};
     use z3::{FuncDecl, SatResult, Sort};
@@ -173,22 +173,7 @@ mod test {
         Ok(())
     }
 
-    /// Reference semantics: the highest level with a matching clause, else `0`.
-    fn evaluate(function: &IntFunction, point: &[u32]) -> u32 {
-        let matches = |atom: &IntAtom| match atom.op {
-            CmpOp::LE => point[atom.arg_index] <= atom.val,
-            CmpOp::GE => point[atom.arg_index] >= atom.val,
-            CmpOp::EQ => point[atom.arg_index] == atom.val,
-        };
-        function
-            .terms
-            .iter()
-            .rev()
-            .find(|(_, clauses)| clauses.iter().any(|clause| clause.iter().all(matches)))
-            .map_or(0, |(level, _)| *level)
-    }
-
-    // `to_typed_ast` agrees with the reference semantics on every point, for an `Int` output
+    // `to_typed_ast` agrees with `IntFunction::evaluate` on every point, for an `Int` output
     // over a Boolean and an `Int` argument, including overlapping levels, an empty
     // (tautological) clause, and explicit level-0 terms.
     #[test]
@@ -210,7 +195,7 @@ mod test {
                 for b in 0..=2 {
                     let args = [AstType::Bool.new_value(a), AstType::Int.new_value(b)];
                     let value = Dynamic::from(function.to_typed_ast(&args)).simplify();
-                    let expected = u64::from(evaluate(&function, &[a, b]));
+                    let expected = u64::from(function.evaluate(&[a, b]));
                     assert_eq!(value.as_int().and_then(|it| it.as_u64()), Some(expected));
                 }
             }

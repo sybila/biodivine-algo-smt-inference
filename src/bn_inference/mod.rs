@@ -6,6 +6,7 @@ pub use perturbation::{PerturbationEntry, PerturbationMode, PerturbationValue, P
 
 pub(crate) mod encoding;
 pub use encoding::Encoder;
+pub use encoding::FreshStatesEncoder;
 pub use encoding::PerturbationEncoder;
 pub use encoding::ProblemEncoder;
 

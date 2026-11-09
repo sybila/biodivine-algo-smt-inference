@@ -272,3 +272,24 @@ fn run_inference_rejects_soft_enumeration_without_optimization() {
             .stderr(contains("requires the `enforced` soft constraint strategy"));
     }
 }
+
+#[test]
+fn run_inference_all_fixed_points() {
+    // Fully specified networks: the property folds to a constant, so these check the
+    // parsing and the CLI end to end. `perturbed-sat` checks a perturbed property.
+    for (model, expected) in [
+        ("all-fixed-points-sat", "1\n"),
+        ("all-fixed-points-unsat", "0\n"),
+        ("all-fixed-points-perturbed-sat", "1\n"),
+        // Uninterpreted functions and a knockout: needs CEGAR refinement.
+        ("all-fixed-points-perturbed-inferred", "1\n"),
+    ] {
+        Command::cargo_bin("solver_prototype")
+            .unwrap()
+            .arg(format!("data/example_simple/{model}.aeon"))
+            .arg("--cegar-max-cex-per-prop-per-round=1")
+            .assert()
+            .success()
+            .stdout(ends_with(expected));
+    }
+}

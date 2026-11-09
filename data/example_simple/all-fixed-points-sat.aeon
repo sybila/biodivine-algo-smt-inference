@@ -1,0 +1,11 @@
+# Fully specified identity network with fixed points `00` and `11`.
+# Every fixed point with `a=1` also has `b=1`.
+
+a ->? a
+a ->? b
+
+$a: a
+$b: a
+
+#! all_fixed_points : a_on : when : equal : `a` : `1` :
+#! all_fixed_points : a_on : then : equal : `b` : `1` :

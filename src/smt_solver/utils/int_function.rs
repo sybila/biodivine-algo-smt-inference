@@ -90,10 +90,32 @@ impl IntFunction {
     /// Apply [`Self::relax_monotone_argument`] to every argument in `monotone_arguments`, so
     /// that a function decoded from points is also defined on the points its monotonicity
     /// implies. Same restrictions apply as for [`Self::relax_monotone_argument`].
+    ///
+    /// **The decoded points must be monotone**, otherwise the highest matching level wins and
+    /// the function disagrees with the model: e.g. `f(0) = 1`, `f(1) = 0` with a positive
+    /// argument relax to `1 <- x >= 0`, `0 <- x >= 1`, which decodes `f(1) = 1`. Eager and
+    /// quantified monotonicity ensure monotone points before solving, lazy monotonicity only in
+    /// its `post_check`. So decode after all post-checks (as the CLI does), or from an extension
+    /// that runs after lazy monotonicity (as CEGAR extensions do).
     pub fn relax_monotone_arguments(&mut self, monotone_arguments: &BTreeMap<usize, Monotonicity>) {
         for (arg_index, monotonicity) in monotone_arguments {
             self.relax_monotone_argument(*arg_index, *monotonicity);
         }
+    }
+
+    /// The value of this function at the point `args`: the highest output level with a matching
+    /// clause, else `0` (the semantics of [`Self::rules`] and [`Self::to_typed_ast`]).
+    pub fn evaluate(&self, args: &[u32]) -> u32 {
+        let matches = |atom: &IntAtom| match atom.op {
+            LE => args[atom.arg_index] <= atom.val,
+            GE => args[atom.arg_index] >= atom.val,
+            EQ => args[atom.arg_index] == atom.val,
+        };
+        self.terms
+            .iter()
+            .rev()
+            .find(|(_, clauses)| clauses.iter().any(|clause| clause.iter().all(matches)))
+            .map_or(0, |(level, _)| *level)
     }
 
     /// This function applied to `args` as an SMT expression: the highest output level with a

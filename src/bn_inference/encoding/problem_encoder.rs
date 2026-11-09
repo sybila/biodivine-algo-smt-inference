@@ -1,24 +1,26 @@
 use super::{Encoder, PerturbationEncoder, PerturbationSymbol, ProblemEncoder, SidecarChecks};
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{
-    RegulatorIsEssential, RegulatorIsMonotone, SoftConstraint, ValueComparison,
+    AllFixedPoints, RegulatorIsEssential, RegulatorIsMonotone, SoftConstraint, ValueComparison,
 };
 use crate::bn_inference::{
     EnumerationOptions, InferenceProblem, PerturbationMode, PerturbationValue, PerturbedElement,
 };
+use crate::smt_solver::DynSolverExtension;
+use crate::smt_solver::extensions::all_fixed_points_cegar::AllFixedPointsCegarExtension;
 use crate::smt_solver::extensions::bounded_int::BoundedIntExtension;
 use crate::smt_solver::extensions::monotonicity::{
-    MonotonicityEncoding, build_monotonicity_extension,
+    MonotonicityEncoding, MonotonicityExtension, build_monotonicity_extension,
 };
-use crate::smt_solver::utils::{MapDynAst, TypedAst};
+use crate::smt_solver::utils::{MapDynAst, Monotonicity, TypedAst};
 use crate::smt_solver::{SoftConstraintStrategy, Solver};
 
 use anyhow::bail;
 use biodivine_lib_param_bn::VariableId;
 use log::info;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use z3::AstKind;
 use z3::ast::{Bool, Int};
+use z3::{AstKind, FuncDecl};
 
 impl Encoder for ProblemEncoder {
     fn problem(&self) -> &InferenceProblem {
@@ -197,11 +199,15 @@ impl ProblemEncoder {
             }
         }
 
-        // Configure sidecar queries for fully specified monotonicity/essentiality constraints.
+        // Configure sidecar queries for fully specified monotonicity/essentiality constraints,
+        // and build the templates of `all_fixed_points` properties (through the encoder of their
+        // perturbation, one per perturbation).
         // TODO: New constraint types that need pre-registration must be added here.
 
         let mut sidecars = Vec::new();
-        for (constraint, _) in encoder.problem.constraints() {
+        let mut all_fixed_points = Vec::new();
+        let mut perturbation_encoders = BTreeMap::new();
+        for (constraint, perturbation) in encoder.problem.constraints() {
             constraint.validate(&encoder.problem)?;
 
             // TODO: New constraint types that need pre-registration must be added here.
@@ -233,11 +239,66 @@ impl ProblemEncoder {
                     c.declare_auxiliary_ints(&encoder, &mut bounded_int_ext)?;
                 }
             }
+            if let Some(c) = constraint.downcast_ref::<AllFixedPoints>() {
+                // The templates go to the CEGAR extension, built after this loop.
+                let property = match perturbation {
+                    Some(name) => {
+                        let perturbation_encoder = perturbation_encoders
+                            .entry(name.as_str())
+                            .or_insert_with(|| encoder.perturbation_encoder(name));
+                        c.mk_property(&*perturbation_encoder, Some(name))?
+                    }
+                    None => c.mk_property(&encoder, None)?,
+                };
+                all_fixed_points.push(property);
+            }
         }
 
-        encoder.extensions = Some(vec![Box::new(bounded_int_ext), monotonicity]);
+        // Last: the CEGAR extension must come after lazy (post-check) extensions, such as lazy
+        // monotonicity (see `AllFixedPointsCegarExtension`). It is built after the loop, when all
+        // monotonicity is registered.
+        let cegar = (!all_fixed_points.is_empty()).then(|| {
+            let functions =
+                encoder.uninterpreted_functions_with_monotonicity(monotonicity.as_ref());
+            AllFixedPointsCegarExtension::new(functions, all_fixed_points)
+        });
+
+        let mut extensions: Vec<DynSolverExtension> = vec![Box::new(bounded_int_ext), monotonicity];
+        extensions.extend(cegar.map(|it| Box::new(it) as DynSolverExtension));
+        encoder.extensions = Some(extensions);
         encoder.sidecars = SidecarChecks::Pending(sidecars);
         Ok(encoder)
+    }
+
+    /// The uninterpreted update functions with their registered monotone arguments, for an
+    /// extension that decodes candidates like the CLI does (call it after all monotonicity is
+    /// registered).
+    ///
+    // TODO: This is a temporary solution to copy the uninterpreted functions with their registered
+    //       monotone arguments before this becomes tracked centrally.
+    fn uninterpreted_functions_with_monotonicity(
+        &self,
+        monotonicity: &dyn MonotonicityExtension,
+    ) -> Vec<(FuncDecl, BTreeMap<usize, Monotonicity>)> {
+        // `FuncDecl` cannot be cloned, but the declaration of an update function is
+        // deterministic, so we can rebuild an equivalent one.
+        self.problem
+            .variables()
+            .filter_map(|variable| {
+                match UpdateFunctionDefinition::from_variable_data(&self.problem, variable) {
+                    UpdateFunctionDefinition::Uninterpreted(declaration) => Some(declaration),
+                    UpdateFunctionDefinition::FullySpecified(_) => None,
+                }
+            })
+            .map(|declaration| {
+                let monotone_arguments = monotonicity
+                    .monotonicity_registry()
+                    .function_monotonicity(&declaration.name())
+                    .map(|it| it.monotone_arguments().clone())
+                    .unwrap_or_default();
+                (declaration, monotone_arguments)
+            })
+            .collect()
     }
 
     /// Run queued sidecar queries as independent Z3 queries. Must be called before constructing
