@@ -1,18 +1,18 @@
+use super::MonotonicityExtension;
 use super::lemma_generation::generate_broken_monotonicity_lemmas;
-use super::{FunctionMonotonicityRegistry, MonotonicityConstraint, MonotonicityExtension};
-use crate::smt_solver::SolverExtension;
 use crate::smt_solver::extensions::FunctionName;
 use crate::smt_solver::utils::{TypedAst, extract_function_applications};
+use crate::smt_solver::{FunctionDataRegistry, SolverExtension};
 
 use linked_hash_set::LinkedHashSet;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use z3::Model;
 use z3::ast::{Ast, Bool};
 
 /// Monotonicity solver extension implementing the instantiated lazy strategy.
 ///
-/// All monotonicity constraints have to be declared using `register_monotonicity` before
-/// any assertion.
+/// Enforces the monotonicity of arguments declared in its [`FunctionDataRegistry`].
 ///
 /// Implements the following `SolverExtension` methods:
 /// - `on_assert`: Collects new occurrences of functions with at least one registered
@@ -23,10 +23,10 @@ use z3::ast::{Ast, Bool};
 /// TODO: There is currently no "reinitialization" for this solver extension (as we had
 ///       before with the `force_lazy_reinitialization` flag in the `InstantiatedMonotoneSolver`).
 ///       This should probably be added to the `Solver` struct directly but let's see.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct InstantiatedLazyMonotonicity {
-    /// Responsible for storing and managing the function monotonicity specifications.
-    registry: FunctionMonotonicityRegistry,
+    /// The functions with their monotone arguments.
+    function_data: Rc<FunctionDataRegistry>,
     /// Collected occurrences of functions with at least one registered monotonic argument.
     occurrences: BTreeMap<FunctionName, LinkedHashSet<TypedAst>>,
     /// Monotonicity lemmas already asserted for a given function.
@@ -34,27 +34,23 @@ pub struct InstantiatedLazyMonotonicity {
     asserted_lemmas: BTreeMap<FunctionName, LinkedHashSet<Bool>>,
 }
 
-impl MonotonicityExtension for InstantiatedLazyMonotonicity {
-    fn register_monotonicity(&mut self, constraint: MonotonicityConstraint) -> anyhow::Result<()> {
-        self.registry.register(constraint)
-    }
-
-    fn monotonicity_registry(&self) -> &FunctionMonotonicityRegistry {
-        &self.registry
+impl InstantiatedLazyMonotonicity {
+    pub fn new(function_data: Rc<FunctionDataRegistry>) -> Self {
+        InstantiatedLazyMonotonicity {
+            function_data,
+            occurrences: BTreeMap::new(),
+            asserted_lemmas: BTreeMap::new(),
+        }
     }
 }
 
+impl MonotonicityExtension for InstantiatedLazyMonotonicity {}
+
 impl SolverExtension for InstantiatedLazyMonotonicity {
     fn on_assert(&mut self, formula: &Bool) -> anyhow::Result<()> {
-        // Lock registrations: monotonicity must be declared before the first assertion.
-        // TODO: Maybe we can freeze later (at the first pre-check) or per-function?
-        //       However, we need to be careful not to redundantly collect occurences of functions
-        //       without monotonicity declarations.
-        self.registry.freeze();
-
         for app in extract_function_applications(formula) {
             let name = app.decl().name();
-            if !self.registry.contains(&name) {
+            if !self.function_data.has_monotone_arguments(&name) {
                 // Skip occurrences of functions that are not registered for monotonicity.
                 continue;
             }
@@ -83,7 +79,7 @@ impl SolverExtension for InstantiatedLazyMonotonicity {
     fn post_check(&mut self, model: &Model) -> anyhow::Result<Vec<Bool>> {
         let mut lemmas = Vec::new();
         // For each function, return list of broken monotonicity lemmas
-        for fn_info in self.registry.function_data() {
+        for fn_info in self.function_data.monotone_functions() {
             let name = fn_info.name();
             if let Some(occurrences) = self.occurrences.get(name) {
                 let new_lemmas = generate_broken_monotonicity_lemmas(fn_info, model, occurrences);
@@ -102,16 +98,15 @@ impl SolverExtension for InstantiatedLazyMonotonicity {
 
 #[cfg(test)]
 mod test {
-    use super::InstantiatedLazyMonotonicity;
-    use crate::smt_solver::extensions::monotonicity::test_setup;
+    use crate::smt_solver::extensions::monotonicity::{MonotonicityEncoding, test_setup};
 
     #[test]
     fn test_simple_sat() -> anyhow::Result<()> {
-        test_setup::assert_simple_sat::<InstantiatedLazyMonotonicity>()
+        test_setup::assert_simple_sat(MonotonicityEncoding::InstantiatedLazy)
     }
 
     #[test]
     fn test_simple_not_sat() -> anyhow::Result<()> {
-        test_setup::assert_simple_not_sat::<InstantiatedLazyMonotonicity>()
+        test_setup::assert_simple_not_sat(MonotonicityEncoding::InstantiatedLazy)
     }
 }

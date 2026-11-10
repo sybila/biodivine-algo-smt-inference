@@ -1,4 +1,5 @@
-use crate::smt_solver::extensions::monotonicity::{FunctionMonotonicity, Monotonicity};
+use crate::smt_solver::FunctionData;
+use crate::smt_solver::extensions::monotonicity::Monotonicity;
 use crate::smt_solver::utils::{TypedAst, model_eval_int_function};
 use linked_hash_set::LinkedHashSet;
 use log::debug;
@@ -7,9 +8,9 @@ use z3::Model;
 use z3::ast::Bool;
 
 /// Make a lemma which states that for the two applications of this function,
-/// the argument monotonicity properties stored in this [`FunctionMonotonicity`] must hold.
+/// the argument monotonicity properties stored in this [`FunctionData`] must hold.
 pub fn mk_monotonicity_lemma(
-    fn_data: &FunctionMonotonicity,
+    fn_data: &FunctionData,
     app1: &TypedAst,
     app2: &TypedAst,
 ) -> Option<Bool> {
@@ -19,7 +20,7 @@ pub fn mk_monotonicity_lemma(
         app1.as_dyn_ref().decl().name(),
         app2.as_dyn_ref().decl().name()
     );
-    assert_eq!(app1.as_dyn_ref().decl().name(), fn_data.name);
+    assert_eq!(app1.as_dyn_ref().decl().name(), fn_data.name());
 
     let app1_args = app1
         .typed_children()
@@ -34,7 +35,7 @@ pub fn mk_monotonicity_lemma(
         .enumerate()
         .filter(|(_, (arg1, arg2))| *arg1 != *arg2)
         .map(|(i, (arg1, arg2))| {
-            match fn_data.monotone_arguments.get(&i) {
+            match fn_data.monotone_arguments().get(&i) {
                 Some(Monotonicity::Positive) => arg1.le(&arg2), // arg1 <= arg2
                 Some(Monotonicity::Negative) => arg2.le(&arg1), // arg1 >= arg2
                 None => arg1.eq(&arg2),                         // arg1 == arg2
@@ -58,9 +59,9 @@ pub fn mk_monotonicity_lemma(
 /// input monotonicity. The method also returns false if the vectors are incomparable.
 ///
 /// The method uses information about argument monotonicity stored
-/// in this [`FunctionMonotonicity`].
-fn is_greater_input_vector(fn_data: &FunctionMonotonicity, left: &[u32], right: &[u32]) -> bool {
-    for i in 0..fn_data.symbol.arity() {
+/// in this [`FunctionData`].
+fn is_greater_input_vector(fn_data: &FunctionData, left: &[u32], right: &[u32]) -> bool {
+    for i in 0..fn_data.symbol().arity() {
         let left_arg = left[i];
         let right_arg = right[i];
         if left_arg == right_arg {
@@ -68,7 +69,7 @@ fn is_greater_input_vector(fn_data: &FunctionMonotonicity, left: &[u32], right: 
             continue;
         }
 
-        match fn_data.monotone_arguments.get(&i) {
+        match fn_data.monotone_arguments().get(&i) {
             None => {
                 // If the input vectors differ in a non-monotonic input, they are
                 // incomparable, therefore, left is not "greater".
@@ -98,7 +99,7 @@ fn is_greater_input_vector(fn_data: &FunctionMonotonicity, left: &[u32], right: 
 /// lazily generate the monotonicity lemmas necessary to prevent these breaking cases
 /// in future models.
 pub fn generate_broken_monotonicity_lemmas(
-    fn_data: &FunctionMonotonicity,
+    fn_data: &FunctionData,
     model: &Model,
     occurrences: &LinkedHashSet<TypedAst>,
 ) -> Vec<Bool> {

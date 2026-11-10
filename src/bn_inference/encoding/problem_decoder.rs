@@ -1,9 +1,6 @@
 use super::{Encoder, ProblemEncoder};
 use crate::bn_inference::{PerturbationValue, PerturbedElement, UpdateFunctionDefinition};
 use crate::smt_solver::Solver;
-use crate::smt_solver::extensions::monotonicity::{
-    MonotonicityExtension, monotonicity_extension_from_solver,
-};
 use crate::smt_solver::utils::{
     FunctionApplications, IntFunction, collect_function_applications, decode_point_function,
 };
@@ -14,16 +11,6 @@ use linked_hash_set::LinkedHashSet;
 use std::collections::BTreeMap;
 use z3::Model;
 use z3::ast::Bool;
-
-/// First registered monotonicity extension of the given [`Solver`], if any.
-///
-/// `dyn SolverExtension` cannot be downcast to `dyn MonotonicityExtension`, so
-/// [`monotonicity_extension_from_solver`] tries each concrete type.
-fn monotonicity_extension(solver: &Solver) -> Option<&dyn MonotonicityExtension> {
-    solver
-        .extensions()
-        .find_map(monotonicity_extension_from_solver)
-}
 
 impl ProblemEncoder {
     /// Extract the valuation of variables in the given state according to the provided Z3 model.
@@ -115,11 +102,11 @@ impl ProblemEncoder {
     /// Apply the shared post-processing for decoded [`IntFunction`] values.
     /// This must be applied after all other post-processing, such as monotonicity extension.
     ///
-    /// This clamps arguments to their variable domains, removes the default output level,
+    /// This clamps arguments to their `argument_domains`, removes the default output level,
     /// and deduplicates clauses.
-    fn finalize_int_function(&self, variable: VariableId, function: &mut IntFunction) {
-        for (i, reg) in self.problem[variable].regulators.iter().enumerate() {
-            function.clamp_argument(i, self.problem[*reg].domain);
+    fn finalize_int_function(function: &mut IntFunction, argument_domains: &[(u32, u32)]) {
+        for (i, domain) in argument_domains.iter().enumerate() {
+            function.clamp_argument(i, *domain);
         }
         function.drop_default_output_level();
         function.remove_duplicates();
@@ -136,10 +123,16 @@ impl ProblemEncoder {
         solver: &Solver,
         model: &Model,
     ) -> Result<BTreeMap<VariableId, IntFunction>, anyhow::Error> {
-        let declarations = variables
+        let functions = variables
             .iter()
             .map(|var| match self.update_function(*var) {
-                UpdateFunctionDefinition::Uninterpreted(declaration) => Ok((*var, declaration)),
+                UpdateFunctionDefinition::Uninterpreted(declaration) => {
+                    let function = self
+                        .function_data
+                        .get(&declaration.name())
+                        .expect("Correctness violation: Uninterpreted function must be declared.");
+                    Ok((*var, function))
+                }
                 UpdateFunctionDefinition::FullySpecified(_) => anyhow::bail!(
                     "Variable `{}` does not have an uninterpreted function.",
                     self.problem[*var].name
@@ -148,32 +141,26 @@ impl ProblemEncoder {
             .collect::<Result<Vec<_>, anyhow::Error>>()?;
 
         // Collect the applications of all requested functions in one pass over the assertions.
-        let mut applications = declarations
+        let mut applications = functions
             .iter()
-            .map(|(_, declaration)| (declaration.name(), LinkedHashSet::new()))
+            .map(|(_, function)| (function.name().to_string(), LinkedHashSet::new()))
             .collect::<FunctionApplications>();
         for assertion in solver.enforced_constraints() {
             collect_function_applications(assertion, &mut applications);
         }
 
-        let monotonicity = monotonicity_extension(solver);
         let mut decoded = BTreeMap::new();
-        for (variable, declaration) in declarations {
+        for (variable, function) in functions {
             if decoded.contains_key(&variable) {
                 continue; // `variables` can contain duplicates.
             }
-            let name = declaration.name();
 
             // Decode the function points, then extend them according to the monotonicity.
             let mut point_function =
-                decode_point_function(declaration, &applications[&name], model)?;
-            if let Some(function_monotonicity) = monotonicity
-                .and_then(|ext| ext.monotonicity_registry().function_monotonicity(&name))
-            {
-                point_function.relax_monotone_arguments(function_monotonicity.monotone_arguments());
-            }
+                decode_point_function(function.symbol(), &applications[function.name()], model)?;
+            point_function.relax_monotone_arguments(function.monotone_arguments());
             // Apply final post-processing (clamping and deduplication).
-            self.finalize_int_function(variable, &mut point_function);
+            Self::finalize_int_function(&mut point_function, function.argument_domains());
             decoded.insert(variable, point_function);
         }
 
@@ -224,7 +211,7 @@ impl ProblemEncoder {
                 .as_fully_specified()
                 .expect("Correctness violation: Function must be fully specified.");
             let mut function = self.fully_specified_int_function(var, expression);
-            self.finalize_int_function(var, &mut function);
+            Self::finalize_int_function(&mut function, &self.problem.regulator_domains(var));
             decoded.insert(var, function);
         }
         Ok(decoded)

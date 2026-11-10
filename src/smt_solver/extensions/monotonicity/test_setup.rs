@@ -1,5 +1,6 @@
-use super::{MonotonicityConstraint, MonotonicityExtension};
-use crate::smt_solver::{SoftConstraintStrategy, Solver};
+use super::{Monotonicity, MonotonicityEncoding, build_monotonicity_extension};
+use crate::smt_solver::{FunctionData, FunctionDataRegistry, SoftConstraintStrategy, Solver};
+use std::rc::Rc;
 use z3::ast::Bool;
 use z3::{FuncDecl, Sort};
 
@@ -8,18 +9,25 @@ fn mk_f() -> FuncDecl {
     FuncDecl::new("f", &[&bool_sort, &bool_sort], &bool_sort)
 }
 
-pub(crate) fn assert_simple_sat<E>() -> anyhow::Result<()>
-where
-    E: MonotonicityExtension + Default + 'static,
-{
+/// A simple test solver with the `encoding` extension and no soft constraints,
+/// where `f` is positive in `x0` and negative in `x1`.
+fn mk_simple_test_solver(encoding: MonotonicityEncoding) -> anyhow::Result<Solver> {
+    let mut f = FunctionData::new(mk_f(), vec![(0, 1), (0, 1)], (0, 1))?;
+    f.set_monotonicity(0, Monotonicity::Positive)?;
+    f.set_monotonicity(1, Monotonicity::Negative)?;
+
+    let mut functions = FunctionDataRegistry::default();
+    functions.declare(f)?;
+
+    let extension = build_monotonicity_extension(encoding, Rc::new(functions), true);
+    Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![extension])
+}
+
+pub(crate) fn assert_simple_sat(encoding: MonotonicityEncoding) -> anyhow::Result<()> {
     let tt = Bool::from_bool(true);
     let ff = Bool::from_bool(false);
 
-    let mut extension = E::default();
-    extension.register_monotonicity(MonotonicityConstraint::new(mk_f(), 0, true)?)?;
-    extension.register_monotonicity(MonotonicityConstraint::new(mk_f(), 1, false)?)?;
-
-    let mut solver = Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![Box::new(extension)])?;
+    let mut solver = mk_simple_test_solver(encoding)?;
 
     let f_0_0 = mk_f().apply(&[&ff, &ff]);
     let f_1_1 = mk_f().apply(&[&tt, &tt]);
@@ -31,18 +39,11 @@ where
     Ok(())
 }
 
-pub(crate) fn assert_simple_not_sat<E>() -> anyhow::Result<()>
-where
-    E: MonotonicityExtension + Default + 'static,
-{
+pub(crate) fn assert_simple_not_sat(encoding: MonotonicityEncoding) -> anyhow::Result<()> {
     let tt = Bool::from_bool(true);
     let ff = Bool::from_bool(false);
 
-    let mut extension = E::default();
-    extension.register_monotonicity(MonotonicityConstraint::new(mk_f(), 0, true)?)?;
-    extension.register_monotonicity(MonotonicityConstraint::new(mk_f(), 1, false)?)?;
-
-    let mut solver = Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![Box::new(extension)])?;
+    let mut solver = mk_simple_test_solver(encoding)?;
 
     let f_0_0 = mk_f().apply(&[&ff, &ff]);
     let f_1_0 = mk_f().apply(&[&tt, &ff]);

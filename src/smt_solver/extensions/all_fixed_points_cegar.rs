@@ -8,17 +8,18 @@
 //! last.
 
 use crate::smt_solver::utils::{
-    FunctionApplications, IntFunction, Monotonicity, TypedAst, collect_function_applications,
+    FunctionApplications, IntFunction, TypedAst, collect_function_applications,
     decode_point_function, extract_function_applications, specialize_formula,
 };
-use crate::smt_solver::{QuietSegment, SolverExtension};
+use crate::smt_solver::{FunctionDataRegistry, QuietSegment, SolverExtension};
 use anyhow::bail;
 use linked_hash_set::LinkedHashSet;
 use log::info;
 use num_rational::BigRational;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::rc::Rc;
 use z3::ast::{Ast, Bool, Dynamic, Int};
-use z3::{FuncDecl, Model, SatResult};
+use z3::{Model, SatResult};
 
 /// The default maximum number of counterexamples found per property in one round.
 pub const DEFAULT_MAX_CEX_PER_PROP_PER_ROUND: usize = 1000;
@@ -51,11 +52,8 @@ pub struct AllFixedPointsProperty {
 #[derive(Debug)]
 pub struct AllFixedPointsCegarExtension {
     /// The uninterpreted update functions with their monotone arguments.
-    ///
-    // TODO: This is a temporary solution to copy the uninterpreted functions with their registered
-    //       monotone arguments before this becomes tracked centrally.
-    update_functions: Vec<(FuncDecl, BTreeMap<usize, Monotonicity>)>,
-    /// The applications of `update_functions` in all assertions, hard and soft.
+    function_data: Rc<FunctionDataRegistry>,
+    /// The applications of `function_data` in all assertions, hard and soft.
     ///
     // TODO: This is a temporary solution to copy the function applications before this becomes tracked centrally.
     // TODO: Under `IGNORED`, the CLI decoder skips soft assertions (`enforced_constraints`), so the
@@ -68,15 +66,15 @@ pub struct AllFixedPointsCegarExtension {
 }
 
 impl AllFixedPointsCegarExtension {
-    /// Create the extension for the given uninterpreted `update_functions` (with their
-    /// monotone arguments) and `properties`.
+    /// Create `AllFixedPointsCegarExtension`, given the uninterpreted update functions in `function_data`
+    /// and the all-fixed-points `properties` to check.
     pub fn new(
-        update_functions: Vec<(FuncDecl, BTreeMap<usize, Monotonicity>)>,
+        function_data: Rc<FunctionDataRegistry>,
         properties: Vec<AllFixedPointsProperty>,
     ) -> Self {
-        let function_names = update_functions
-            .iter()
-            .map(|(decl, _)| decl.name())
+        let function_names = function_data
+            .functions()
+            .map(|function| function.name())
             .collect::<HashSet<_>>();
 
         let properties = properties
@@ -92,20 +90,21 @@ impl AllFixedPointsCegarExtension {
                     .filter(|it| {
                         it.decl().arity() == 0
                             && !atoms.contains(it)
-                            && !function_names.contains(&it.decl().name())
+                            && !function_names.contains(it.decl().name().as_str())
                     })
                     .collect();
                 property
             })
             .collect();
 
-        let function_applications = update_functions
-            .iter()
-            .map(|(decl, _)| (decl.name(), LinkedHashSet::new()))
+        // Prepare the empty collections for the function applications that will be collected.
+        let function_applications = function_data
+            .functions()
+            .map(|function| (function.name().to_string(), LinkedHashSet::new()))
             .collect();
 
         AllFixedPointsCegarExtension {
-            update_functions,
+            function_data,
             function_applications,
             properties,
             max_cex_per_prop_per_round: DEFAULT_MAX_CEX_PER_PROP_PER_ROUND,
@@ -132,14 +131,14 @@ impl AllFixedPointsCegarExtension {
     /// counterexamples can be found again (see `post_check`). Lazy monotonicity only ensures
     /// this in its own `post_check`, so this extension must run after it.
     pub fn decode_candidate(&self, model: &Model) -> anyhow::Result<BTreeMap<String, IntFunction>> {
-        self.update_functions
-            .iter()
-            .map(|(decl, monotone_arguments)| {
-                let name = decl.name();
-                let applications = &self.function_applications[&name];
-                let mut function = decode_point_function(decl, applications, model)?;
-                function.relax_monotone_arguments(monotone_arguments);
-                Ok((name, function))
+        self.function_data
+            .functions()
+            .map(|data| {
+                let name = data.name();
+                let applications = &self.function_applications[name];
+                let mut function = decode_point_function(data.symbol(), applications, model)?;
+                function.relax_monotone_arguments(data.monotone_arguments());
+                Ok((name.to_string(), function))
             })
             .collect()
     }

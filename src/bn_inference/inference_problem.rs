@@ -82,6 +82,8 @@ impl VariableData {
         self.ast_type().into()
     }
 
+    /// Iterate over the regulators of this variable, in the argument order of its
+    /// update function.
     pub fn regulators_iter(&self) -> impl Iterator<Item = VariableId> {
         self.regulators.iter().copied()
     }
@@ -170,6 +172,16 @@ impl InferenceProblem {
             .iter()
             .position(|it| it.name == name)
             .map(VariableId::from_index)
+    }
+
+    /// The domains of the regulators of `variable`, in the argument order of its update function.
+    ///
+    /// The order depends on the `VariableData::regulators_iter` order.
+    pub fn regulator_domains(&self, variable: VariableId) -> Vec<(u32, u32)> {
+        self[variable]
+            .regulators_iter()
+            .map(|regulator| self[regulator].domain)
+            .collect()
     }
 
     pub fn get_variable_mut(&mut self, variable: VariableId) -> Option<&mut VariableData> {

@@ -1,9 +1,10 @@
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::{InferenceProblem, PerturbationEntry, PerturbedElement};
-use crate::smt_solver::DynSolverExtension;
 use crate::smt_solver::utils::TypedAst;
+use crate::smt_solver::{DynSolverExtension, FunctionDataRegistry};
 use biodivine_lib_param_bn::VariableId;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use z3::ast::Bool;
 
 /// Implementation of [`FreshStatesEncoder`].
@@ -73,6 +74,12 @@ pub struct ProblemEncoder {
     pub problem: InferenceProblem,
     /// Update function definitions of model variables.
     update_functions: BTreeMap<VariableId, UpdateFunctionDefinition>,
+    /// Domains and monotone arguments of the uninterpreted update functions, shared with the
+    /// extensions. Complete after [`Self::prepare`].
+    ///
+    /// This aggregates information that is needed to set up the SMT solver extensions as well as
+    /// for the decoding of the model.
+    function_data: Rc<FunctionDataRegistry>,
     /// Assigns each declared state the literals necessary to construct the state.
     ///
     // Note: Atoms that no assertion references (e.g., all atoms of a declared but unused state,

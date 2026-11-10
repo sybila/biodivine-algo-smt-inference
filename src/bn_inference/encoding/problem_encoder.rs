@@ -10,17 +10,18 @@ use crate::smt_solver::DynSolverExtension;
 use crate::smt_solver::extensions::all_fixed_points_cegar::AllFixedPointsCegarExtension;
 use crate::smt_solver::extensions::bounded_int::BoundedIntExtension;
 use crate::smt_solver::extensions::monotonicity::{
-    MonotonicityEncoding, MonotonicityExtension, build_monotonicity_extension,
+    MonotonicityEncoding, build_monotonicity_extension,
 };
-use crate::smt_solver::utils::{MapDynAst, Monotonicity, TypedAst};
-use crate::smt_solver::{SoftConstraintStrategy, Solver};
+use crate::smt_solver::utils::{MapDynAst, TypedAst};
+use crate::smt_solver::{FunctionData, FunctionDataRegistry, SoftConstraintStrategy, Solver};
 
 use anyhow::bail;
 use biodivine_lib_param_bn::VariableId;
 use log::info;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 use z3::ast::{Bool, Int};
-use z3::{AstKind, FuncDecl};
+use z3::{AstKind, SortKind};
 
 impl Encoder for ProblemEncoder {
     fn problem(&self) -> &InferenceProblem {
@@ -111,8 +112,6 @@ impl ProblemEncoder {
         optimize_boolean_quantifiers: bool,
     ) -> Result<Self, anyhow::Error> {
         problem.validate_perturbations()?;
-        let mut monotonicity =
-            build_monotonicity_extension(monotonicity, optimize_boolean_quantifiers);
         let mut encoder = ProblemEncoder {
             update_functions: problem
                 .variables()
@@ -121,6 +120,8 @@ impl ProblemEncoder {
                     (var, def)
                 })
                 .collect(),
+            // Placeholder that is replaced by the complete registry after the constraint loop below.
+            function_data: Rc::default(),
             state_atoms: problem
                 .states()
                 .map(|state| {
@@ -157,15 +158,30 @@ impl ProblemEncoder {
             }
         }
 
-        let mut bounded_int_ext = BoundedIntExtension::new_strict();
+        // Declare the uninterpreted update functions with their domains. Their monotone
+        // arguments are registered in the constraint loop below.
+        let mut function_data = FunctionDataRegistry::default();
+        for variable in encoder.problem.variables() {
+            // `FuncDecl` is not `Clone`, but the declaration of an update function is
+            // deterministic, so we can rebuild an equivalent one.
+            let UpdateFunctionDefinition::Uninterpreted(declaration) =
+                UpdateFunctionDefinition::from_variable_data(&encoder.problem, variable)
+            else {
+                continue;
+            };
 
-        // Declare domains for `Int` update functions as long as they are uninterpreted:
-        for (var, func) in &encoder.update_functions {
-            let var_data = &encoder.problem[*var];
-            if var_data.is_int()
-                && let Some(declaration) = func.as_uninterpreted()
-            {
-                bounded_int_ext.declare_int(declaration, Some(var_data.domain))?;
+            function_data.declare(FunctionData::new(
+                declaration,
+                encoder.problem.regulator_domains(variable),
+                encoder.problem[variable].domain,
+            )?)?;
+        }
+
+        // Propagate the domains of `Int` update functions into the bounded-int extension.
+        let mut bounded_int_ext = BoundedIntExtension::new_strict();
+        for function in function_data.functions() {
+            if function.symbol().range() == SortKind::Int {
+                bounded_int_ext.declare_int(function.symbol(), Some(function.output_domain()))?;
             }
         }
 
@@ -221,7 +237,7 @@ impl ProblemEncoder {
                 } else {
                     // Monotonicity of uninterpreted functions has to be registered
                     // (only `RegulatorIsMonotone` needs this).
-                    c.register_monotonicity(&encoder, monotonicity.as_mut())?;
+                    c.register_monotonicity(&encoder, &mut function_data)?;
                 }
             }
             if let Some(c) = constraint.downcast_ref::<RegulatorIsEssential>() {
@@ -254,51 +270,29 @@ impl ProblemEncoder {
             }
         }
 
-        // Last: the CEGAR extension must come after lazy (post-check) extensions, such as lazy
-        // monotonicity (see `AllFixedPointsCegarExtension`). It is built after the loop, when all
-        // monotonicity is registered.
-        let cegar = (!all_fixed_points.is_empty()).then(|| {
-            let functions =
-                encoder.uninterpreted_functions_with_monotonicity(monotonicity.as_ref());
-            AllFixedPointsCegarExtension::new(functions, all_fixed_points)
-        });
+        // The registry is now complete; from now on it becomes shared and read-only.
+        let function_data = Rc::new(function_data);
+        encoder.function_data = Rc::clone(&function_data);
 
-        let mut extensions: Vec<DynSolverExtension> = vec![Box::new(bounded_int_ext), monotonicity];
+        // Now we can share the registry with the monotonicity extension.
+        let monotonicity_ext = build_monotonicity_extension(
+            monotonicity,
+            Rc::clone(&function_data),
+            optimize_boolean_quantifiers,
+        );
+
+        // Last: All CEGAR extensions that require model decoding must come after lazy (post-check)
+        // extensions, such as lazy monotonicity (see `AllFixedPointsCegarExtension`).
+        let cegar = (!all_fixed_points.is_empty())
+            .then(|| AllFixedPointsCegarExtension::new(function_data, all_fixed_points));
+
+        let mut extensions: Vec<DynSolverExtension> =
+            vec![Box::new(bounded_int_ext), monotonicity_ext];
         extensions.extend(cegar.map(|it| Box::new(it) as DynSolverExtension));
+
         encoder.extensions = Some(extensions);
         encoder.sidecars = SidecarChecks::Pending(sidecars);
         Ok(encoder)
-    }
-
-    /// The uninterpreted update functions with their registered monotone arguments, for an
-    /// extension that decodes candidates like the CLI does (call it after all monotonicity is
-    /// registered).
-    ///
-    // TODO: This is a temporary solution to copy the uninterpreted functions with their registered
-    //       monotone arguments before this becomes tracked centrally.
-    fn uninterpreted_functions_with_monotonicity(
-        &self,
-        monotonicity: &dyn MonotonicityExtension,
-    ) -> Vec<(FuncDecl, BTreeMap<usize, Monotonicity>)> {
-        // `FuncDecl` cannot be cloned, but the declaration of an update function is
-        // deterministic, so we can rebuild an equivalent one.
-        self.problem
-            .variables()
-            .filter_map(|variable| {
-                match UpdateFunctionDefinition::from_variable_data(&self.problem, variable) {
-                    UpdateFunctionDefinition::Uninterpreted(declaration) => Some(declaration),
-                    UpdateFunctionDefinition::FullySpecified(_) => None,
-                }
-            })
-            .map(|declaration| {
-                let monotone_arguments = monotonicity
-                    .monotonicity_registry()
-                    .function_monotonicity(&declaration.name())
-                    .map(|it| it.monotone_arguments().clone())
-                    .unwrap_or_default();
-                (declaration, monotone_arguments)
-            })
-            .collect()
     }
 
     /// Run queued sidecar queries as independent Z3 queries. Must be called before constructing
