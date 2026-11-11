@@ -24,19 +24,24 @@ impl IntFunction {
     }
 
     /// Remove duplicate clauses from this [`IntFunction`] and ensure all clauses list atoms
-    /// in an increasing order.
+    /// in an increasing order. A level with an empty clause (always true) keeps only that clause.
     pub fn remove_duplicates(&mut self) {
         for clauses in self.terms.values_mut() {
-            let deduplicated = BTreeSet::from_iter(clauses.clone());
-            if deduplicated.contains(&Vec::new()) {
-                // If the result contains an empty clause, that empty clause is a tautology,
-                // and we can just remove everything except for that empty clause.
-                *clauses = vec![Vec::new()];
-            }
-            *clauses = Vec::from_iter(deduplicated.into_iter().map(|mut clause| {
-                clause.sort();
-                clause
-            }));
+            // Sort the atoms first, so that clauses differing only in their order are duplicates.
+            let deduplicated = clauses
+                .drain(..)
+                .map(|mut clause| {
+                    clause.sort();
+                    clause
+                })
+                .collect::<BTreeSet<_>>();
+
+            // Keep the empty clause (always true) if it is present, otherwise the whole dedup list
+            *clauses = if deduplicated.contains(&Vec::new()) {
+                vec![Vec::new()]
+            } else {
+                Vec::from_iter(deduplicated)
+            };
         }
     }
 
@@ -480,5 +485,28 @@ impl Display for IntFunction {
         }
         writeln!(f, "}}")?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AstType, IntAtom, IntFunction};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn remove_duplicates_sorts_before_deduplicating_and_keeps_empty_clauses_alone() {
+        let (a, b) = (IntAtom::ge(0, 1), IntAtom::le(1, 0));
+        let mut function = IntFunction {
+            signature: (vec![AstType::Bool, AstType::Bool], AstType::Bool),
+            terms: BTreeMap::from([
+                // The same clause in two atom orders, plus a single-atom clause.
+                (1, vec![vec![b, a], vec![a, b], vec![a]]),
+                // An empty clause (always true) makes the other clauses redundant.
+                (2, vec![vec![a], vec![], vec![b, a]]),
+            ]),
+        };
+        function.remove_duplicates();
+        assert_eq!(function.terms[&1], vec![vec![a], vec![a, b]]);
+        assert_eq!(function.terms[&2], vec![Vec::<IntAtom>::new()]);
     }
 }
