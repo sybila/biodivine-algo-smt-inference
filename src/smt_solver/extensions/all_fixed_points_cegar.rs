@@ -1,22 +1,32 @@
 //! CEGAR for `all_fixed_points` properties. Each property comes as templates over fresh
-//! counterexample atoms `X`: `is_fixed_point(X)` and `violates_property(X)` (`when` holds,
-//! `then` does not). Each round decodes the candidate network like the CLI, searches
-//! `is_fixed_point(X) & violates_property(X)` in an auxiliary solver, and blocks every
-//! counterexample `c` with the exact lemma `!is_fixed_point(c)`.
+//! counterexample atoms `X`: `is_fixed_point(X)` and `violates_property(X)` (`when` holds, `then`
+//! does not). Each round decodes the candidate network like the CLI, searches each property's
+//! counterexamples in an auxiliary solver, and blocks every counterexample `c` with the exact lemma
+//! `!is_fixed_point(c)`.
+//!
+//! A counterexample `c` may violate several properties of the same perturbation, so the known
+//! counterexamples are kept per perturbation, each with the properties it violates. Each new `c`
+//! gets one lemma: hard if it violates a hard property, otherwise one soft lemma per class with the
+//! summed weights of the violated soft properties.
+//!
+//! Hard properties are checked in `post_check`, soft ones in `post_check_soft` (called only when
+//! `post_check` returned nothing), so a counterexample found by a soft property violates no hard
+//! one.
 //!
 //! Must run after lazy monotonicity (see `decode_candidate`); `ProblemEncoder::prepare` puts it
 //! last.
 
 use crate::smt_solver::utils::{
     FunctionApplications, IntFunction, TypedAst, collect_function_applications,
-    decode_point_function, extract_function_applications, specialize_formula,
+    decode_point_function, extract_function_applications, model_eval_bool, specialize_formula,
 };
 use crate::smt_solver::{FunctionDataRegistry, QuietSegment, SolverExtension};
 use anyhow::bail;
 use linked_hash_set::LinkedHashSet;
 use log::info;
 use num_rational::BigRational;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use num_traits::Zero;
+use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 use z3::ast::{Ast, Bool, Dynamic, Int};
 use z3::{Model, SatResult};
@@ -25,7 +35,7 @@ use z3::{Model, SatResult};
 pub const DEFAULT_MAX_CEX_PER_PROP_PER_ROUND: usize = 1000;
 
 /// One `all_fixed_points` property: its formula templates (see the module documentation) and
-/// the state the extension keeps for it.
+/// soft metadata.
 ///
 /// The templates contain the uninterpreted update functions and perturbation symbols, which get
 /// specialized to the candidate network in each round.
@@ -33,6 +43,9 @@ pub const DEFAULT_MAX_CEX_PER_PROP_PER_ROUND: usize = 1000;
 pub struct AllFixedPointsProperty {
     /// A label for logging (the property name, with its perturbation if any).
     label: String,
+    /// The perturbation of the property (`None` for the wild type). The known counterexamples
+    /// are recorded once per perturbation.
+    perturbation: Option<String>,
     /// The counterexample atoms `X` (one per network variable) with their domains.
     counterexample_atoms: Vec<(TypedAst, (u32, u32))>,
     /// Template: `X` is a fixed point.
@@ -43,8 +56,16 @@ pub struct AllFixedPointsProperty {
     /// e.g. perturbation selectors and inferred values. They are fixed to their model values.
     /// Filled by [`AllFixedPointsCegarExtension::new`].
     candidate_constants: Vec<Dynamic>,
-    /// All counterexamples found so far (valuations of `X`).
-    known_counterexamples: BTreeSet<Vec<u32>>,
+    /// `(priority_class, weight)` of a soft property; `None` if it is hard.
+    soft: Option<(u32, BigRational)>,
+}
+
+/// A counterexample found so far, with its lemma `!is_fixed_point(c)` and the properties (indices)
+/// of its perturbation that it violates.
+#[derive(Debug)]
+struct KnownCounterexample {
+    lemma: Bool,
+    violated: Vec<usize>,
 }
 
 /// A [`SolverExtension`] enforcing `all_fixed_points` properties by CEGAR (see the module
@@ -55,19 +76,25 @@ pub struct AllFixedPointsCegarExtension {
     function_data: Rc<FunctionDataRegistry>,
     /// The applications of `function_data` in all assertions, hard and soft.
     ///
-    // TODO: This is a temporary solution to copy the function applications before this becomes tracked centrally.
-    // TODO: Under `IGNORED`, the CLI decoder skips soft assertions (`enforced_constraints`), so the
-    //       decoded network can differ from this one at points only ignored soft constraints mention.
+    // TODO: A temporary copy of the function applications, until they are tracked centrally.
+    // TODO: Under `IGNORED`, the CLI decoder skips soft assertions (`enforced_constraints`), so
+    //       the decoded network can differ from this one at points only ignored soft constraints
+    //       mention.
     function_applications: FunctionApplications,
     properties: Vec<AllFixedPointsProperty>,
+    /// The counterexamples found so far grouped by perturbation (`None` for the wild type). Each
+    /// entry is a map from valuation of `X` to its (lemma, violated properties). Keyed by
+    /// perturbation first, because the same valuation has a different lemma under different
+    /// dynamics.
+    known_counterexamples: BTreeMap<Option<String>, BTreeMap<Vec<u32>, KnownCounterexample>>,
     max_cex_per_prop_per_round: usize,
     /// The number of candidates checked so far (for logging).
     candidates_checked: usize,
 }
 
 impl AllFixedPointsCegarExtension {
-    /// Create `AllFixedPointsCegarExtension`, given the uninterpreted update functions in `function_data`
-    /// and the all-fixed-points `properties` to check.
+    /// Create the extension for the uninterpreted update functions in `function_data` and the
+    /// `all_fixed_points` `properties` to check.
     pub fn new(
         function_data: Rc<FunctionDataRegistry>,
         properties: Vec<AllFixedPointsProperty>,
@@ -77,6 +104,10 @@ impl AllFixedPointsCegarExtension {
             .map(|function| function.name())
             .collect::<HashSet<_>>();
 
+        let known_counterexamples = properties
+            .iter()
+            .map(|property| (property.perturbation.clone(), BTreeMap::new()))
+            .collect();
         let properties = properties
             .into_iter()
             .map(|mut property| {
@@ -107,6 +138,7 @@ impl AllFixedPointsCegarExtension {
             function_data,
             function_applications,
             properties,
+            known_counterexamples,
             max_cex_per_prop_per_round: DEFAULT_MAX_CEX_PER_PROP_PER_ROUND,
             candidates_checked: 0,
         }
@@ -120,6 +152,152 @@ impl AllFixedPointsCegarExtension {
             "Precondition violation: At least one counterexample per round."
         );
         self.max_cex_per_prop_per_round = max_cex_per_prop_per_round;
+    }
+
+    /// The properties, for reporting (see [`Self::count_violating_fixed_points`]).
+    pub fn properties(&self) -> &[AllFixedPointsProperty] {
+        &self.properties
+    }
+
+    /// The known counterexamples that violate `property` (an index in [`Self::properties`]) and
+    /// are fixed points of `model`; for an accepted candidate, all its violating fixed points.
+    pub fn count_violating_fixed_points(&self, property: usize, model: &Model) -> usize {
+        let perturbation = &self.properties[property].perturbation;
+        self.known_counterexamples[perturbation]
+            .values()
+            .filter(|known| {
+                known.violated.contains(&property) && !model_eval_bool(&known.lemma, model)
+            })
+            .count()
+    }
+
+    /// The soft lemmas asserted so far, as `(priority_class, weight, violated in model)`, for
+    /// reporting.
+    pub fn soft_lemmas(&self, model: &Model) -> Vec<(u32, BigRational, bool)> {
+        let mut result = Vec::new();
+        for known in self
+            .known_counterexamples
+            .values()
+            .flat_map(|it| it.values())
+        {
+            if let Some(costs) = self.soft_costs(&known.violated) {
+                let violated = !model_eval_bool(&known.lemma, model);
+                result.extend(
+                    costs
+                        .into_iter()
+                        .map(|(class, weight)| (class, weight, violated)),
+                );
+            }
+        }
+        result
+    }
+
+    /// The cost of a counterexample violating the `violated` properties: the total weight per
+    /// priority class, or `None` if one of them is hard (the lemma is hard).
+    fn soft_costs(&self, violated: &[usize]) -> Option<BTreeMap<u32, BigRational>> {
+        let mut costs = BTreeMap::new();
+        for index in violated {
+            let (class, weight) = self.properties[*index].soft.as_ref()?;
+            *costs.entry(*class).or_insert_with(BigRational::zero) += weight;
+        }
+        Some(costs)
+    }
+
+    /// One round over the hard (`soft = false`) or the soft properties: find and record the new
+    /// counterexamples of the candidate in `model`; returns their lemmas and violated properties.
+    ///
+    /// Soft queries exclude the known counterexamples of their perturbation (already charged).
+    /// Hard queries only exclude those of this round: a known one cannot return, because its lemma
+    /// holds in the model (see the decoding assumption on `decode_candidate`).
+    fn refine(&mut self, model: &Model, soft: bool) -> anyhow::Result<Vec<(Bool, Vec<usize>)>> {
+        // Nothing to check: skip decoding the candidate.
+        if !self.properties.iter().any(|it| it.soft.is_some() == soft) {
+            return Ok(Vec::new());
+        }
+        let functions = self.decode_candidate(model)?;
+
+        // The result: the lemma and violated properties of each new counterexample.
+        let mut new = Vec::new();
+        // Hard round only: this round's counterexamples with their perturbation, so that the next
+        // hard properties of the same perturbation do not find them again.
+        let mut found_this_round: Vec<(&Option<String>, Vec<u32>)> = Vec::new();
+
+        for property in &self.properties {
+            if property.soft.is_some() != soft {
+                continue;
+            }
+            let perturbation = &property.perturbation;
+
+            // Search up to the cap of new counterexamples of this property.
+            // Exclude the known counterexamples of this perturbation (if soft, already charged).
+            let excluded = if soft {
+                self.known_counterexamples[perturbation]
+                    .keys()
+                    .collect::<Vec<_>>()
+            } else {
+                found_this_round
+                    .iter()
+                    .filter(|(it, _)| *it == perturbation)
+                    .map(|(_, counterexample)| counterexample)
+                    .collect()
+            };
+            let counterexamples = property.find_counterexamples(
+                &functions,
+                model,
+                self.max_cex_per_prop_per_round,
+                &excluded,
+            )?;
+            if counterexamples.is_empty() {
+                continue;
+            }
+            info!(
+                "CEGAR round {}: `{}` has {} new counterexample(s).",
+                self.candidates_checked,
+                property.label,
+                counterexamples.len()
+            );
+
+            // Record each one with its lemma and every property of the perturbation it violates
+            // (not only this one), which decides its lemma kind and weights.
+            for counterexample in counterexamples {
+                let known = KnownCounterexample {
+                    lemma: property.mk_lemma(&counterexample),
+                    violated: self.violated_properties(perturbation, &counterexample),
+                };
+                new.push((known.lemma.clone(), known.violated.clone()));
+
+                if !soft {
+                    found_this_round.push((perturbation, counterexample.clone()));
+                }
+                let previous = self
+                    .known_counterexamples
+                    .get_mut(perturbation)
+                    .expect("Correctness violation: Every perturbation has a set.")
+                    .insert(counterexample, known);
+                assert!(
+                    previous.is_none(),
+                    "Correctness violation: A known hard counterexample of `{}` was found again.",
+                    property.label
+                );
+            }
+        }
+        Ok(new)
+    }
+
+    /// The indices of the properties of `perturbation` that `counterexample` violates.
+    fn violated_properties(
+        &self,
+        perturbation: &Option<String>,
+        counterexample: &[u32],
+    ) -> Vec<usize> {
+        self.properties
+            .iter()
+            .enumerate()
+            .filter(|(_, property)| {
+                property.perturbation == *perturbation && property.is_violated_by(counterexample)
+            })
+            .map(|(index, _)| index)
+            .collect()
     }
 
     /// Decode the candidate network that this extension checks: one [`IntFunction`] per
@@ -145,22 +323,35 @@ impl AllFixedPointsCegarExtension {
 }
 
 impl AllFixedPointsProperty {
-    /// A property with the given templates (see the fields), for
+    /// A property with the given templates, perturbation, and soft metadata (see the fields), for
     /// [`AllFixedPointsCegarExtension::new`].
     pub fn new(
         label: String,
+        perturbation: Option<String>,
         counterexample_atoms: Vec<(TypedAst, (u32, u32))>,
         is_fixed_point: Bool,
         violates_property: Bool,
+        soft: Option<(u32, BigRational)>,
     ) -> Self {
         AllFixedPointsProperty {
             label,
+            perturbation,
             counterexample_atoms,
             is_fixed_point,
             violates_property,
             candidate_constants: Vec::new(),
-            known_counterexamples: BTreeSet::new(),
+            soft,
         }
+    }
+
+    /// The label for logging and reporting (the property name, with its perturbation if any).
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// `(priority_class, weight)` of a soft property; `None` if it is hard.
+    pub fn soft(&self) -> Option<&(u32, BigRational)> {
+        self.soft.as_ref()
     }
 
     /// The counterexample query `is_fixed_point & violates_property`.
@@ -169,12 +360,13 @@ impl AllFixedPointsProperty {
     }
 
     /// Up to `limit` counterexamples of this property in the candidate given by the decoded
-    /// `functions` and `model`.
+    /// `functions` and `model`, other than the `excluded` ones.
     fn find_counterexamples(
         &self,
         functions: &BTreeMap<String, IntFunction>,
         model: &Model,
         limit: usize,
+        excluded: &[&Vec<u32>],
     ) -> anyhow::Result<Vec<Vec<u32>>> {
         let constants = self
             .candidate_constants
@@ -191,6 +383,9 @@ impl AllFixedPointsProperty {
         let _quiet = QuietSegment::begin();
         let aux_solver = z3::Solver::new();
         aux_solver.assert(&query);
+        for counterexample in excluded {
+            aux_solver.assert(self.mk_equal_to(counterexample).not());
+        }
         for (atom, (min, max)) in &self.counterexample_atoms {
             if let TypedAst::Int(atom) = atom {
                 aux_solver.assert(atom.ge(Int::from_u64(u64::from(*min))));
@@ -242,8 +437,8 @@ impl AllFixedPointsProperty {
         Bool::and(&equalities)
     }
 
-    /// The lemma `!is_fixed_point(c)` for the counterexample `c`.
-    fn mk_lemma(&self, counterexample: &[u32]) -> Bool {
+    /// The `template` with `X` replaced by `counterexample`, simplified.
+    fn instantiate(&self, template: &Bool, counterexample: &[u32]) -> Bool {
         let values = self
             .counterexample_atoms
             .iter()
@@ -255,14 +450,22 @@ impl AllFixedPointsProperty {
                 )
             })
             .collect::<Vec<_>>();
-
-        // Substitute the values into the `is_fixed_point` template.
         let substitutions = values.iter().map(|(a, v)| (a, v)).collect::<Vec<_>>();
+        template.substitute(&substitutions).simplify()
+    }
 
-        self.is_fixed_point
-            .substitute(&substitutions)
-            .simplify()
-            .not()
+    /// The lemma `!is_fixed_point(c)` for the counterexample `c` (the same for every property of
+    /// a perturbation).
+    fn mk_lemma(&self, counterexample: &[u32]) -> Bool {
+        self.instantiate(&self.is_fixed_point, counterexample).not()
+    }
+
+    /// Whether `counterexample` (if it is a fixed point) violates this property. This only
+    /// depends on the counterexample: `when` and `then` only compare its values to constants.
+    fn is_violated_by(&self, counterexample: &[u32]) -> bool {
+        self.instantiate(&self.violates_property, counterexample)
+            .as_bool()
+            .expect("Correctness violation: `violates_property` depends on more than `X`.")
     }
 }
 
@@ -282,38 +485,27 @@ impl SolverExtension for AllFixedPointsCegarExtension {
         Ok(())
     }
 
+    /// The hard properties: one hard lemma per new (perturbation-specific) counterexample.
     fn post_check(&mut self, model: &Model) -> anyhow::Result<Vec<Bool>> {
         self.candidates_checked += 1;
-        let functions = self.decode_candidate(model)?;
+        let new = self.refine(model, false)?;
+        Ok(new.into_iter().map(|(lemma, _)| lemma).collect())
+    }
+
+    /// The soft properties: per new (perturbation-specific) counterexample, one soft lemma per
+    /// priority class, weighted by the sum of the weights of the violated properties in that class.
+    fn post_check_soft(&mut self, model: &Model) -> anyhow::Result<Vec<(Bool, u32, BigRational)>> {
         let mut lemmas = Vec::new();
-        for property in &mut self.properties {
-            let counterexamples = property.find_counterexamples(
-                &functions,
-                model,
-                self.max_cex_per_prop_per_round,
-            )?;
-            if counterexamples.is_empty() {
-                continue;
-            }
-            info!(
-                "CEGAR round {}: `{}` has {} new counterexample(s).",
-                self.candidates_checked,
-                property.label,
-                counterexamples.len()
+        for (lemma, violated) in self.refine(model, true)? {
+            // Found by a soft property, so it violates no hard one (see the module documentation).
+            let costs = self
+                .soft_costs(&violated)
+                .expect("Correctness violation: A soft counterexample violates a hard property.");
+            lemmas.extend(
+                costs
+                    .into_iter()
+                    .map(|(class, weight)| (lemma.clone(), class, weight)),
             );
-            for counterexample in counterexamples {
-                // A known counterexample cannot be found again: its lemma `!is_fixed_point(c)` holds
-                // in the model, and its points are collected, so the decoded network has the
-                // model's values there. That relies on the decoding assumption (monotone points,
-                // see `decode_candidate`); a lazy extension running after this one breaks it.
-                lemmas.push(property.mk_lemma(&counterexample));
-                let is_new = property.known_counterexamples.insert(counterexample);
-                assert!(
-                    is_new,
-                    "Correctness violation: A known counterexample of `{}` was found again.",
-                    property.label
-                );
-            }
         }
         Ok(lemmas)
     }

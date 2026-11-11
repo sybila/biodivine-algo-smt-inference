@@ -1,10 +1,11 @@
 use super::{Encoder, PerturbationEncoder, PerturbationSymbol, ProblemEncoder, SidecarChecks};
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{
-    AllFixedPoints, RegulatorIsEssential, RegulatorIsMonotone, SoftConstraint, ValueComparison,
+    AllFixedPoints, RegulatorIsEssential, RegulatorIsMonotone, ValueComparison,
 };
 use crate::bn_inference::{
-    EnumerationOptions, InferenceProblem, PerturbationMode, PerturbationValue, PerturbedElement,
+    BlockingAtom, EnumerationOptions, InferenceProblem, PerturbationMode, PerturbationValue,
+    PerturbedElement,
 };
 use crate::smt_solver::DynSolverExtension;
 use crate::smt_solver::extensions::all_fixed_points_cegar::AllFixedPointsCegarExtension;
@@ -295,6 +296,36 @@ impl ProblemEncoder {
         Ok(encoder)
     }
 
+    /// Reject `%soft` with a soft [`AllFixedPoints`] property. This property is solved with CEGAR,
+    /// adding soft lemmas for each counterexample found, so `%soft` would enumerate sets of
+    /// counterexamples, not of actual properties. Plus the enumerated sets of assertions would
+    /// grow with each iteration of the CEGAR solver.
+    fn reject_soft_projection_all_fixed_points(
+        &self,
+        enumeration_options: Option<&EnumerationOptions>,
+    ) -> Result<(), anyhow::Error> {
+        let projects_soft = enumeration_options.is_some_and(|options| {
+            options
+                .projection
+                .contains(&BlockingAtom::MaximalSoftConstraints)
+        });
+        if !projects_soft {
+            return Ok(());
+        }
+        if let Some(property) = self
+            .problem
+            .constraints()
+            .filter_map(|(c, _)| c.downcast_ref::<AllFixedPoints>())
+            .find(|it| it.soft().is_some())
+        {
+            bail!(
+                "`%soft` is not supported with soft `all_fixed_points`: {}.",
+                property.name()
+            );
+        }
+        Ok(())
+    }
+
     /// Run queued sidecar queries as independent Z3 queries. Must be called before constructing
     /// the main [`Solver`].
     ///
@@ -345,8 +376,8 @@ impl ProblemEncoder {
     /// Sidecar checks are independent of this method.
     ///
     /// Under [`SoftConstraintStrategy::FORBIDDEN`], encoding fails if the problem contains any
-    /// [`SoftConstraint`]. The check runs before [`Solver::new`], so a forbidden soft problem
-    /// does not produce a half-built solver.
+    /// soft constraint (see `InferenceConstraint::soft_priority_class`). The check runs before
+    /// [`Solver::new`], so a forbidden soft problem does not produce a half-built solver.
     ///
     /// If `enumeration` options are given, a projection enumeration extension is attached to the
     /// solver (before any constraint is asserted), so that every [`Solver::check`] blocks
@@ -356,9 +387,10 @@ impl ProblemEncoder {
     ///
     /// Returns an error if [`Self::check_sidecars`] has not been run, if a sidecar check
     /// failed, if `strategy` is [`SoftConstraintStrategy::FORBIDDEN`] and the problem contains
-    /// a [`SoftConstraint`], if the enumeration options are not valid (e.g., `%soft` or
-    /// `optimal_only` without [`SoftConstraintStrategy::ENFORCED`]), if [`Self::into_solver`] was
-    /// already called, or if [`Solver::new`] / asserting a constraint fails.
+    /// a soft constraint, if the enumeration options are not valid (e.g., `%soft` or
+    /// `optimal_only` without [`SoftConstraintStrategy::ENFORCED`], or `%soft` with a soft
+    /// [`AllFixedPoints`] property), if [`Self::into_solver`] was already called, or if
+    /// [`Solver::new`] / asserting a constraint fails.
     pub fn into_solver(
         &mut self,
         strategy: SoftConstraintStrategy,
@@ -379,10 +411,13 @@ impl ProblemEncoder {
             && self
                 .problem
                 .constraints()
-                .any(|(c, _)| c.downcast_ref::<SoftConstraint>().is_some())
+                .any(|(c, _)| c.soft_priority_class().is_some())
         {
-            bail!("SoftConstraintStrategy::FORBIDDEN rejects problems that contain SoftConstraint");
+            bail!(
+                "SoftConstraintStrategy::FORBIDDEN rejects problems that contain soft constraints"
+            );
         }
+        self.reject_soft_projection_all_fixed_points(enumeration_options)?;
         let enumeration = enumeration_options
             .map(|options| self.mk_projection_enumeration(options))
             .transpose()?;

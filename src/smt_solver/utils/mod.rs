@@ -9,7 +9,7 @@ mod typed_ast;
 pub use extract::{
     FunctionApplications, collect_function_applications, decode_point_function,
     extract_function_applications, extract_function_type_signature, extract_int_functions,
-    extract_specific_function_applications, model_eval_int_function,
+    extract_specific_function_applications, model_eval_bool, model_eval_int_function,
 };
 pub use int_function::{CmpOp, IntAtom, IntFunction};
 pub use rewrite::specialize_formula;

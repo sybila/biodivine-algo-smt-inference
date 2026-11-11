@@ -1,20 +1,22 @@
-//! `all_fixed_points` properties: parsing, and CEGAR enforcement checked by an independent
-//! oracle that evaluates every state of each reported network explicitly.
+//! `all_fixed_points` properties: parsing, and CEGAR checked by an independent oracle that
+//! evaluates every state of each reported network explicitly.
 
 use crate::bn_inference::constraints::{AllFixedPoints, CmpOp, ComparedValue, ValueComparison};
 use crate::bn_inference::integration_tests::{
-    MONOTONICITY_ENCODINGS, prepare_solver_for_enumeration_with, prepare_solver_for_exact,
+    MONOTONICITY_ENCODINGS, prepare_exact_solver_with, prepare_solver_for_enumeration_with,
     problem_from_aeon, problem_from_aeon_with,
 };
 use crate::bn_inference::{
-    BlockingAtom, Encoder, InferenceProblem, PerturbedElement, ProblemEncoder,
+    BlockingAtom, Encoder, EnumerationOptions, InferenceProblem, PerturbedElement, ProblemEncoder,
 };
 use crate::smt_solver::extensions::all_fixed_points_cegar::AllFixedPointsCegarExtension;
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use crate::smt_solver::{SoftConstraintStrategy, Solver};
 use biodivine_lib_param_bn::VariableId;
 use itertools::Itertools;
-use std::collections::BTreeMap;
+use num_rational::BigRational;
+use num_traits::Zero;
+use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 use z3::Model;
 
@@ -34,14 +36,6 @@ fn points(domains: &[(u32, u32)]) -> Vec<Vec<u32>> {
         .iter()
         .map(|(min, max)| *min..=*max)
         .multi_cartesian_product()
-        .collect()
-}
-
-/// The domains of the regulators of `variable` (in argument order).
-fn regulator_domains(problem: &InferenceProblem, variable: VariableId) -> Vec<(u32, u32)> {
-    problem[variable]
-        .regulators_iter()
-        .map(|reg| problem[reg].domain)
         .collect()
 }
 
@@ -75,27 +69,36 @@ fn update(
     network[&variable][&args]
 }
 
-/// Whether `network` (with the given `perturbations`) satisfies every `all_fixed_points`
-/// property of the problem.
-fn satisfies_all_fixed_points(
+/// The `all_fixed_points` properties of the problem, with their perturbation names.
+fn properties(problem: &InferenceProblem) -> Vec<(&AllFixedPoints, Option<&str>)> {
+    problem
+        .constraints()
+        .filter_map(|(c, p)| {
+            c.downcast_ref::<AllFixedPoints>()
+                .map(|c| (c, p.as_deref()))
+        })
+        .collect()
+}
+
+/// The number of fixed points of the solution (under the property's perturbation) that violate
+/// `property`.
+fn count_violating_fixed_points(
     problem: &InferenceProblem,
-    network: &Network,
-    perturbations: &BTreeMap<String, Perturbation>,
-) -> bool {
+    (network, perturbations): &Solution,
+    property: &AllFixedPoints,
+    perturbation: Option<&str>,
+) -> usize {
+    let perturbation = perturbation.map(|name| &perturbations[name]);
     let domains = problem.variables().map(|v| problem[v].domain).collect_vec();
-    let states = points(&domains);
-    problem.constraints().all(|(constraint, perturbation)| {
-        let Some(property) = constraint.downcast_ref::<AllFixedPoints>() else {
-            return true;
-        };
-        let perturbation = perturbation.as_ref().map(|name| &perturbations[name]);
-        states.iter().all(|state| {
+    points(&domains)
+        .iter()
+        .filter(|state| {
             let update = |var| update(problem, network, perturbation, var, state);
             if !problem
                 .variables()
                 .all(|var| update(var) == state[var.to_index()])
             {
-                return true; // Not a fixed point.
+                return false; // Not a fixed point.
             }
             // Operands are constants or variables of the counterexample state (`$X` is `X`).
             let value = |operand: &ComparedValue| match operand {
@@ -118,9 +121,19 @@ fn satisfies_all_fixed_points(
                     }
                 })
             };
-            !holds(property.when()) || holds(property.then())
+            holds(property.when()) && !holds(property.then())
         })
-    })
+        .count()
+}
+
+/// The number of violating fixed points of the solution, per property.
+fn violation_counts(problem: &InferenceProblem, solution: &Solution) -> Vec<usize> {
+    properties(problem)
+        .into_iter()
+        .map(|(property, perturbation)| {
+            count_violating_fixed_points(problem, solution, property, perturbation)
+        })
+        .collect()
 }
 
 /// Decode the network and perturbations of a solution.
@@ -135,7 +148,7 @@ fn decode(
     let network = functions
         .into_iter()
         .map(|(var, function)| {
-            let table = points(&regulator_domains(problem, var))
+            let table = points(&problem.regulator_domains(var))
                 .into_iter()
                 .map(|args| {
                     let value = function.evaluate(&args);
@@ -155,19 +168,21 @@ fn decode(
     Ok((network, perturbations))
 }
 
-/// Enumerate the solutions (up to `limit`, unique in functions and perturbations), check each one
-/// with the oracle and against the network CEGAR checked, and return them decoded.
-fn enumerate_checked(
-    problem: InferenceProblem,
+/// Enumerate up to `limit` solutions of `model` (read with weights; unique in functions and
+/// perturbations) and check each one: CEGAR checked exactly the network the CLI reports, and
+/// every hard property holds (oracle).
+fn solve_checked(
+    model: &str,
     encoding: MonotonicityEncoding,
     strategy: SoftConstraintStrategy,
     max_cex_per_prop_per_round: usize,
     limit: usize,
-) -> Result<Vec<Solution>, anyhow::Error> {
+) -> Result<(ProblemEncoder, Solver, Vec<Solution>), anyhow::Error> {
     let projection = [
         BlockingAtom::from_str("$*")?,
         BlockingAtom::from_str("@*/*")?,
     ];
+    let problem = problem_from_aeon_with(model, true)?;
     let (encoder, mut solver) =
         prepare_solver_for_enumeration_with(problem, true, encoding, &projection, strategy)?;
     if let Some(extension) = solver.find_extension_mut::<AllFixedPointsCegarExtension>() {
@@ -179,7 +194,6 @@ fn enumerate_checked(
     {
         let solution = decode(&encoder, &solver, &model)?;
         if let Some(extension) = solver.find_extension::<AllFixedPointsCegarExtension>() {
-            // CEGAR must check exactly the network that is reported.
             let checked = extension.decode_candidate(&model)?;
             for var in encoder.problem.variables() {
                 let Some(declaration) = encoder.update_function(var).as_uninterpreted() else {
@@ -194,150 +208,99 @@ fn enumerate_checked(
                 }
             }
         }
+        let violations = violation_counts(&encoder.problem, &solution);
+        let hard_hold = properties(&encoder.problem)
+            .iter()
+            .zip(&violations)
+            .all(|((property, _), count)| property.soft().is_some() || *count == 0);
         anyhow::ensure!(
-            satisfies_all_fixed_points(&encoder.problem, &solution.0, &solution.1),
-            "a reported solution violates a property: {solution:?}"
+            hard_hold,
+            "a solution violates a hard property: {solution:?}"
         );
         solutions.push(solution);
     }
-    Ok(solutions)
+    Ok((encoder, solver, solutions))
 }
 
-/// Enumerate `model` (read without weights) under every monotonicity encoding, also when only
-/// one counterexample is refined per round, checking every solution (see [`enumerate_checked`]).
-/// All runs must agree on whether `model` is SAT; returns that.
-fn check_all_encodings(model: &str) -> Result<bool, anyhow::Error> {
-    let mut sat = None;
-    for encoding in MONOTONICITY_ENCODINGS {
-        for cap in [1, 1000] {
-            let context = format!("{encoding:?}, cap {cap}, model:\n{model}");
-            let problem = problem_from_aeon(model)?;
-            let solutions =
-                enumerate_checked(problem, encoding, SoftConstraintStrategy::HARD, cap, 500)
-                    .map_err(|err| anyhow::anyhow!("{err} ({context})"))?;
-            let found = !solutions.is_empty();
-            anyhow::ensure!(
-                *sat.get_or_insert(found) == found,
-                "runs disagree on SAT ({context})"
-            );
-        }
-    }
-    Ok(sat.unwrap_or_default())
-}
-
-// Perturbations of every kind, with monotone and essential regulations: every solution is
-// checked, and all are SAT.
+// Hard properties under every encoding, with caps 1 and 1000: every solution passes the oracle,
+// and all runs agree on SAT.
 #[test]
-fn cegar_solutions_with_perturbations() -> Result<(), anyhow::Error> {
-    let models = [
-        // A fixed variable perturbation: with `a = 1`, every fixed point must have `b = 1`.
-        "a -?? a\na -> b\nb -?? b\n\
-         #! perturbation : declare : p\n\
-         #! perturbation : p : must : variable : a : 1\n\
-         #! perturbed : p : all_fixed_points : q : then : equal : `b` : `1` :\n",
-        // A candidate with an inferred value, and a `when` / `$X` property.
-        "a -| b\nb -?? b\n\
-         #! perturbation : declare : p\n\
-         #! perturbation : p : may : variable : a : ?\n\
-         #! perturbed : p : all_fixed_points : q : when : equal : `a` : `1` :\n\
-         #! perturbed : p : all_fixed_points : q : then : not_equal : `$b` : `1` :\n",
-        // A regulation perturbation next to a wild-type property.
-        "a -?? b\nb -? a\n\
-         #! perturbation : declare : p\n\
-         #! perturbation : p : must : regulation : a : b : 0\n\
-         #! perturbed : p : all_fixed_points : q : then : equal : `b` : `0` :\n\
-         #! all_fixed_points : r : then : equal : `a` : `b` :\n",
-    ];
-    for model in models {
-        assert!(check_all_encodings(model)?, "expected SAT:\n{model}");
-    }
-    Ok(())
-}
-
-// A source variable (a zero-arity update function), and a fully specified function next to
-// uninterpreted ones. Both are SAT.
-#[test]
-fn cegar_solutions_with_special_variables() -> Result<(), anyhow::Error> {
-    // `a` has no regulators. All fixed points need `a = 0`, so `f_a = 1` requires that `b` has
-    // no fixed point for `a = 1`.
-    assert!(check_all_encodings(
-        "a ->? b\nb -?? b\n#! all_fixed_points : p : then : equal : `a` : `0` :\n",
-    )?);
-    // `f_a = !b` is fixed, so a fixed point with `a = 1` has `b = 0`; forbidding it constrains
-    // `f_b`.
-    assert!(check_all_encodings(
-        "a ->? b\nb -| a\nb -?? b\n$a: !b\n\
-         #! all_fixed_points : p : when : equal : `a` : `1` :\n\
-         #! all_fixed_points : p : then : equal : `b` : `1` :\n",
-    )?);
-    Ok(())
-}
-
-// Hard properties hold under every soft-constraint strategy. Here, the soft constraints want the
-// fixed point `11`, which the hard property forbids: UNSAT when they are hard, SAT otherwise.
-#[test]
-fn soft_constraint_strategies() -> Result<(), anyhow::Error> {
-    let model = r#"
-        a -?? a
-        b -?? a
-        a -?? b
-        #! state : declare : s
-        #! state : fixed_point : s : weight : 1
-        #! comparison : equal : `s/a` : `1` : weight : 2
-        #! comparison : equal : `s/b` : `1` : weight : 1
-        #! all_fixed_points : p : when : equal : `a` : `1` :
-        #! all_fixed_points : p : then : equal : `b` : `0` :
-    "#;
-    for encoding in MONOTONICITY_ENCODINGS {
-        for (strategy, sat) in [
-            (SoftConstraintStrategy::HARD, false),
-            (SoftConstraintStrategy::IGNORED, true),
-            (SoftConstraintStrategy::ENFORCED, true),
-        ] {
-            let problem = problem_from_aeon_with(model, true)?;
-            let solutions = enumerate_checked(problem, encoding, strategy, 1000, 50)?;
-            assert_eq!(!solutions.is_empty(), sat, "{encoding:?}, {strategy:?}");
-        }
-    }
-    Ok(())
-}
-
-// A multivalued variable: the only admissible fixed point is `a = 2`. With the state constraint
-// `s/a = 2`, every reported function maps `2 -> 2` and has no other fixed point; requiring
-// `a = 1` instead is UNSAT. The property uses `$a`, which must also work against `0` / `1`.
-#[test]
-fn multivalued_fixed_points() -> Result<(), anyhow::Error> {
-    let model = |then: &str| {
+fn cegar_solutions() -> Result<(), anyhow::Error> {
+    let multivalued = |then: &str| {
         format!(
-            r#"
-            a -?? a
-            #! variable : a : max_value : 2
-            #! state : declare : s
-            #! state : fixed_point : s :
-            #! comparison : equal : `s/a` : `2` :
-            #! all_fixed_points : p : then : equal : `$a` : `{then}` :
-            "#
+            "a -?? a\n#! variable : a : max_value : 2\n#! state : declare : s\n\
+             #! state : fixed_point : s :\n#! comparison : equal : `s/a` : `2` :\n\
+             #! all_fixed_points : p : then : equal : `$a` : `{then}` :\n"
         )
     };
-    for encoding in MONOTONICITY_ENCODINGS {
-        let sat = problem_from_aeon(&model("2"))?;
-        let solutions = enumerate_checked(sat, encoding, SoftConstraintStrategy::HARD, 1000, 100)?;
-        assert!(!solutions.is_empty());
-        for (network, _) in &solutions {
-            let table = network.values().next().unwrap();
-            assert_eq!(table[&vec![2]], 2);
-            assert_ne!(table[&vec![0]], 0);
-            assert_ne!(table[&vec![1]], 1);
+    let models = [
+        // A fixed variable perturbation: with `a = 1`, every fixed point must have `b = 1`.
+        (
+            "a -?? a\na -> b\nb -?? b\n\
+             #! perturbation : declare : p\n\
+             #! perturbation : p : must : variable : a : 1\n\
+             #! perturbed : p : all_fixed_points : q : then : equal : `b` : `1` :\n"
+                .to_string(),
+            true,
+        ),
+        // A candidate with an inferred value, and a `when` / `$X` property.
+        (
+            "a -| b\nb -?? b\n\
+             #! perturbation : declare : p\n\
+             #! perturbation : p : may : variable : a : ?\n\
+             #! perturbed : p : all_fixed_points : q : when : equal : `a` : `1` :\n\
+             #! perturbed : p : all_fixed_points : q : then : not_equal : `$b` : `1` :\n"
+                .to_string(),
+            true,
+        ),
+        // A regulation perturbation next to a wild-type property.
+        (
+            "a -?? b\nb -? a\n\
+             #! perturbation : declare : p\n\
+             #! perturbation : p : must : regulation : a : b : 0\n\
+             #! perturbed : p : all_fixed_points : q : then : equal : `b` : `0` :\n\
+             #! all_fixed_points : r : then : equal : `a` : `b` :\n"
+                .to_string(),
+            true,
+        ),
+        // A source variable (zero-arity function).
+        (
+            "a ->? b\nb -?? b\n#! all_fixed_points : p : then : equal : `a` : `0` :\n".to_string(),
+            true,
+        ),
+        // A fully specified function next to an uninterpreted one.
+        (
+            "a ->? b\nb -| a\nb -?? b\n$a: !b\n\
+             #! all_fixed_points : p : when : equal : `a` : `1` :\n\
+             #! all_fixed_points : p : then : equal : `b` : `1` :\n"
+                .to_string(),
+            true,
+        ),
+        // Multivalued, with `$a` against a constant: `a = 2` is the only admissible fixed point.
+        (multivalued("2"), true),
+        (multivalued("1"), false),
+    ];
+    for (model, expected) in models {
+        for encoding in MONOTONICITY_ENCODINGS {
+            for cap in [1, 1000] {
+                let (_, _, solutions) =
+                    solve_checked(&model, encoding, SoftConstraintStrategy::HARD, cap, 500)
+                        .map_err(|err| {
+                            anyhow::anyhow!("{err} ({encoding:?}, cap {cap}):\n{model}")
+                        })?;
+                assert_eq!(
+                    !solutions.is_empty(),
+                    expected,
+                    "{encoding:?}, cap {cap}:\n{model}"
+                );
+            }
         }
-        let (_, mut solver) =
-            prepare_solver_for_exact(problem_from_aeon(&model("1"))?, true, encoding)?;
-        assert!(solver.check()?.is_none(), "{encoding:?}");
     }
     Ok(())
 }
 
 // Parsing: `when` is optional, `perturbed` properties are read, comparisons accept constants,
-// `X`, and `$X`, and the important mistakes are rejected.
+// `X`, and `$X`, property-level soft metadata is read, and the important mistakes are rejected.
 #[test]
 fn parse_all_fixed_points() -> Result<(), anyhow::Error> {
     let base = "a -?? a\na -?? b\n#! perturbation : declare : p\n#! perturbation : p : must : variable : a : 1\n";
@@ -346,29 +309,30 @@ fn parse_all_fixed_points() -> Result<(), anyhow::Error> {
          #! all_fixed_points : x : then : not_equal : `$b` : `a` :\n\
          #! perturbed : p : all_fixed_points : y : then : equal : `b` : `1` :\n"
     ))?;
-    let properties = problem
-        .constraints()
-        .filter_map(|(c, p)| {
-            c.downcast_ref::<AllFixedPoints>().map(|c| {
-                (
-                    c.name().to_string(),
-                    c.when().len(),
-                    c.then().len(),
-                    p.clone(),
-                )
-            })
-        })
+    let parsed = properties(&problem)
+        .into_iter()
+        .map(|(c, p)| (c.name(), c.when().len(), c.then().len(), p))
         .collect_vec();
-    assert_eq!(
-        properties,
-        vec![
-            ("x".to_string(), 1, 1, None),
-            ("y".to_string(), 0, 1, Some("p".to_string()))
-        ]
-    );
+    assert_eq!(parsed, vec![("x", 1, 1, None), ("y", 0, 1, Some("p"))]);
+
+    // Property-level soft metadata (read with weights): the defaults are class 0 and weight 1.
+    for (metadata, soft) in [("weight : 3", (0, 3)), ("priority_class : 2", (2, 1))] {
+        let problem = problem_from_aeon_with(
+            &format!(
+                "{base}#! all_fixed_points : x : then : equal : `b` : `1` :\n#! all_fixed_points : x : {metadata}\n"
+            ),
+            true,
+        )?;
+        let expected = (soft.0, BigRational::from_integer(soft.1.into()));
+        assert_eq!(
+            properties(&problem)[0].0.soft(),
+            Some(&expected),
+            "{metadata}"
+        );
+    }
 
     // Errors that guard real mistakes: an incomplete line (would be dropped silently), a state
-    // in an operand, and weights (not supported yet).
+    // in an operand, a non-positive weight, and per-`then` weights (not supported).
     let cases = [
         (
             "#! all_fixed_points : x : when : equal : `a`\n",
@@ -380,10 +344,11 @@ fn parse_all_fixed_points() -> Result<(), anyhow::Error> {
             false,
             "no state",
         ),
+        ("#! all_fixed_points : x : weight : 0\n", true, "positive"),
         (
-            "#! all_fixed_points : x : weight : 1\n",
+            "#! all_fixed_points : x : then : equal : `a` : `1` : weight : 1\n",
             true,
-            "not supported yet",
+            "not supported",
         ),
     ];
     for (annotations, weights, message) in cases {
@@ -398,9 +363,116 @@ fn parse_all_fixed_points() -> Result<(), anyhow::Error> {
         );
     }
 
-    // Without weights, soft metadata of `then` (and of the property) is ignored.
-    problem_from_aeon(&format!(
+    // Without weights, all soft metadata is ignored (the property is hard).
+    let problem = problem_from_aeon(&format!(
         "{base}#! all_fixed_points : x : then : equal : `b` : `1` : weight : 1\n#! all_fixed_points : x : weight : 1\n"
     ))?;
+    assert_eq!(properties(&problem)[0].0.soft(), None);
     Ok(())
+}
+
+/// The fixture `all-fixed-points-soft.aeon`: `s` is a fixed point with `a = 0`, so the soft
+/// property costs 3 per fixed point `0b`, i.e., per fixed point of `f_b` (at least one).
+const SOFT_MODEL: &str = include_str!("../../../data/example_simple/all-fixed-points-soft.aeon");
+
+// Soft properties: the optimum has the minimal number of violating fixed points (oracle); `HARD`
+// makes the property hard (UNSAT here); `IGNORED` runs CEGAR without enforcing the lemmas (SAT).
+// A class-0 property beats a class-1 ordinary soft constraint that wants the fixed point `s` to
+// have `a = 1`: class 0 only comes from the property (its lemmas are asserted while solving), so
+// this checks that its Z3 objective is still created first. `%soft` is rejected.
+#[test]
+fn soft_properties() -> Result<(), anyhow::Error> {
+    let priorities = r#"
+        a -?? a
+        #! state : declare : s
+        #! state : fixed_point : s :
+        #! comparison : equal : `s/a` : `1` : priority_class : 1
+        #! all_fixed_points : p : then : equal : `a` : `0` :
+        #! all_fixed_points : p : priority_class : 0
+    "#;
+    for encoding in MONOTONICITY_ENCODINGS {
+        let first = |model, strategy| -> Result<Option<Vec<usize>>, anyhow::Error> {
+            let (encoder, _, solutions) = solve_checked(model, encoding, strategy, 1000, 1)?;
+            Ok(solutions
+                .first()
+                .map(|it| violation_counts(&encoder.problem, it)))
+        };
+        let enforced = SoftConstraintStrategy::ENFORCED;
+        assert_eq!(first(SOFT_MODEL, enforced)?, Some(vec![1]), "{encoding:?}");
+        assert_eq!(first(SOFT_MODEL, SoftConstraintStrategy::HARD)?, None);
+        assert!(first(SOFT_MODEL, SoftConstraintStrategy::IGNORED)?.is_some());
+        assert_eq!(first(priorities, enforced)?, Some(vec![0]), "{encoding:?}");
+    }
+
+    let options = EnumerationOptions {
+        projection: vec![BlockingAtom::from_str("%soft")?],
+        ..Default::default()
+    };
+    let problem = problem_from_aeon_with(SOFT_MODEL, true)?;
+    let Err(error) = prepare_exact_solver_with(
+        problem,
+        true,
+        MonotonicityEncoding::InstantiatedLazy,
+        Some(&options),
+        SoftConstraintStrategy::ENFORCED,
+    ) else {
+        panic!("`%soft` with a soft property must be rejected");
+    };
+    assert!(error.to_string().contains("`%soft`"), "{error}");
+    Ok(())
+}
+
+// A fixed point violating several properties of one perturbation gets one hard lemma if one of
+// them is hard, otherwise one soft lemma per priority class with the summed weight of the violated
+// properties of that class.
+#[test]
+fn shared_counterexamples() -> Result<(), anyhow::Error> {
+    // `SOFT_MODEL` (`a_on`, weight 3) plus `a_on2` with the given metadata, violated by the same
+    // fixed points, and the expected `(class, weight)` of the soft lemmas. With separate lemmas
+    // per property, class 0 of the first case would have weights 3 and 2, not 5.
+    let cases = [
+        ("weight : 2", vec![(0, 5)]),
+        ("priority_class : 1", vec![(0, 3), (1, 1)]),
+    ];
+    // A hard and a soft property violated by the same fixed points: only hard lemmas.
+    let mixed = r#"
+        a -?? a
+        #! all_fixed_points : hard : then : equal : `a` : `1` :
+        #! all_fixed_points : soft : then : equal : `a` : `1` :
+        #! all_fixed_points : soft : weight : 2
+    "#;
+    for encoding in MONOTONICITY_ENCODINGS {
+        for (metadata, expected) in &cases {
+            let model = format!(
+                "{SOFT_MODEL}#! all_fixed_points : a_on2 : then : equal : `a` : `1` :\n#! all_fixed_points : a_on2 : {metadata}\n"
+            );
+            let (encoder, solver, solutions) =
+                solve_checked(&model, encoding, SoftConstraintStrategy::ENFORCED, 1000, 1)?;
+            let counts = violation_counts(&encoder.problem, &solutions[0]);
+            assert_eq!(counts, vec![1, 1], "{encoding:?}, {metadata}");
+            let weights = soft_lemma_weights(&solver);
+            let expected = expected
+                .iter()
+                .map(|(class, weight)| (*class, BigRational::from_integer((*weight).into())))
+                .collect::<BTreeSet<_>>();
+            assert_eq!(weights, expected, "{encoding:?}, {metadata}");
+        }
+
+        let (encoder, solver, solutions) =
+            solve_checked(mixed, encoding, SoftConstraintStrategy::ENFORCED, 1000, 1)?;
+        let counts = violation_counts(&encoder.problem, &solutions[0]);
+        assert_eq!(counts, vec![0, 0], "{encoding:?}");
+        assert!(soft_lemma_weights(&solver).is_empty(), "{encoding:?}");
+    }
+    Ok(())
+}
+
+/// The distinct `(class, weight)` of the soft assertions of `solver`, without the zero-weight
+/// class placeholders.
+fn soft_lemma_weights(solver: &Solver) -> BTreeSet<(u32, BigRational)> {
+    solver
+        .soft_constraints()
+        .filter(|(_, _, weight)| !weight.is_zero())
+        .map(|(_, class, weight)| (*class, weight.clone()))
+        .collect()
 }

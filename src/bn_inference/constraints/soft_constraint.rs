@@ -49,19 +49,27 @@ impl SoftConstraint {
         }
     }
 
-    /// Wraps a given constraint into a soft constraint if applicable
-    /// based on the provided model annotation.
+    /// Read the soft metadata `(priority_class, weight)` of the provided model annotation, or
+    /// `None` if it has neither a `weight` nor a `priority_class` key. A missing class is `0`, and
+    /// a missing weight is `1`.
     ///
     /// Fails if the weight is not positive: Z3 cannot handle negative weights, and zero weights
     /// would break the guarantees of soft constraint enumeration (e.g., the maximal sets of
     /// satisfied soft constraints).
     ///
-    /// The soft constraint is created if the annotation contains either a valid `weight` or
-    /// `priority-class` key. If neither is provided, it remains a hard constraint.
-    pub fn wrap_if_soft<INNER: SimpleInferenceConstraint + InferenceConstraint + 'static>(
-        inner: INNER,
-        metadata: &ModelAnnotation,
-    ) -> Result<Box<dyn InferenceConstraint>, Error> {
+    /// Also fails if `weight` or `priority_class` is followed by more keys on its line (e.g.,
+    /// `weight : 10 : priority_class : 7`): only the last key of a line gets a value, so such a
+    /// constraint would otherwise silently become hard. Each key goes on its own line.
+    pub fn read_metadata(metadata: &ModelAnnotation) -> Result<Option<(u32, BigRational)>, Error> {
+        for key in [ConstraintStrings::PRIORITY_CLASS, ConstraintStrings::WEIGHT] {
+            if let Some(node) = metadata.get_child(&[key])
+                && !node.children().is_empty()
+            {
+                bail!(
+                    "Malformed `{key}`: it must end its line; write `weight` and `priority_class` on separate lines."
+                );
+            }
+        }
         let mut priority_class: Option<u32> = None;
         if let Some(class) = metadata.get_value(&[ConstraintStrings::PRIORITY_CLASS]) {
             priority_class = Some(class.parse::<u32>()?);
@@ -75,15 +83,26 @@ impl SoftConstraint {
             weight = Some(value);
         };
         if priority_class.is_none() && weight.is_none() {
-            return Ok(Box::new(inner));
+            return Ok(None);
         };
-        let priority_class = priority_class.unwrap_or(0u32);
-        let weight = weight.unwrap_or(BigRational::one());
-        Ok(Box::new(Self::with_weight_and_class(
-            inner,
-            weight,
-            priority_class,
+        Ok(Some((
+            priority_class.unwrap_or(0u32),
+            weight.unwrap_or(BigRational::one()),
         )))
+    }
+
+    /// Wraps a given constraint into a soft constraint if the provided model annotation has soft
+    /// metadata (see [`SoftConstraint::read_metadata`]); otherwise, it remains a hard constraint.
+    pub fn wrap_if_soft<INNER: SimpleInferenceConstraint + InferenceConstraint + 'static>(
+        inner: INNER,
+        metadata: &ModelAnnotation,
+    ) -> Result<Box<dyn InferenceConstraint>, Error> {
+        Ok(match Self::read_metadata(metadata)? {
+            Some((priority_class, weight)) => {
+                Box::new(Self::with_weight_and_class(inner, weight, priority_class))
+            }
+            None => Box::new(inner),
+        })
     }
 }
 
@@ -101,6 +120,10 @@ impl InferenceConstraint for SoftConstraint {
         solver.assert_soft(&assertion, self.priority_class, &self.weight)?;
         Ok(())
     }
+
+    fn soft_priority_class(&self) -> Option<u32> {
+        Some(self.priority_class)
+    }
 }
 
 impl Debug for SoftConstraint {
@@ -110,5 +133,31 @@ impl Debug for SoftConstraint {
             "SoftConstraint {{ constraint: {:?}, weight: {}, priority_class: {} }}",
             self.constraint, self.weight, self.priority_class
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SoftConstraint;
+    use biodivine_lib_param_bn::ModelAnnotation;
+    use num_rational::BigRational;
+
+    #[test]
+    fn read_metadata_needs_one_key_per_line() {
+        let read =
+            |lines: &str| SoftConstraint::read_metadata(&ModelAnnotation::from_model_string(lines));
+
+        let separate = read("#! weight : 10\n#! priority_class : 7\n").unwrap();
+        assert_eq!(separate, Some((7, BigRational::from_integer(10.into()))));
+
+        // On one line, only `priority_class` (resp. `weight`) gets a value, nested under the other
+        // key, so the metadata would silently be lost.
+        for line in [
+            "#! weight : 10 : priority_class : 7\n",
+            "#! priority_class : 7 : weight : 10\n",
+        ] {
+            let error = read(line).unwrap_err();
+            assert!(error.to_string().contains("separate lines"), "{error}");
+        }
     }
 }

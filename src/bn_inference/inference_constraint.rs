@@ -15,6 +15,19 @@ pub trait InferenceConstraint: Downcast + Debug {
     /// Assert this constraint into the given [`Solver`], relying on data from the given
     /// [`InferenceProblem`] and [`Encoder`].
     fn assert_self(&self, encoder: &dyn Encoder, solver: &mut Solver) -> Result<(), anyhow::Error>;
+
+    /// The priority class of the soft assertions this constraint can make (`None` if it only
+    /// makes hard assertions).
+    ///
+    // TODO: This is sort of a workaround since not all types of "soft" constraints fit into the
+    //       SoftConstraint framework, but we still need an easy way to check for potential
+    //       priority classes (without downcasting to the concrete constraint type). For example,
+    //       this can be used for CEGAR properties like AllFixedPoints. In the future (once there
+    //       are more such special cases), we may refactor the constraint system to be more
+    //       flexible.
+    fn soft_priority_class(&self) -> Option<u32> {
+        None
+    }
 }
 
 impl_downcast!(InferenceConstraint);

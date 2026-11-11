@@ -877,31 +877,27 @@ impl InferenceProblem {
 
         self.assert_perturbed_annotations(psbn, annotation, true)?;
 
-        // TODO:
-        //  A hack that enforces proper ordering of soft constraints.
-        //  Later implementations should probably just introduce priority class
-        //  as a property on all constraints and use it to introduce them in sorted order.
-        //  This way, if someone wants to later do a "custom soft constraint", it may clash
-        //  with this countermeasure. Also, this is something that should really be done by the
-        //  encoder, assuming we ever get to some additional refactoring in there.
+        // Z3 creates its (lexicographic) objectives in the order in which it first sees their
+        // priority classes. Insert one zero-weight placeholder per class (from
+        // `InferenceConstraint::soft_priority_class`), in ascending order, before every other
+        // constraint.
+        // TODO: This should really be done by the encoder.
 
-        let mut existing_priority_classes = BTreeSet::new();
-        for (c, _) in &self.inference_constraints {
-            let Some(c) = c.downcast_ref::<SoftConstraint>() else {
-                continue;
-            };
-            existing_priority_classes.insert(c.priority_class);
-        }
+        let existing_priority_classes = self
+            .inference_constraints
+            .iter()
+            .filter_map(|(c, _)| c.soft_priority_class())
+            .collect::<BTreeSet<_>>();
 
         for priority_class in existing_priority_classes.iter().rev() {
-            let do_nothing = SoftConstraint::with_weight_and_class(
+            let do_nothing_constraint = SoftConstraint::with_weight_and_class(
                 RawConstraint::from(Bool::from_bool(true)),
                 BigRational::zero(),
                 *priority_class,
             );
 
             self.inference_constraints
-                .insert(0, (Box::new(do_nothing), None));
+                .insert(0, (Box::new(do_nothing_constraint), None));
         }
 
         Ok(())

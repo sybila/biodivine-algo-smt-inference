@@ -1,5 +1,5 @@
 use crate::bn_inference::constraints::{
-    CmpOp, ComparedValue, ConstraintStrings, StateIsFixedPoint, ValueComparison,
+    CmpOp, ComparedValue, ConstraintStrings, SoftConstraint, StateIsFixedPoint, ValueComparison,
     check_variable_domain, check_variable_exists, sorted_map,
 };
 use crate::bn_inference::{
@@ -12,27 +12,24 @@ use crate::smt_solver::extensions::all_fixed_points_cegar::{
 use anyhow::{Error, anyhow, bail};
 use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation};
 use log::info;
+use num_rational::BigRational;
 use z3::ast::Bool;
 
 /// Every fixed point that satisfies all `when` comparisons must satisfy all `then` comparisons
 /// (under a perturbation, the fixed points of the perturbed network). Enforced by CEGAR: see
 /// [`AllFixedPointsCegarExtension`], built by `ProblemEncoder::prepare`.
 ///
-/// Syntax (`when` is optional, at least one `then` is required):
-///
-/// ```text
-/// #! all_fixed_points : <name> : when : <op> : <lhs> : <rhs> :
-/// #! all_fixed_points : <name> : then : <op> : <lhs> : <rhs> :
-/// #! perturbed : <perturbation> : all_fixed_points : <name> : ...
-/// ```
-///
 /// Operands are constants, `X`, or `$X` (read as `X`, which equals it at a fixed point). The
 /// comparisons are stored over the undeclared state [`AFP_COUNTEREXAMPLE_STATE`].
+///
+/// A soft property costs `weight` in `priority_class` for every violating fixed point.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct AllFixedPoints {
     name: String,
     when: Vec<ValueComparison>,
     then: Vec<ValueComparison>,
+    /// `(priority_class, weight)` of a soft property; `None` if it is hard.
+    soft: Option<(u32, BigRational)>,
 }
 
 /// The fresh state that the comparisons of an [`AllFixedPoints`] refer to (the counterexample).
@@ -95,11 +92,17 @@ impl AllFixedPoints {
         &self.then
     }
 
+    /// `(priority_class, weight)` of a soft property; `None` if it is hard.
+    pub fn soft(&self) -> Option<&(u32, BigRational)> {
+        self.soft.as_ref()
+    }
+
     /// Read all `all_fixed_points` properties from `annotation` (the root, or a
     /// `perturbed : <name>` node).
     ///
-    /// Soft metadata (`weight` / `priority_class`) is not supported yet. With `with_weights`,
-    /// it is rejected; otherwise it is ignored, like for the other constraints read without
+    /// With `with_weights`, the property-level `weight` / `priority_class` make the property soft
+    /// (see [`SoftConstraint::read_metadata`]), and metadata on `then` comparisons is rejected;
+    /// otherwise, all soft metadata is ignored, like for the other constraints read without
     /// weights. Metadata under `when` is always rejected (`when` is the hard context).
     pub fn read_from(
         psbn: &BooleanNetwork,
@@ -114,16 +117,12 @@ impl AllFixedPoints {
             reject_value(node, &format!("all_fixed_points : {name}"))?;
             for key in sorted_map(node.children()).into_keys() {
                 match key.as_str() {
-                    ConstraintStrings::WHEN | ConstraintStrings::THEN => {}
-                    ConstraintStrings::WEIGHT | ConstraintStrings::PRIORITY_CLASS => {
-                        if with_weights {
-                            bail!(
-                                "Soft `all_fixed_points` (`{key}` of `{name}`) is not supported yet."
-                            );
-                        }
-                    }
+                    ConstraintStrings::WHEN
+                    | ConstraintStrings::THEN
+                    | ConstraintStrings::WEIGHT
+                    | ConstraintStrings::PRIORITY_CLASS => {}
                     _ => bail!(
-                        "Unknown key `{key}` in `all_fixed_points : {name}`; expected `when` or `then`."
+                        "Unknown key `{key}` in `all_fixed_points : {name}`; expected `when`, `then`, `weight`, or `priority_class`."
                     ),
                 }
             }
@@ -136,16 +135,23 @@ impl AllFixedPoints {
             let (then, then_soft) = read_comparisons(node, ConstraintStrings::THEN, name, psbn)?;
             if then_soft && with_weights {
                 bail!(
-                    "Weighted `then` comparisons of `all_fixed_points : {name}` are not supported yet."
+                    "Weights on `then` comparisons of `all_fixed_points : {name}` are not supported; use a property-level `weight` / `priority_class`."
                 );
             }
             if then.is_empty() {
                 bail!("`all_fixed_points : {name}` needs at least one `then` comparison.");
             }
+            let soft = if with_weights {
+                SoftConstraint::read_metadata(node)
+                    .map_err(|err| anyhow!("In `all_fixed_points : {name}`: {err}"))?
+            } else {
+                None
+            };
             result.push(AllFixedPoints {
                 name: name.clone(),
                 when,
                 then,
+                soft,
             });
         }
         Ok(result)
@@ -245,9 +251,11 @@ impl AllFixedPoints {
 
         Ok(AllFixedPointsProperty::new(
             label,
+            perturbation.map(str::to_string),
             counterexample_atoms,
             is_fixed_point,
             violates_property,
+            self.soft.clone(),
         ))
     }
 }
@@ -285,5 +293,11 @@ impl InferenceConstraint for AllFixedPoints {
             self.name
         );
         Ok(())
+    }
+
+    /// The class of a soft property, whose lemmas are only asserted while solving (so that
+    /// `initialize_constraints_and_weights` creates its Z3 objective in class order).
+    fn soft_priority_class(&self) -> Option<u32> {
+        self.soft.as_ref().map(|(class, _)| *class)
     }
 }

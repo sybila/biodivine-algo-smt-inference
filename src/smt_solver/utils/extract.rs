@@ -83,6 +83,18 @@ pub fn extract_function_type_signature(
     Ok((args, out))
 }
 
+/// The value of the Boolean `formula` in `model` (with model completion).
+///
+/// # Panics
+///
+/// Fails if `formula` does not evaluate to a Boolean constant (it is from another context).
+pub fn model_eval_bool(formula: &Bool, model: &Model) -> bool {
+    model
+        .eval(formula, true)
+        .and_then(|it| it.as_bool())
+        .expect("Correctness violation: Formula does not evaluate to a Boolean.")
+}
+
 /// Assume the given expression is a function application with `Int`/`Bool` arguments.
 /// Evaluate the arguments of this function application and the function itself.
 ///

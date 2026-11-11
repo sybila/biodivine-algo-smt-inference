@@ -3,6 +3,7 @@ use crate::bn_inference::{PerturbationValue, PerturbedElement, UpdateFunctionDef
 use crate::smt_solver::Solver;
 use crate::smt_solver::utils::{
     FunctionApplications, IntFunction, collect_function_applications, decode_point_function,
+    model_eval_bool,
 };
 
 use anyhow::anyhow;
@@ -10,7 +11,6 @@ use biodivine_lib_param_bn::{BooleanNetwork, FnUpdate, Regulation, RegulatoryGra
 use linked_hash_set::LinkedHashSet;
 use std::collections::BTreeMap;
 use z3::Model;
-use z3::ast::Bool;
 
 impl ProblemEncoder {
     /// Extract the valuation of variables in the given state according to the provided Z3 model.
@@ -82,7 +82,7 @@ impl ProblemEncoder {
             .and_then(|entries| entries.get(&element))
             .unwrap_or_else(|| panic!("Unknown element in perturbation `{perturbation}`."));
         if let Some(selector) = self.perturbation_selector_symbol(perturbation, element)
-            && !eval_bool(selector, model)
+            && !model_eval_bool(selector, model)
         {
             // This candidate is left unperturbed, so its value is not relevant.
             return None;
@@ -300,12 +300,4 @@ impl ProblemEncoder {
         }
         Ok(bn)
     }
-}
-
-/// Value of `formula` in `model`, with model completion.
-fn eval_bool(formula: &Bool, model: &Model) -> bool {
-    model
-        .eval(formula, true)
-        .and_then(|it| it.as_bool())
-        .expect("Correctness violation: Formula does not evaluate to a Boolean.")
 }

@@ -9,6 +9,7 @@ use biodivine_algo_smt_inference::smt_solver::extensions::all_fixed_points_cegar
 };
 use biodivine_algo_smt_inference::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use biodivine_algo_smt_inference::smt_solver::extensions::projection_enumeration::PointBlockingStrategy;
+use biodivine_algo_smt_inference::smt_solver::utils::model_eval_bool;
 use biodivine_algo_smt_inference::smt_solver::{SoftConstraintStrategy, Solver};
 use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation};
 use clap::Parser;
@@ -94,7 +95,9 @@ struct Arguments {
 
     /// If set to `true`, the solver will also print a summary of violated soft constraints
     /// for found solutions. With `--soft-constraint-strategy=enforced`, the summary starts with
-    /// the penalty bounds reported by the Z3 optimization.
+    /// the penalty bounds reported by the Z3 optimization. Soft `all_fixed_points` properties are
+    /// included in the per-class penalties; a line per property then only details its number of
+    /// violating fixed points.
     /// If `verbose` is set to `debug`, it also prints every violated constraint.
     #[clap(long, default_value = "false")]
     print_soft_constraints: bool,
@@ -303,6 +306,11 @@ fn print_details(
 /// those not blocked yet, so the bounds are specific to it). With `debug` logging, every
 /// violated constraint is logged.
 ///
+/// The soft lemmas of soft `all_fixed_points` properties (one per known violating fixed point and
+/// class, weighted by the properties it violates) count as soft constraints of their class, as
+/// they do for Z3, and each such property gets a line with its number of violating fixed points.
+/// They need the solver, so intermediate models (`solver = None`) leave them out.
+///
 /// TODO: This code should be simplified once we have a nicer way of handling priority classes.
 fn print_soft_constraints(
     encoder: &ProblemEncoder,
@@ -319,6 +327,7 @@ fn print_soft_constraints(
 
     let mut per_class_data: BTreeMap<u32, ViolationStats> = BTreeMap::new();
 
+    // Go over all standard soft constraints.
     for (constraint, perturbation) in encoder.problem.constraints() {
         let Some(constraint) = constraint.downcast_ref::<SoftConstraint>() else {
             continue;
@@ -340,15 +349,38 @@ fn print_soft_constraints(
             constraint.constraint.mk_assertion(encoder)?
         };
 
-        let is_satisfied = model
-            .eval(&formula, true)
-            .and_then(|it| it.as_bool())
-            .expect("Constraint cannot be evaluated.");
+        let is_satisfied = model_eval_bool(&formula, model);
 
         if !is_satisfied {
             data.violated_constraints += 1;
             data.violated += &constraint.weight;
             debug!("Violated: `{constraint:?}`");
+        }
+    }
+
+    // Go over all `all_fixed_points` properties and their soft cegar-based lemmas.
+    let mut afp_property_lines = Vec::new(); // details for additional prints
+    if let Some(cegar) = solver.and_then(|it| it.find_extension::<AllFixedPointsCegarExtension>()) {
+        for (class, weight, violated) in cegar.soft_lemmas(model) {
+            let data = per_class_data.entry(class).or_default();
+            data.total += &weight;
+            data.total_constraints += 1;
+            if violated {
+                data.violated += &weight;
+                data.violated_constraints += 1;
+            }
+        }
+        for (index, property) in cegar.properties().iter().enumerate() {
+            let Some((class, weight)) = property.soft() else {
+                continue;
+            };
+            // The class exists even without lemmas: it has a Z3 objective (a placeholder).
+            per_class_data.entry(*class).or_default();
+            let violated = cegar.count_violating_fixed_points(index, model);
+            afp_property_lines.push(format!(
+                "    {}: {violated} violating fixed point(s), class {class}, weight {weight}",
+                property.label()
+            ));
         }
     }
 
@@ -370,6 +402,13 @@ fn print_soft_constraints(
             "class {cls}: penalty {} of {}, violated {} of {} constraints{bounds}",
             data.violated, data.total, data.violated_constraints, data.total_constraints,
         );
+    }
+    // Details only: the soft properties are already included in the class lines above.
+    if !afp_property_lines.is_empty() {
+        println!("soft all_fixed_points details (weights already included above):");
+        for line in afp_property_lines {
+            println!("{line}");
+        }
     }
 
     Ok(())
