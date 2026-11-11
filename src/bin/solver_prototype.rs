@@ -9,9 +9,9 @@ use biodivine_algo_smt_inference::smt_solver::extensions::all_fixed_points_cegar
 };
 use biodivine_algo_smt_inference::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use biodivine_algo_smt_inference::smt_solver::extensions::projection_enumeration::PointBlockingStrategy;
-use biodivine_algo_smt_inference::smt_solver::utils::model_eval_bool;
+use biodivine_algo_smt_inference::smt_solver::utils::{IntFunction, model_eval_bool};
 use biodivine_algo_smt_inference::smt_solver::{SoftConstraintStrategy, Solver};
-use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation};
+use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation, VariableId};
 use clap::Parser;
 use clap::builder::PossibleValuesParser;
 use log::{debug, error, info};
@@ -148,6 +148,11 @@ struct Arguments {
     /// over all rounds is not limited.
     #[clap(long, default_value_t = DEFAULT_MAX_CEX_PER_PROP_PER_ROUND, value_parser = parse_cex_per_prop_per_round)]
     cegar_max_cex_per_prop_per_round: usize,
+
+    /// If set to `true`, the solver also prints every candidate network that CEGAR rejects (for
+    /// `all_fixed_points` properties) based on the selected print options.
+    #[clap(long, default_value = "false")]
+    print_cegar_candidates: bool,
 }
 
 fn soft_constraint_strategy(soft_constraint_strategy: &str) -> SoftConstraintStrategy {
@@ -231,6 +236,63 @@ fn numbered_output_path(path: &str, index: usize) -> String {
     }
 }
 
+/// Print the `--- Update functions ---` section with the rules of the given decoded `functions`.
+fn print_update_rules(
+    encoder: &ProblemEncoder,
+    psbn: &BooleanNetwork,
+    functions: &BTreeMap<VariableId, IntFunction>,
+) {
+    println!("--- Update functions ---");
+    for (var, function) in functions {
+        let regulators = encoder.problem[*var]
+            .regulators_iter()
+            .map(|it| psbn.get_variable_name(it).clone())
+            .collect::<Vec<_>>();
+        println!(
+            "{}({}):",
+            psbn.get_variable_name(*var),
+            regulators.join(", ")
+        );
+        for rule in function.rules(&regulators) {
+            println!("    {rule}");
+        }
+    }
+}
+
+/// Print a candidate that CEGAR rejected: the counterexamples per property, then the parts
+/// selected by `args`, with the update rules of the checked `functions`.
+fn print_cegar_candidate(
+    encoder: &ProblemEncoder,
+    model: &Model,
+    functions: &BTreeMap<String, IntFunction>,
+    counterexamples: &[(String, Vec<Vec<u32>>)],
+    psbn: &BooleanNetwork,
+    args: &Arguments,
+) -> Result<(), anyhow::Error> {
+    // First print the counterexample fixed-points.
+    println!("--- Counterexamples ---");
+    for (label, valuations) in counterexamples {
+        for valuation in valuations {
+            let values = psbn
+                .variables()
+                .zip(valuation)
+                .map(|(var, value)| format!("{} = {value}", psbn.get_variable_name(var)))
+                .collect::<Vec<_>>();
+            println!("{label}: {}", values.join(", "));
+        }
+    }
+
+    // Now print the rest of the details about the candidate.
+    if args.print_update_rules {
+        print_update_rules(encoder, psbn, &encoder.complete_update_functions(functions));
+    }
+    print_details(encoder, None, model, psbn, args)?;
+    if !has_printable_details(args) {
+        println!();
+    }
+    Ok(())
+}
+
 /// Print the parts of a model selected by `args`, followed by an empty line (if anything is
 /// printed). Intermediate optimization models pass `solver = None`, which skips the update
 /// functions and the Z3 bounds.
@@ -244,22 +306,9 @@ fn print_details(
     if let Some(solver) = solver
         && args.print_update_rules
     {
-        println!("--- Update functions ---");
         let variables = psbn.variables().collect::<Vec<_>>();
-        for (var, function) in encoder.decode_update_functions(&variables, solver, model)? {
-            let regulators = encoder.problem[var]
-                .regulators_iter()
-                .map(|it| psbn.get_variable_name(it).clone())
-                .collect::<Vec<_>>();
-            println!(
-                "{}({}):",
-                psbn.get_variable_name(var),
-                regulators.join(", ")
-            );
-            for rule in function.rules(&regulators) {
-                println!("    {rule}");
-            }
-        }
+        let functions = encoder.decode_update_functions(&variables, solver, model)?;
+        print_update_rules(encoder, psbn, &functions);
     }
 
     if args.print_state_valuations {
@@ -576,6 +625,35 @@ fn main() -> Result<(), anyhow::Error> {
         }))?;
     }
 
+    // Counter for CEGAR candidates rejected while searching the current solution.
+    let cegar_candidates = Rc::new(Cell::new(0usize));
+    if args.print_cegar_candidates
+        && let Some(cegar) = solver.find_extension_mut::<AllFixedPointsCegarExtension>()
+    {
+        let args_copy = args.clone();
+        let psbn_copy = psbn.clone();
+        let encoder_copy = encoder.clone();
+        let current_solution = current_solution.clone();
+        let cegar_candidates = cegar_candidates.clone();
+        cegar.set_candidate_handler(Box::new(move |model, functions, counterexamples| {
+            cegar_candidates.set(cegar_candidates.get() + 1);
+            println!(
+                "=== CEGAR candidate #{} (solution #{}) ===",
+                cegar_candidates.get(),
+                current_solution.get()
+            );
+            print_cegar_candidate(
+                encoder_copy.as_ref(),
+                model,
+                functions,
+                counterexamples,
+                psbn_copy.as_ref(),
+                args_copy.as_ref(),
+            )
+            .expect("Failed to report a CEGAR candidate");
+        }));
+    }
+
     info!("Checking for solution...");
 
     let sat = if args.solutions > 1 {
@@ -584,7 +662,9 @@ fn main() -> Result<(), anyhow::Error> {
             info!("Found valid solution {index}.");
             report_solution(&encoder, solver, model, &psbn, &args, Some(index))?;
             current_solution.set(index + 1);
-            intermediate_models.set(0); // Reset the counter of intermediate models.
+            // Reset the counters of intermediate models and CEGAR candidates.
+            intermediate_models.set(0);
+            cegar_candidates.set(0);
             Ok(())
         })?;
         found > 0

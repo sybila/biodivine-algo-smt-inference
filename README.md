@@ -27,7 +27,7 @@ Each reported solution starts with a `=== Solution #n ===` header (without enume
 Use `--solver` to choose a monotonicity strategy: `instantiated-eager` (default), `instantiated-lazy`, `quantified-individual`, or `quantified-merge`. 
 Use `--soft-constraint-strategy` to choose how soft constraints are treated: `forbidden` (reject a problem that contains any soft constraint; default), `hard` (assert as hard), `ignored` (record but do not enforce), or `enforced` (optimize). 
 `--print-soft-constraints` prints, per priority class, the penalty of every reported solution and the number of soft constraints it violates; under `enforced`, also the penalty bounds reported by Z3's optimization (when enumerating, each solution is optimal among those not yet enumerated, so its penalty can only grow). 
-`--cegar-max-cex-per-prop-per-round` concerns `all_fixed_points` properties (see **All fixed points** below). 
+`--cegar-max-cex-per-prop-per-round` and `--print-cegar-candidates` currently concern `all_fixed_points` properties (see **All fixed points** below). 
 `--print-intermediate-results` prints incremental optimize models, each under a `=== Intermediate model #k (optimizing solution #n) ===` header (states, perturbations, and softs only; no update-rule decode or `.aeon` save). When enumerating, it applies to every solution, so the intermediate models are interleaved with the solutions.
 
 The deprecated binaries use `--solver` for the same monotonicity encodings and can print `?` for UNKNOWN. The deprecated weighted binary is single-solution only.
@@ -141,7 +141,10 @@ The parser rejects unknown keys, values outside the domain, regulations that do 
 #! perturbed : ctrl : all_fixed_points : no_b : then : equal : `b` : `0` :
 ```
 
-These properties are enforced by CEGAR: each candidate network is checked for fixed points that violate a property, and each such counterexample is excluded by a lemma ("this state is not a fixed point") before solving again. `--cegar-max-cex-per-prop-per-round` (default 1000) limits the counterexamples per property and round; with `-v`, each round's new counterexamples are logged. Examples are in `data/example_simple/all-fixed-points-{sat,unsat,perturbed-sat,perturbed-inferred}.aeon` (the last one with unknown update functions and a knockout).
+These properties are enforced by CEGAR: each candidate network is checked for fixed points that violate a property, and each such counterexample is excluded by a lemma ("this state is not a fixed point") before solving again. 
+`--cegar-max-cex-per-prop-per-round` (default 100) limits the counterexamples per property and round; with `-v`, each round's new counterexamples are logged. 
+`--print-cegar-candidates` prints every rejected CEGAR candidate.
+Examples are in `data/example_simple/all-fixed-points-{sat,unsat,perturbed-sat,perturbed-inferred}.aeon` (the last one with unknown update functions and a knockout).
 
 A property becomes soft with a property-level `weight` and/or `priority_class` (defaults: weight 1, class 0; the weight must be positive). Each violating fixed point then costs the weight in that class, so the optimum minimizes the (weighted) number of violating fixed points; each lemma above becomes a soft constraint. A fixed point that violates several properties (of the same perturbation) gets a single lemma: hard if one of them is hard, otherwise one soft constraint per class whose weight is the sum of their weights. Example: `data/example_simple/all-fixed-points-soft.aeon`.
 

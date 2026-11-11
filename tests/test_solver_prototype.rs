@@ -281,7 +281,7 @@ fn run_inference_all_fixed_points() {
         ("all-fixed-points-sat", "1\n"),
         ("all-fixed-points-unsat", "0\n"),
         ("all-fixed-points-perturbed-sat", "1\n"),
-        // Uninterpreted functions and a knockout: needs CEGAR refinement.
+        // Uninterpreted functions and a knockout.
         ("all-fixed-points-perturbed-inferred", "1\n"),
     ] {
         Command::cargo_bin("solver_prototype")

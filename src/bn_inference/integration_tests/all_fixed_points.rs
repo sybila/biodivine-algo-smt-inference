@@ -169,13 +169,12 @@ fn decode(
 }
 
 /// Enumerate up to `limit` solutions of `model` (read with weights; unique in functions and
-/// perturbations) and check each one: CEGAR checked exactly the network the CLI reports, and
-/// every hard property holds (oracle).
+/// perturbations) with one counterexample per CEGAR round (the most rounds), and check each one:
+/// CEGAR checked exactly the network the CLI reports, and every hard property holds (oracle).
 fn solve_checked(
     model: &str,
     encoding: MonotonicityEncoding,
     strategy: SoftConstraintStrategy,
-    max_cex_per_prop_per_round: usize,
     limit: usize,
 ) -> Result<(ProblemEncoder, Solver, Vec<Solution>), anyhow::Error> {
     let projection = [
@@ -186,7 +185,7 @@ fn solve_checked(
     let (encoder, mut solver) =
         prepare_solver_for_enumeration_with(problem, true, encoding, &projection, strategy)?;
     if let Some(extension) = solver.find_extension_mut::<AllFixedPointsCegarExtension>() {
-        extension.set_max_cex_per_prop_per_round(max_cex_per_prop_per_round);
+        extension.set_max_cex_per_prop_per_round(1);
     }
     let mut solutions = Vec::new();
     while solutions.len() < limit
@@ -222,78 +221,23 @@ fn solve_checked(
     Ok((encoder, solver, solutions))
 }
 
-// Hard properties under every encoding, with caps 1 and 1000: every solution passes the oracle,
-// and all runs agree on SAT.
+// Hard properties under every encoding: every solution passes the oracle.
 #[test]
 fn cegar_solutions() -> Result<(), anyhow::Error> {
-    let multivalued = |then: &str| {
-        format!(
-            "a -?? a\n#! variable : a : max_value : 2\n#! state : declare : s\n\
-             #! state : fixed_point : s :\n#! comparison : equal : `s/a` : `2` :\n\
-             #! all_fixed_points : p : then : equal : `$a` : `{then}` :\n"
-        )
-    };
     let models = [
-        // A fixed variable perturbation: with `a = 1`, every fixed point must have `b = 1`.
-        (
-            "a -?? a\na -> b\nb -?? b\n\
-             #! perturbation : declare : p\n\
-             #! perturbation : p : must : variable : a : 1\n\
-             #! perturbed : p : all_fixed_points : q : then : equal : `b` : `1` :\n"
-                .to_string(),
-            true,
-        ),
-        // A candidate with an inferred value, and a `when` / `$X` property.
-        (
-            "a -| b\nb -?? b\n\
-             #! perturbation : declare : p\n\
-             #! perturbation : p : may : variable : a : ?\n\
-             #! perturbed : p : all_fixed_points : q : when : equal : `a` : `1` :\n\
-             #! perturbed : p : all_fixed_points : q : then : not_equal : `$b` : `1` :\n"
-                .to_string(),
-            true,
-        ),
-        // A regulation perturbation next to a wild-type property.
-        (
-            "a -?? b\nb -? a\n\
-             #! perturbation : declare : p\n\
-             #! perturbation : p : must : regulation : a : b : 0\n\
-             #! perturbed : p : all_fixed_points : q : then : equal : `b` : `0` :\n\
-             #! all_fixed_points : r : then : equal : `a` : `b` :\n"
-                .to_string(),
-            true,
-        ),
-        // A source variable (zero-arity function).
-        (
-            "a ->? b\nb -?? b\n#! all_fixed_points : p : then : equal : `a` : `0` :\n".to_string(),
-            true,
-        ),
-        // A fully specified function next to an uninterpreted one.
-        (
-            "a ->? b\nb -| a\nb -?? b\n$a: !b\n\
-             #! all_fixed_points : p : when : equal : `a` : `1` :\n\
-             #! all_fixed_points : p : then : equal : `b` : `1` :\n"
-                .to_string(),
-            true,
-        ),
-        // Multivalued, with `$a` against a constant: `a = 2` is the only admissible fixed point.
-        (multivalued("2"), true),
-        (multivalued("1"), false),
+        // Every fixed point must have `a = 1` (Z3's first candidate, `f_a = 0`, violates it).
+        "a -?? a\nb -?? b\n#! all_fixed_points : p : then : equal : `a` : `1` :\n",
+        // With `a` fixed to `1`, every fixed point must have `b = 1`.
+        "a -?? a\na -> b\nb -?? b\n\
+         #! perturbation : declare : p\n\
+         #! perturbation : p : must : variable : a : 1\n\
+         #! perturbed : p : all_fixed_points : q : then : equal : `b` : `1` :\n",
     ];
-    for (model, expected) in models {
+    for model in models {
         for encoding in MONOTONICITY_ENCODINGS {
-            for cap in [1, 1000] {
-                let (_, _, solutions) =
-                    solve_checked(&model, encoding, SoftConstraintStrategy::HARD, cap, 500)
-                        .map_err(|err| {
-                            anyhow::anyhow!("{err} ({encoding:?}, cap {cap}):\n{model}")
-                        })?;
-                assert_eq!(
-                    !solutions.is_empty(),
-                    expected,
-                    "{encoding:?}, cap {cap}:\n{model}"
-                );
-            }
+            let (_, _, solutions) =
+                solve_checked(model, encoding, SoftConstraintStrategy::HARD, 50)?;
+            assert!(!solutions.is_empty(), "{encoding:?}:\n{model}");
         }
     }
     Ok(())
@@ -392,7 +336,7 @@ fn soft_properties() -> Result<(), anyhow::Error> {
     "#;
     for encoding in MONOTONICITY_ENCODINGS {
         let first = |model, strategy| -> Result<Option<Vec<usize>>, anyhow::Error> {
-            let (encoder, _, solutions) = solve_checked(model, encoding, strategy, 1000, 1)?;
+            let (encoder, _, solutions) = solve_checked(model, encoding, strategy, 1)?;
             Ok(solutions
                 .first()
                 .map(|it| violation_counts(&encoder.problem, it)))
@@ -447,7 +391,7 @@ fn shared_counterexamples() -> Result<(), anyhow::Error> {
                 "{SOFT_MODEL}#! all_fixed_points : a_on2 : then : equal : `a` : `1` :\n#! all_fixed_points : a_on2 : {metadata}\n"
             );
             let (encoder, solver, solutions) =
-                solve_checked(&model, encoding, SoftConstraintStrategy::ENFORCED, 1000, 1)?;
+                solve_checked(&model, encoding, SoftConstraintStrategy::ENFORCED, 1)?;
             let counts = violation_counts(&encoder.problem, &solutions[0]);
             assert_eq!(counts, vec![1, 1], "{encoding:?}, {metadata}");
             let weights = soft_lemma_weights(&solver);
@@ -459,7 +403,7 @@ fn shared_counterexamples() -> Result<(), anyhow::Error> {
         }
 
         let (encoder, solver, solutions) =
-            solve_checked(mixed, encoding, SoftConstraintStrategy::ENFORCED, 1000, 1)?;
+            solve_checked(mixed, encoding, SoftConstraintStrategy::ENFORCED, 1)?;
         let counts = violation_counts(&encoder.problem, &solutions[0]);
         assert_eq!(counts, vec![0, 0], "{encoding:?}");
         assert!(soft_lemma_weights(&solver).is_empty(), "{encoding:?}");

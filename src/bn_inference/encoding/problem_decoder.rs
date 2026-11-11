@@ -206,15 +206,50 @@ impl ProblemEncoder {
         let mut decoded = self.decode_uninterpreted_functions(&uninterpreted, solver, model)?;
         // Add all fully specified update functions from their existing `FnUpdate` expressions.
         for var in fully_specified {
-            let expression = self
-                .update_function(var)
-                .as_fully_specified()
-                .expect("Correctness violation: Function must be fully specified.");
-            let mut function = self.fully_specified_int_function(var, expression);
-            Self::finalize_int_function(&mut function, &self.problem.regulator_domains(var));
-            decoded.insert(var, function);
+            decoded.insert(var, self.decode_fully_specified_function(var));
         }
         Ok(decoded)
+    }
+
+    /// The update functions of all variables in a candidate network given by its decoded
+    /// uninterpreted `functions` (keyed by function name, as checked by the CEGAR extension), with
+    /// the fully specified ones added. Post-processed like [`Self::decode_update_functions`].
+    ///
+    /// This differs from [`Self::decode_update_functions`] in that it starts with already
+    /// decoded IntFunctions, not from scratch (model and assertions).
+    pub fn complete_update_functions(
+        &self,
+        functions: &BTreeMap<String, IntFunction>,
+    ) -> BTreeMap<VariableId, IntFunction> {
+        self.problem
+            .variables()
+            .map(|var| {
+                let function = match self.update_function(var).as_uninterpreted() {
+                    Some(declaration) => {
+                        let name = declaration.name();
+                        let mut function = functions[&name].clone();
+                        let data = self.function_data.get(&name).expect(
+                            "Correctness violation: Uninterpreted function must be declared.",
+                        );
+                        Self::finalize_int_function(&mut function, data.argument_domains());
+                        function
+                    }
+                    None => self.decode_fully_specified_function(var),
+                };
+                (var, function)
+            })
+            .collect()
+    }
+
+    /// The fully specified update function of `var`, post-processed.
+    fn decode_fully_specified_function(&self, var: VariableId) -> IntFunction {
+        let expression = self
+            .update_function(var)
+            .as_fully_specified()
+            .expect("Correctness violation: Function must be fully specified.");
+        let mut function = self.fully_specified_int_function(var, expression);
+        Self::finalize_int_function(&mut function, &self.problem.regulator_domains(var));
+        function
     }
 
     /// Variables whose update function is uninterpreted.

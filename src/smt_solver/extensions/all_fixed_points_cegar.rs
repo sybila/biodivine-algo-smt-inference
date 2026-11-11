@@ -32,7 +32,14 @@ use z3::ast::{Ast, Bool, Dynamic, Int};
 use z3::{Model, SatResult};
 
 /// The default maximum number of counterexamples found per property in one round.
-pub const DEFAULT_MAX_CEX_PER_PROP_PER_ROUND: usize = 1000;
+pub const DEFAULT_MAX_CEX_PER_PROP_PER_ROUND: usize = 100;
+
+/// Called with every candidate that CEGAR rejects: the model, the decoded update functions it
+/// checked (see [`AllFixedPointsCegarExtension::decode_candidate`]), and the new counterexamples
+/// per property label (valuations of `X`, in variable order). See
+/// [`AllFixedPointsCegarExtension::set_candidate_handler`].
+pub type CandidateHandler =
+    Box<dyn FnMut(&Model, &BTreeMap<String, IntFunction>, &[(String, Vec<Vec<u32>>)])>;
 
 /// One `all_fixed_points` property: its formula templates (see the module documentation) and
 /// soft metadata.
@@ -70,7 +77,6 @@ struct KnownCounterexample {
 
 /// A [`SolverExtension`] enforcing `all_fixed_points` properties by CEGAR (see the module
 /// documentation). One instance holds all properties of a problem.
-#[derive(Debug)]
 pub struct AllFixedPointsCegarExtension {
     /// The uninterpreted update functions with their monotone arguments.
     function_data: Rc<FunctionDataRegistry>,
@@ -90,6 +96,8 @@ pub struct AllFixedPointsCegarExtension {
     max_cex_per_prop_per_round: usize,
     /// The number of candidates checked so far (for logging).
     candidates_checked: usize,
+    /// See [`Self::set_candidate_handler`].
+    candidate_handler: Option<CandidateHandler>,
 }
 
 impl AllFixedPointsCegarExtension {
@@ -141,6 +149,7 @@ impl AllFixedPointsCegarExtension {
             known_counterexamples,
             max_cex_per_prop_per_round: DEFAULT_MAX_CEX_PER_PROP_PER_ROUND,
             candidates_checked: 0,
+            candidate_handler: None,
         }
     }
 
@@ -152,6 +161,12 @@ impl AllFixedPointsCegarExtension {
             "Precondition violation: At least one counterexample per round."
         );
         self.max_cex_per_prop_per_round = max_cex_per_prop_per_round;
+    }
+
+    /// Call `handler` with every candidate that this extension rejects, before its lemmas are
+    /// returned (never with an accepted model). The model is only available during the call.
+    pub fn set_candidate_handler(&mut self, handler: CandidateHandler) {
+        self.candidate_handler = Some(handler);
     }
 
     /// The properties, for reporting (see [`Self::count_violating_fixed_points`]).
@@ -221,6 +236,8 @@ impl AllFixedPointsCegarExtension {
         // Hard round only: this round's counterexamples with their perturbation, so that the next
         // hard properties of the same perturbation do not find them again.
         let mut found_this_round: Vec<(&Option<String>, Vec<u32>)> = Vec::new();
+        // For the candidate handler: the new counterexamples per property label.
+        let mut reported = Vec::new();
 
         for property in &self.properties {
             if property.soft.is_some() != soft {
@@ -256,6 +273,9 @@ impl AllFixedPointsCegarExtension {
                 property.label,
                 counterexamples.len()
             );
+            if self.candidate_handler.is_some() {
+                reported.push((property.label.clone(), counterexamples.clone()));
+            }
 
             // Record each one with its lemma and every property of the perturbation it violates
             // (not only this one), which decides its lemma kind and weights.
@@ -280,6 +300,12 @@ impl AllFixedPointsCegarExtension {
                     property.label
                 );
             }
+        }
+
+        if let Some(handler) = &mut self.candidate_handler
+            && !reported.is_empty()
+        {
+            handler(model, &functions, &reported);
         }
         Ok(new)
     }
