@@ -388,7 +388,8 @@ impl ProblemEncoder {
     /// Returns an error if [`Self::check_sidecars`] has not been run, if a sidecar check
     /// failed, if `strategy` is [`SoftConstraintStrategy::FORBIDDEN`] and the problem contains
     /// a soft constraint, if `strategy` is [`SoftConstraintStrategy::IGNORED`] and the problem
-    /// has an [`AllFixedPoints`] property, if the enumeration options are not valid (e.g.,
+    /// has an [`AllFixedPoints`] property and a soft constraint, if the enumeration options are
+    /// not valid (e.g.,
     /// `%soft` or `optimal_only` without [`SoftConstraintStrategy::ENFORCED`], or `%soft` with a
     /// soft [`AllFixedPoints`] property), if [`Self::into_solver`] was already called, or if
     /// [`Solver::new`] / asserting a constraint fails.
@@ -418,16 +419,21 @@ impl ProblemEncoder {
                 "SoftConstraintStrategy::FORBIDDEN rejects problems that contain soft constraints"
             );
         }
-        // Currently, under `IGNORED`, the CLI decoder reads only the enforced assertions, while CEGAR checks
-        // the network decoded from all of them, so a reported network could violate a property.
+        // Under `IGNORED`, the CLI decoder reads only the enforced assertions, while CEGAR checks
+        // the network decoded from all of them, so with soft assertions (ordinary soft constraints
+        // or soft properties) a reported network could violate a property.
         if strategy == SoftConstraintStrategy::IGNORED
             && self
                 .problem
                 .constraints()
                 .any(|(c, _)| c.downcast_ref::<AllFixedPoints>().is_some())
+            && self
+                .problem
+                .constraints()
+                .any(|(c, _)| c.soft_priority_class().is_some())
         {
             bail!(
-                "`all_fixed_points` properties are not supported under the `ignored` soft constraint strategy (the decoding process for CEGAR does not support ignoring properties)."
+                "`all_fixed_points` properties together with soft constraints are not supported under the `ignored` soft constraint strategy (the decoding process for CEGAR does not support ignoring soft constraints)."
             );
         }
         self.reject_soft_projection_all_fixed_points(enumeration_options)?;

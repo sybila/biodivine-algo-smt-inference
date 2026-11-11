@@ -248,8 +248,11 @@ impl AllFixedPointsCegarExtension {
             // Search up to the cap of new counterexamples of this property.
             // Exclude the known counterexamples of this perturbation (if soft, already charged).
             let excluded = if soft {
+                // Those with a hard lemma can no longer be fixed points.
                 self.known_counterexamples[perturbation]
-                    .keys()
+                    .iter()
+                    .filter(|(_, known)| self.soft_costs(&known.violated).is_some())
+                    .map(|(counterexample, _)| counterexample)
                     .collect::<Vec<_>>()
             } else {
                 found_this_round

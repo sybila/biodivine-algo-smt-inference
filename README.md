@@ -154,6 +154,7 @@ A property becomes soft with a property-level `weight` and/or `priority_class` (
 ```
 
 - Weights on individual `then` comparisons are not supported, and `when` cannot have weights.
+- With any soft constraint in the problem (ordinary or a soft property), `all_fixed_points` properties are rejected under `--soft-constraint-strategy=ignored` for now.
 - `%soft` is rejected with soft CEGAR-based properties: its soft constraints are the individual violating fixed points, so it would enumerate sets of fixed points, not of properties. `--optimal-only` works with them: it stops at the first solution that costs more than the first one, including the cost of violating fixed points found only later.
 
 ### Enumeration of solutions

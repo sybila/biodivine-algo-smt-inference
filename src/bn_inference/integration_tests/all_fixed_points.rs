@@ -221,7 +221,8 @@ fn solve_checked(
     Ok((encoder, solver, solutions))
 }
 
-// Hard properties under every encoding: every solution passes the oracle.
+// Hard properties under every encoding: every solution passes the oracle. Without soft
+// constraints, `IGNORED` is accepted too (it is rejected only together with them).
 #[test]
 fn cegar_solutions() -> Result<(), anyhow::Error> {
     let models = [
@@ -233,11 +234,19 @@ fn cegar_solutions() -> Result<(), anyhow::Error> {
          #! perturbation : p : must : variable : a : 1\n\
          #! perturbed : p : all_fixed_points : q : then : equal : `b` : `1` :\n",
     ];
+    let strategies = [
+        SoftConstraintStrategy::HARD,
+        SoftConstraintStrategy::IGNORED,
+    ];
     for model in models {
         for encoding in MONOTONICITY_ENCODINGS {
-            let (_, _, solutions) =
-                solve_checked(model, encoding, SoftConstraintStrategy::HARD, 50)?;
-            assert!(!solutions.is_empty(), "{encoding:?}:\n{model}");
+            for strategy in strategies {
+                let (_, _, solutions) = solve_checked(model, encoding, strategy, 50)?;
+                assert!(
+                    !solutions.is_empty(),
+                    "{encoding:?}, {strategy:?}:\n{model}"
+                );
+            }
         }
     }
     Ok(())

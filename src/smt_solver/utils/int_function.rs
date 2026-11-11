@@ -109,8 +109,9 @@ impl IntFunction {
     }
 
     /// The value of this function at the point `args`: the highest output level with a matching
-    /// clause, else `0` (the semantics of [`Self::rules`] and [`Self::to_typed_ast`]).
-    pub fn evaluate(&self, args: &[u32]) -> u32 {
+    /// clause, else `0` (the semantics of [`Self::rules`] and [`Self::to_typed_ast`]). For tests.
+    #[cfg(test)]
+    pub(crate) fn evaluate(&self, args: &[u32]) -> u32 {
         let matches = |atom: &IntAtom| match atom.op {
             LE => args[atom.arg_index] <= atom.val,
             GE => args[atom.arg_index] >= atom.val,
