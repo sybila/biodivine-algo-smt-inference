@@ -320,7 +320,7 @@ fn parse_all_fixed_points() -> Result<(), anyhow::Error> {
 const SOFT_MODEL: &str = include_str!("../../../data/example_simple/all-fixed-points-soft.aeon");
 
 // Soft properties: the optimum has the minimal number of violating fixed points (oracle); `HARD`
-// makes the property hard (UNSAT here); `IGNORED` runs CEGAR without enforcing the lemmas (SAT).
+// makes the property hard (UNSAT here); `IGNORED` is rejected.
 // A class-0 property beats a class-1 ordinary soft constraint that wants the fixed point `s` to
 // have `a = 1`: class 0 only comes from the property (its lemmas are asserted while solving), so
 // this checks that its Z3 objective is still created first. `%soft` is rejected.
@@ -344,7 +344,8 @@ fn soft_properties() -> Result<(), anyhow::Error> {
         let enforced = SoftConstraintStrategy::ENFORCED;
         assert_eq!(first(SOFT_MODEL, enforced)?, Some(vec![1]), "{encoding:?}");
         assert_eq!(first(SOFT_MODEL, SoftConstraintStrategy::HARD)?, None);
-        assert!(first(SOFT_MODEL, SoftConstraintStrategy::IGNORED)?.is_some());
+        let error = first(SOFT_MODEL, SoftConstraintStrategy::IGNORED).unwrap_err();
+        assert!(error.to_string().contains("`ignored`"), "{error}");
         assert_eq!(first(priorities, enforced)?, Some(vec![0]), "{encoding:?}");
     }
 

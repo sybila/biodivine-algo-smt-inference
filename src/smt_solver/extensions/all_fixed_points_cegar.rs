@@ -85,7 +85,7 @@ pub struct AllFixedPointsCegarExtension {
     // TODO: A temporary copy of the function applications, until they are tracked centrally.
     // TODO: Under `IGNORED`, the CLI decoder skips soft assertions (`enforced_constraints`), so
     //       the decoded network can differ from this one at points only ignored soft constraints
-    //       mention.
+    //       mention; `ProblemEncoder::into_solver` therefore rejects `IGNORED` with this extension.
     function_applications: FunctionApplications,
     properties: Vec<AllFixedPointsProperty>,
     /// The counterexamples found so far grouped by perturbation (`None` for the wild type). Each
