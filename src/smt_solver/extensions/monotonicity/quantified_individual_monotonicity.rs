@@ -1,33 +1,47 @@
-use super::{
-    FunctionMonotonicity, FunctionMonotonicityRegistry, Monotonicity, MonotonicityConstraint,
-    MonotonicityExtension,
-};
-use crate::smt_solver::SolverExtension;
+use super::{Monotonicity, MonotonicityExtension};
 use crate::smt_solver::utils::{AstType, MapDynAst, TypedAst, extract_function_type_signature};
+use crate::smt_solver::{FunctionData, FunctionDataRegistry, SolverExtension};
+use std::rc::Rc;
 use z3::FuncDecl;
 use z3::ast::{Bool, forall_const};
 
-/// Monotonicity solver extension implementing the quantified aggregated strategy.
+/// Monotonicity solver extension implementing the quantified individual strategy.
 ///
-/// All monotonicity constraints have to be declared using `register_monotonicity` before pre-check.
+/// Enforces the monotonicity of arguments declared in its [`FunctionDataRegistry`].
 ///
 /// Implements the following `SolverExtension` methods:
 /// - `pre_check`: Generates quantified monotonicity formulas for each monotone argument of
 ///   each function.
 #[derive(Debug)]
 pub struct QuantifiedIndividualMonotonicity {
-    // Responsible for storing and managing the function monotonicity specifications.
-    registry: FunctionMonotonicityRegistry,
-    // If true, use a simplified encoding for Boolean arguments; default should be true.
-    pub optimize_boolean_quantifiers: bool,
+    /// The functions with their monotone arguments.
+    function_data: Rc<FunctionDataRegistry>,
+    /// Whether the formulas were already generated (in the first pre-check).
+    generated: bool,
+    /// If true, use a simplified encoding for Boolean arguments (recommended).
+    optimize_boolean_quantifiers: bool,
 }
 
 impl QuantifiedIndividualMonotonicity {
+    pub fn new(
+        function_data: Rc<FunctionDataRegistry>,
+        optimize_boolean_quantifiers: bool,
+    ) -> Self {
+        // Silence the z3 warning "WARNING: optimization with quantified constraints is not supported"
+        super::silence_quantified_optimization_warning();
+
+        QuantifiedIndividualMonotonicity {
+            function_data,
+            generated: false,
+            optimize_boolean_quantifiers,
+        }
+    }
+
     /// Create a list of quantified formulas that enforce monotonicity for every marked argument
     /// of a given function, one formula per monotone function argument.
     fn mk_monotonicity_constraints_per_function(
         optimize_boolean_quantifiers: bool,
-        fn_monotonicity_data: &FunctionMonotonicity,
+        fn_monotonicity_data: &FunctionData,
     ) -> anyhow::Result<Vec<Bool>> {
         fn_monotonicity_data
             .monotone_arguments()
@@ -118,36 +132,19 @@ impl QuantifiedIndividualMonotonicity {
     }
 }
 
-impl Default for QuantifiedIndividualMonotonicity {
-    fn default() -> Self {
-        // Silence the z3 warning "WARNING: optimization with quantified constraints is not supported"
-        super::silence_quantified_optimization_warning();
-        QuantifiedIndividualMonotonicity {
-            registry: FunctionMonotonicityRegistry::default(),
-            optimize_boolean_quantifiers: true,
-        }
-    }
-}
-
-impl MonotonicityExtension for QuantifiedIndividualMonotonicity {
-    fn register_monotonicity(&mut self, constraint: MonotonicityConstraint) -> anyhow::Result<()> {
-        self.registry.register(constraint)
-    }
-
-    fn monotonicity_registry(&self) -> &FunctionMonotonicityRegistry {
-        &self.registry
-    }
-}
+impl MonotonicityExtension for QuantifiedIndividualMonotonicity {}
 
 impl SolverExtension for QuantifiedIndividualMonotonicity {
     fn pre_check(&mut self) -> anyhow::Result<Vec<Bool>> {
-        if !self.registry.freeze() {
+        // Skip if the formulas were already generated (in the first pre-check).
+        if self.generated {
             return Ok(vec![]);
         }
+        self.generated = true;
 
         let optimize_boolean_quantifiers = self.optimize_boolean_quantifiers;
         let mut formulas = Vec::new();
-        for constraint in self.registry.function_data() {
+        for constraint in self.function_data.monotone_functions() {
             formulas.extend(Self::mk_monotonicity_constraints_per_function(
                 optimize_boolean_quantifiers,
                 constraint,
@@ -159,16 +156,15 @@ impl SolverExtension for QuantifiedIndividualMonotonicity {
 
 #[cfg(test)]
 mod test {
-    use super::QuantifiedIndividualMonotonicity;
-    use crate::smt_solver::extensions::monotonicity::test_setup;
+    use crate::smt_solver::extensions::monotonicity::{MonotonicityEncoding, test_setup};
 
     #[test]
     fn test_simple_sat() -> anyhow::Result<()> {
-        test_setup::assert_simple_sat::<QuantifiedIndividualMonotonicity>()
+        test_setup::assert_simple_sat(MonotonicityEncoding::QuantifiedIndividual)
     }
 
     #[test]
     fn test_simple_not_sat() -> anyhow::Result<()> {
-        test_setup::assert_simple_not_sat::<QuantifiedIndividualMonotonicity>()
+        test_setup::assert_simple_not_sat(MonotonicityEncoding::QuantifiedIndividual)
     }
 }

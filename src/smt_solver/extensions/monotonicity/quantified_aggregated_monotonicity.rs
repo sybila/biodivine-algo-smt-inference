@@ -1,39 +1,39 @@
-use super::{
-    FunctionMonotonicity, FunctionMonotonicityRegistry, Monotonicity, MonotonicityConstraint,
-    MonotonicityExtension,
-};
-use crate::smt_solver::SolverExtension;
+use super::{Monotonicity, MonotonicityExtension};
 use crate::smt_solver::utils::{TypedAst, extract_function_type_signature};
+use crate::smt_solver::{FunctionData, FunctionDataRegistry, SolverExtension};
+use std::rc::Rc;
 use z3::ast::{Bool, forall_const};
 
 /// Monotonicity solver extension implementing the quantified aggregated strategy.
 ///
-/// All monotonicity constraints have to be declared using `register_monotonicity` before pre-check.
+/// Enforces the monotonicity of arguments declared in its [`FunctionDataRegistry`].
 ///
 /// Implements the following `SolverExtension` methods:
 /// - `pre_check`: Generates one quantified monotonicity formula for each function that has
 ///   at least one registered monotonic argument.
 #[derive(Debug)]
 pub struct QuantifiedAggregatedMonotonicity {
-    // Responsible for storing and managing the function monotonicity specifications.
-    registry: FunctionMonotonicityRegistry,
-}
-
-impl Default for QuantifiedAggregatedMonotonicity {
-    fn default() -> Self {
-        // Silence the z3 warning "WARNING: optimization with quantified constraints is not supported"
-        super::silence_quantified_optimization_warning();
-        Self {
-            registry: FunctionMonotonicityRegistry::default(),
-        }
-    }
+    /// The functions with their monotone arguments.
+    function_data: Rc<FunctionDataRegistry>,
+    /// Whether the formulas were already generated (in the first pre-check).
+    generated: bool,
 }
 
 impl QuantifiedAggregatedMonotonicity {
+    pub fn new(function_data: Rc<FunctionDataRegistry>) -> Self {
+        // Silence the z3 warning "WARNING: optimization with quantified constraints is not supported"
+        super::silence_quantified_optimization_warning();
+
+        QuantifiedAggregatedMonotonicity {
+            function_data,
+            generated: false,
+        }
+    }
+
     /// Create one quantified formula that enforces monotonicity for all marked arguments of
     /// a given function at once.
     fn mk_monotonicity_constraint_for_function(
-        fn_monotonicity_data: &FunctionMonotonicity,
+        fn_monotonicity_data: &FunctionData,
     ) -> anyhow::Result<Bool> {
         let symbol = fn_monotonicity_data.symbol();
         let (domain, range) = extract_function_type_signature(symbol)?;
@@ -82,26 +82,20 @@ impl QuantifiedAggregatedMonotonicity {
     }
 }
 
-impl MonotonicityExtension for QuantifiedAggregatedMonotonicity {
-    fn register_monotonicity(&mut self, constraint: MonotonicityConstraint) -> anyhow::Result<()> {
-        self.registry.register(constraint)
-    }
-
-    fn monotonicity_registry(&self) -> &FunctionMonotonicityRegistry {
-        &self.registry
-    }
-}
+impl MonotonicityExtension for QuantifiedAggregatedMonotonicity {}
 
 impl SolverExtension for QuantifiedAggregatedMonotonicity {
     fn pre_check(&mut self) -> anyhow::Result<Vec<Bool>> {
-        if !self.registry.freeze() {
+        // Skip if the formulas were already generated (in the first pre-check).
+        if self.generated {
             return Ok(vec![]);
         }
+        self.generated = true;
 
         let mut formulas = Vec::new();
-        for fn_monotonicity in self.registry.function_data() {
+        for fn_monotonicity_data in self.function_data.monotone_functions() {
             formulas.push(Self::mk_monotonicity_constraint_for_function(
-                fn_monotonicity,
+                fn_monotonicity_data,
             )?);
         }
         Ok(formulas)
@@ -110,16 +104,15 @@ impl SolverExtension for QuantifiedAggregatedMonotonicity {
 
 #[cfg(test)]
 mod test {
-    use super::QuantifiedAggregatedMonotonicity;
-    use crate::smt_solver::extensions::monotonicity::test_setup;
+    use crate::smt_solver::extensions::monotonicity::{MonotonicityEncoding, test_setup};
 
     #[test]
     fn test_simple_sat() -> anyhow::Result<()> {
-        test_setup::assert_simple_sat::<QuantifiedAggregatedMonotonicity>()
+        test_setup::assert_simple_sat(MonotonicityEncoding::QuantifiedAggregated)
     }
 
     #[test]
     fn test_simple_not_sat() -> anyhow::Result<()> {
-        test_setup::assert_simple_not_sat::<QuantifiedAggregatedMonotonicity>()
+        test_setup::assert_simple_not_sat(MonotonicityEncoding::QuantifiedAggregated)
     }
 }

@@ -1,26 +1,16 @@
 use super::{Encoder, ProblemEncoder};
 use crate::bn_inference::{PerturbationValue, PerturbedElement, UpdateFunctionDefinition};
 use crate::smt_solver::Solver;
-use crate::smt_solver::extensions::monotonicity::{
-    MonotonicityExtension, monotonicity_extension_from_solver,
+use crate::smt_solver::utils::{
+    FunctionApplications, IntFunction, collect_function_applications, decode_point_function,
+    model_eval_bool,
 };
-use crate::smt_solver::utils::{IntFunction, extract_function_points_batch};
 
 use anyhow::anyhow;
 use biodivine_lib_param_bn::{BooleanNetwork, FnUpdate, Regulation, RegulatoryGraph, VariableId};
+use linked_hash_set::LinkedHashSet;
 use std::collections::BTreeMap;
 use z3::Model;
-use z3::ast::Bool;
-
-/// First registered monotonicity extension of the given [`Solver`], if any.
-///
-/// `dyn SolverExtension` cannot be downcast to `dyn MonotonicityExtension`, so
-/// [`monotonicity_extension_from_solver`] tries each concrete type.
-fn monotonicity_extension(solver: &Solver) -> Option<&dyn MonotonicityExtension> {
-    solver
-        .extensions()
-        .find_map(monotonicity_extension_from_solver)
-}
 
 impl ProblemEncoder {
     /// Extract the valuation of variables in the given state according to the provided Z3 model.
@@ -92,7 +82,7 @@ impl ProblemEncoder {
             .and_then(|entries| entries.get(&element))
             .unwrap_or_else(|| panic!("Unknown element in perturbation `{perturbation}`."));
         if let Some(selector) = self.perturbation_selector_symbol(perturbation, element)
-            && !eval_bool(selector, model)
+            && !model_eval_bool(selector, model)
         {
             // This candidate is left unperturbed, so its value is not relevant.
             return None;
@@ -112,11 +102,11 @@ impl ProblemEncoder {
     /// Apply the shared post-processing for decoded [`IntFunction`] values.
     /// This must be applied after all other post-processing, such as monotonicity extension.
     ///
-    /// This clamps arguments to their variable domains, removes the default output level,
+    /// This clamps arguments to their `argument_domains`, removes the default output level,
     /// and deduplicates clauses.
-    fn finalize_int_function(&self, variable: VariableId, function: &mut IntFunction) {
-        for (i, reg) in self.problem[variable].regulators.iter().enumerate() {
-            function.clamp_argument(i, self.problem[*reg].domain);
+    fn finalize_int_function(function: &mut IntFunction, argument_domains: &[(u32, u32)]) {
+        for (i, domain) in argument_domains.iter().enumerate() {
+            function.clamp_argument(i, *domain);
         }
         function.drop_default_output_level();
         function.remove_duplicates();
@@ -133,42 +123,44 @@ impl ProblemEncoder {
         solver: &Solver,
         model: &Model,
     ) -> Result<BTreeMap<VariableId, IntFunction>, anyhow::Error> {
-        let declarations = variables
+        let functions = variables
             .iter()
             .map(|var| match self.update_function(*var) {
-                UpdateFunctionDefinition::Uninterpreted(declaration) => Ok((*var, declaration)),
+                UpdateFunctionDefinition::Uninterpreted(declaration) => {
+                    let function = self
+                        .function_data
+                        .get(&declaration.name())
+                        .expect("Correctness violation: Uninterpreted function must be declared.");
+                    Ok((*var, function))
+                }
                 UpdateFunctionDefinition::FullySpecified(_) => anyhow::bail!(
                     "Variable `{}` does not have an uninterpreted function.",
                     self.problem[*var].name
                 ),
             })
             .collect::<Result<Vec<_>, anyhow::Error>>()?;
-        let declaration_refs = declarations
+
+        // Collect the applications of all requested functions in one pass over the assertions.
+        let mut applications = functions
             .iter()
-            .map(|(_, declaration)| *declaration)
-            .collect::<Vec<_>>();
+            .map(|(_, function)| (function.name().to_string(), LinkedHashSet::new()))
+            .collect::<FunctionApplications>();
+        for assertion in solver.enforced_constraints() {
+            collect_function_applications(assertion, &mut applications);
+        }
 
-        // Extract plain function points from the solver assertions for all uninterpreted functions.
-        let mut decoded_uninterpreted =
-            extract_function_points_batch(solver.enforced_constraints(), &declaration_refs, model)?;
-
-        let monotonicity = monotonicity_extension(solver);
         let mut decoded = BTreeMap::new();
-        for (variable, declaration) in declarations {
+        for (variable, function) in functions {
             if decoded.contains_key(&variable) {
                 continue; // `variables` can contain duplicates.
             }
-            let mut point_function = decoded_uninterpreted
-                .remove(&declaration.name())
-                .expect("Correctness violation: Requested function must be extracted.");
-            // Extend the function points with monotonicity information.
-            extend_point_function_with_monotonicity(
-                &mut point_function,
-                &declaration.name(),
-                monotonicity,
-            );
+
+            // Decode the function points, then extend them according to the monotonicity.
+            let mut point_function =
+                decode_point_function(function.symbol(), &applications[function.name()], model)?;
+            point_function.relax_monotone_arguments(function.monotone_arguments());
             // Apply final post-processing (clamping and deduplication).
-            self.finalize_int_function(variable, &mut point_function);
+            Self::finalize_int_function(&mut point_function, function.argument_domains());
             decoded.insert(variable, point_function);
         }
 
@@ -214,15 +206,50 @@ impl ProblemEncoder {
         let mut decoded = self.decode_uninterpreted_functions(&uninterpreted, solver, model)?;
         // Add all fully specified update functions from their existing `FnUpdate` expressions.
         for var in fully_specified {
-            let expression = self
-                .update_function(var)
-                .as_fully_specified()
-                .expect("Correctness violation: Function must be fully specified.");
-            let mut function = self.fully_specified_int_function(var, expression);
-            self.finalize_int_function(var, &mut function);
-            decoded.insert(var, function);
+            decoded.insert(var, self.decode_fully_specified_function(var));
         }
         Ok(decoded)
+    }
+
+    /// The update functions of all variables in a candidate network given by its decoded
+    /// uninterpreted `functions` (keyed by function name, as checked by the CEGAR extension), with
+    /// the fully specified ones added. Post-processed like [`Self::decode_update_functions`].
+    ///
+    /// This differs from [`Self::decode_update_functions`] in that it starts with already
+    /// decoded IntFunctions, not from scratch (model and assertions).
+    pub fn complete_update_functions(
+        &self,
+        functions: &BTreeMap<String, IntFunction>,
+    ) -> BTreeMap<VariableId, IntFunction> {
+        self.problem
+            .variables()
+            .map(|var| {
+                let function = match self.update_function(var).as_uninterpreted() {
+                    Some(declaration) => {
+                        let name = declaration.name();
+                        let mut function = functions[&name].clone();
+                        let data = self.function_data.get(&name).expect(
+                            "Correctness violation: Uninterpreted function must be declared.",
+                        );
+                        Self::finalize_int_function(&mut function, data.argument_domains());
+                        function
+                    }
+                    None => self.decode_fully_specified_function(var),
+                };
+                (var, function)
+            })
+            .collect()
+    }
+
+    /// The fully specified update function of `var`, post-processed.
+    fn decode_fully_specified_function(&self, var: VariableId) -> IntFunction {
+        let expression = self
+            .update_function(var)
+            .as_fully_specified()
+            .expect("Correctness violation: Function must be fully specified.");
+        let mut function = self.fully_specified_int_function(var, expression);
+        Self::finalize_int_function(&mut function, &self.problem.regulator_domains(var));
+        function
     }
 
     /// Variables whose update function is uninterpreted.
@@ -307,30 +334,5 @@ impl ProblemEncoder {
             bn = bn.infer_valid_graph().map_err(|e| anyhow!(e))?;
         }
         Ok(bn)
-    }
-}
-
-/// Value of `formula` in `model`, with model completion.
-fn eval_bool(formula: &Bool, model: &Model) -> bool {
-    model
-        .eval(formula, true)
-        .and_then(|it| it.as_bool())
-        .expect("Correctness violation: Formula does not evaluate to a Boolean.")
-}
-
-/// Extend the given function points according to the monotonicity.
-fn extend_point_function_with_monotonicity(
-    point_function: &mut IntFunction,
-    fn_name: &str,
-    monotonicity: Option<&dyn MonotonicityExtension>,
-) {
-    // The extracted points are equalities. If an argument is monotone, rewrite
-    // `x = v` as `x >= v` (positive) or `x <= v` (negative).
-    if let Some(fn_mono) =
-        monotonicity.and_then(|ext| ext.monotonicity_registry().function_monotonicity(fn_name))
-    {
-        for (i, polarity) in fn_mono.monotone_arguments() {
-            point_function.relax_monotone_argument(*i, *polarity);
-        }
     }
 }

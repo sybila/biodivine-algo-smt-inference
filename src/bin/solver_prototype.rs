@@ -4,10 +4,14 @@ use biodivine_algo_smt_inference::bn_inference::constraints::{
 use biodivine_algo_smt_inference::bn_inference::{
     BlockingAtom, EnumerationOptions, InferenceProblem, ProblemEncoder,
 };
+use biodivine_algo_smt_inference::smt_solver::extensions::all_fixed_points_cegar::{
+    AllFixedPointsCegarExtension, DEFAULT_MAX_CEX_PER_PROP_PER_ROUND,
+};
 use biodivine_algo_smt_inference::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use biodivine_algo_smt_inference::smt_solver::extensions::projection_enumeration::PointBlockingStrategy;
+use biodivine_algo_smt_inference::smt_solver::utils::{IntFunction, model_eval_bool};
 use biodivine_algo_smt_inference::smt_solver::{SoftConstraintStrategy, Solver};
-use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation};
+use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation, VariableId};
 use clap::Parser;
 use clap::builder::PossibleValuesParser;
 use log::{debug, error, info};
@@ -25,12 +29,21 @@ fn parse_blocking_atom(input: &str) -> Result<BlockingAtom, String> {
     BlockingAtom::from_str(input).map_err(|err| err.to_string())
 }
 
-fn parse_solution_count(input: &str) -> Result<usize, String> {
+/// Parse a count of `what` that must be at least 1.
+fn parse_positive_count(input: &str, what: &str) -> Result<usize, String> {
     let count = input.parse::<usize>().map_err(|err| err.to_string())?;
     if count == 0 {
-        return Err("the number of solutions must be at least 1".to_string());
+        return Err(format!("the number of {what} must be at least 1"));
     }
     Ok(count)
+}
+
+fn parse_solution_count(input: &str) -> Result<usize, String> {
+    parse_positive_count(input, "solutions")
+}
+
+fn parse_cex_per_prop_per_round(input: &str) -> Result<usize, String> {
+    parse_positive_count(input, "counterexamples per property and round")
 }
 
 #[derive(Parser)]
@@ -82,7 +95,9 @@ struct Arguments {
 
     /// If set to `true`, the solver will also print a summary of violated soft constraints
     /// for found solutions. With `--soft-constraint-strategy=enforced`, the summary starts with
-    /// the penalty bounds reported by the Z3 optimization.
+    /// the penalty bounds reported by the Z3 optimization. Soft `all_fixed_points` properties are
+    /// included in the per-class penalties; a line per property then only details its number of
+    /// violating fixed points.
     /// If `verbose` is set to `debug`, it also prints every violated constraint.
     #[clap(long, default_value = "false")]
     print_soft_constraints: bool,
@@ -127,6 +142,17 @@ struct Arguments {
     /// one) and stop afterwards. Requires `--soft-constraint-strategy=enforced`.
     #[clap(long, default_value = "false")]
     optimal_only: bool,
+
+    /// The maximum number of counterexamples (at least 1) found in one CEGAR round, per each CEGAR-solved
+    /// property (such as `all_fixed_points`). Each counterexample adds one lemma to the main solver; the total
+    /// over all rounds is not limited.
+    #[clap(long, default_value_t = DEFAULT_MAX_CEX_PER_PROP_PER_ROUND, value_parser = parse_cex_per_prop_per_round)]
+    cegar_max_cex_per_prop_per_round: usize,
+
+    /// If set to `true`, the solver also prints every candidate network that CEGAR rejects (for
+    /// `all_fixed_points` properties) based on the selected print options.
+    #[clap(long, default_value = "false")]
+    print_cegar_candidates: bool,
 }
 
 fn soft_constraint_strategy(soft_constraint_strategy: &str) -> SoftConstraintStrategy {
@@ -210,6 +236,63 @@ fn numbered_output_path(path: &str, index: usize) -> String {
     }
 }
 
+/// Print the `--- Update functions ---` section with the rules of the given decoded `functions`.
+fn print_update_rules(
+    encoder: &ProblemEncoder,
+    psbn: &BooleanNetwork,
+    functions: &BTreeMap<VariableId, IntFunction>,
+) {
+    println!("--- Update functions ---");
+    for (var, function) in functions {
+        let regulators = encoder.problem[*var]
+            .regulators_iter()
+            .map(|it| psbn.get_variable_name(it).clone())
+            .collect::<Vec<_>>();
+        println!(
+            "{}({}):",
+            psbn.get_variable_name(*var),
+            regulators.join(", ")
+        );
+        for rule in function.rules(&regulators) {
+            println!("    {rule}");
+        }
+    }
+}
+
+/// Print a candidate that CEGAR rejected: the counterexamples per property, then the parts
+/// selected by `args`, with the update rules of the checked `functions`.
+fn print_cegar_candidate(
+    encoder: &ProblemEncoder,
+    model: &Model,
+    functions: &BTreeMap<String, IntFunction>,
+    counterexamples: &[(String, Vec<Vec<u32>>)],
+    psbn: &BooleanNetwork,
+    args: &Arguments,
+) -> Result<(), anyhow::Error> {
+    // First print the counterexample fixed-points.
+    println!("--- Counterexamples ---");
+    for (label, valuations) in counterexamples {
+        for valuation in valuations {
+            let values = psbn
+                .variables()
+                .zip(valuation)
+                .map(|(var, value)| format!("{} = {value}", psbn.get_variable_name(var)))
+                .collect::<Vec<_>>();
+            println!("{label}: {}", values.join(", "));
+        }
+    }
+
+    // Now print the rest of the details about the candidate.
+    if args.print_update_rules {
+        print_update_rules(encoder, psbn, &encoder.complete_update_functions(functions));
+    }
+    print_details(encoder, None, model, psbn, args)?;
+    if !has_printable_details(args) {
+        println!();
+    }
+    Ok(())
+}
+
 /// Print the parts of a model selected by `args`, followed by an empty line (if anything is
 /// printed). Intermediate optimization models pass `solver = None`, which skips the update
 /// functions and the Z3 bounds.
@@ -223,22 +306,9 @@ fn print_details(
     if let Some(solver) = solver
         && args.print_update_rules
     {
-        println!("--- Update functions ---");
         let variables = psbn.variables().collect::<Vec<_>>();
-        for (var, function) in encoder.decode_update_functions(&variables, solver, model)? {
-            let regulators = encoder.problem[var]
-                .regulators_iter()
-                .map(|it| psbn.get_variable_name(it).clone())
-                .collect::<Vec<_>>();
-            println!(
-                "{}({}):",
-                psbn.get_variable_name(var),
-                regulators.join(", ")
-            );
-            for rule in function.rules(&regulators) {
-                println!("    {rule}");
-            }
-        }
+        let functions = encoder.decode_update_functions(&variables, solver, model)?;
+        print_update_rules(encoder, psbn, &functions);
     }
 
     if args.print_state_valuations {
@@ -285,6 +355,11 @@ fn print_details(
 /// those not blocked yet, so the bounds are specific to it). With `debug` logging, every
 /// violated constraint is logged.
 ///
+/// The soft lemmas of soft `all_fixed_points` properties (one per known violating fixed point and
+/// class, weighted by the properties it violates) count as soft constraints of their class, as
+/// they do for Z3, and each such property gets a line with its number of violating fixed points.
+/// They need the solver, so intermediate models (`solver = None`) leave them out.
+///
 /// TODO: This code should be simplified once we have a nicer way of handling priority classes.
 fn print_soft_constraints(
     encoder: &ProblemEncoder,
@@ -301,6 +376,7 @@ fn print_soft_constraints(
 
     let mut per_class_data: BTreeMap<u32, ViolationStats> = BTreeMap::new();
 
+    // Go over all standard soft constraints.
     for (constraint, perturbation) in encoder.problem.constraints() {
         let Some(constraint) = constraint.downcast_ref::<SoftConstraint>() else {
             continue;
@@ -322,15 +398,38 @@ fn print_soft_constraints(
             constraint.constraint.mk_assertion(encoder)?
         };
 
-        let is_satisfied = model
-            .eval(&formula, true)
-            .and_then(|it| it.as_bool())
-            .expect("Constraint cannot be evaluated.");
+        let is_satisfied = model_eval_bool(&formula, model);
 
         if !is_satisfied {
             data.violated_constraints += 1;
             data.violated += &constraint.weight;
             debug!("Violated: `{constraint:?}`");
+        }
+    }
+
+    // Go over all `all_fixed_points` properties and their soft cegar-based lemmas.
+    let mut afp_property_lines = Vec::new(); // details for additional prints
+    if let Some(cegar) = solver.and_then(|it| it.find_extension::<AllFixedPointsCegarExtension>()) {
+        for (class, weight, violated) in cegar.soft_lemmas(model) {
+            let data = per_class_data.entry(class).or_default();
+            data.total += &weight;
+            data.total_constraints += 1;
+            if violated {
+                data.violated += &weight;
+                data.violated_constraints += 1;
+            }
+        }
+        for (index, property) in cegar.properties().iter().enumerate() {
+            let Some((class, weight)) = property.soft() else {
+                continue;
+            };
+            // The class exists even without lemmas: it has a Z3 objective (a placeholder).
+            per_class_data.entry(*class).or_default();
+            let violated = cegar.count_violating_fixed_points(index, model);
+            afp_property_lines.push(format!(
+                "    {}: {violated} violating fixed point(s), class {class}, weight {weight}",
+                property.label()
+            ));
         }
     }
 
@@ -352,6 +451,13 @@ fn print_soft_constraints(
             "class {cls}: penalty {} of {}, violated {} of {} constraints{bounds}",
             data.violated, data.total, data.violated_constraints, data.total_constraints,
         );
+    }
+    // Details only: the soft properties are already included in the class lines above.
+    if !afp_property_lines.is_empty() {
+        println!("soft all_fixed_points details (weights already included above):");
+        for line in afp_property_lines {
+            println!("{line}");
+        }
     }
 
     Ok(())
@@ -483,6 +589,9 @@ fn main() -> Result<(), anyhow::Error> {
         optimal_only: args.optimal_only,
     });
     let mut solver = encoder.into_solver(soft_strategy, enumeration.as_ref())?;
+    if let Some(all_fixed_points) = solver.find_extension_mut::<AllFixedPointsCegarExtension>() {
+        all_fixed_points.set_max_cex_per_prop_per_round(args.cegar_max_cex_per_prop_per_round);
+    }
     let encoder = Rc::new(encoder);
 
     // The number of the solution being optimized, and of its intermediate models so far.
@@ -516,6 +625,35 @@ fn main() -> Result<(), anyhow::Error> {
         }))?;
     }
 
+    // Counter for CEGAR candidates rejected while searching the current solution.
+    let cegar_candidates = Rc::new(Cell::new(0usize));
+    if args.print_cegar_candidates
+        && let Some(cegar) = solver.find_extension_mut::<AllFixedPointsCegarExtension>()
+    {
+        let args_copy = args.clone();
+        let psbn_copy = psbn.clone();
+        let encoder_copy = encoder.clone();
+        let current_solution = current_solution.clone();
+        let cegar_candidates = cegar_candidates.clone();
+        cegar.set_candidate_handler(Box::new(move |model, functions, counterexamples| {
+            cegar_candidates.set(cegar_candidates.get() + 1);
+            println!(
+                "=== CEGAR candidate #{} (solution #{}) ===",
+                cegar_candidates.get(),
+                current_solution.get()
+            );
+            print_cegar_candidate(
+                encoder_copy.as_ref(),
+                model,
+                functions,
+                counterexamples,
+                psbn_copy.as_ref(),
+                args_copy.as_ref(),
+            )
+            .expect("Failed to report a CEGAR candidate");
+        }));
+    }
+
     info!("Checking for solution...");
 
     let sat = if args.solutions > 1 {
@@ -524,7 +662,9 @@ fn main() -> Result<(), anyhow::Error> {
             info!("Found valid solution {index}.");
             report_solution(&encoder, solver, model, &psbn, &args, Some(index))?;
             current_solution.set(index + 1);
-            intermediate_models.set(0); // Reset the counter of intermediate models.
+            // Reset the counters of intermediate models and CEGAR candidates.
+            intermediate_models.set(0);
+            cegar_candidates.set(0);
             Ok(())
         })?;
         found > 0

@@ -18,11 +18,14 @@
 //! solutions (see [`ProjectionEnumeration::with_optimal_only`]).
 
 use crate::smt_solver::extensions::FunctionName;
-use crate::smt_solver::utils::{MapDynAst, TypedAst, extract_function_applications};
+use crate::smt_solver::utils::{
+    MapDynAst, TypedAst, extract_function_applications, model_eval_bool,
+};
 use crate::smt_solver::{EnumerationExtension, SolverExtension};
 use anyhow::{anyhow, bail};
 use either::Either;
 use linked_hash_set::LinkedHashSet;
+use log::info;
 use num_rational::BigRational;
 use num_traits::Zero;
 use std::collections::{BTreeMap, HashSet};
@@ -108,6 +111,8 @@ pub struct ProjectionEnumeration {
     projects_soft_constraints: bool,
     /// Only enumerate solutions as good as the first one (see [`Self::with_optimal_only`]).
     optimal_only: bool,
+    /// The cost of the first optimal solution per priority class ([`Self::with_optimal_only`]).
+    optimal_cost: Option<BTreeMap<u32, BigRational>>,
     /// The cost bound of [`Self::with_optimal_only`], built with the first solution and asserted
     /// in the next pre-check.
     pending_optimal_bound: Option<Bool>,
@@ -144,6 +149,7 @@ impl ProjectionEnumeration {
             soft_constraints: Vec::new(),
             projects_soft_constraints,
             optimal_only: false,
+            optimal_cost: None,
             pending_optimal_bound: None,
         }
     }
@@ -156,11 +162,15 @@ impl ProjectionEnumeration {
 
     /// Only enumerate optimal solutions (default `false`). Requires optimization
     /// (`SoftConstraintStrategy::ENFORCED`, checked when the extension is loaded), where the
-    /// first solution is optimal: after it, every
-    /// priority class is bounded by its cost in the first solution (the total weight of its
-    /// violated soft constraints), so worse solutions become unsatisfiable. This relies on Z3's
-    /// default lexicographic priorities, and soft assertions added after the first solution are
-    /// not bounded.
+    /// first solution is optimal. Relies on Z3's default lexicographic priorities.
+    ///
+    /// After the first solution, every priority class is bounded by its cost in the first
+    /// solution (the total weight of its violated soft constraints), so worse solutions become
+    /// unsatisfiable. The bound only covers the soft constraints known at the first solution, so
+    /// [`SolverExtension::post_check`] also stops the enumeration (by asserting `false`) at the
+    /// first accepted model that is worse: accepted models come in non-decreasing
+    /// (lexicographic) cost, so no optimal one remains. This covers soft assertions that other
+    /// extensions add while solving.
     pub fn with_optimal_only(mut self, optimal_only: bool) -> Self {
         self.optimal_only = optimal_only;
         self
@@ -234,7 +244,7 @@ impl ProjectionEnumeration {
                     literals.insert(mk_value_eq(term, model)?.not());
                 }
                 ProjectionTerm::Guarded { selector, value } => {
-                    if !eval_bool(selector, model)? {
+                    if !model_eval_bool(selector, model) {
                         literals.insert(selector.clone());
                         continue;
                     }
@@ -246,7 +256,7 @@ impl ProjectionEnumeration {
                 ProjectionTerm::MaximalSoftConstraints => {
                     // Satisfy some soft constraint that `model` violates.
                     for (constraint, _, _) in &self.soft_constraints {
-                        if !eval_bool(constraint, model)? {
+                        if !model_eval_bool(constraint, model) {
                             literals.insert(constraint.clone());
                         }
                     }
@@ -262,26 +272,53 @@ impl ProjectionEnumeration {
         Ok((Bool::or(&Vec::from_iter(literals)), block_applications))
     }
 
-    /// For every priority class, the total weight of the violated soft constraints is at most
-    /// its value in `model` (see [`Self::with_optimal_only`]).
-    fn mk_optimal_bound(&self, model: &Model) -> anyhow::Result<Bool> {
-        // Per class: the penalty terms `ite(c, 0, w)` and the cost of `model`.
-        let mut classes: BTreeMap<u32, (Vec<Real>, BigRational)> = BTreeMap::new();
+    /// The cost of `model` per priority class: the total weight of the violated soft
+    /// constraints known so far (every class with a known soft constraint has an entry).
+    fn compute_cost(&self, model: &Model) -> BTreeMap<u32, BigRational> {
+        let mut costs = BTreeMap::new();
         for (constraint, class, weight) in &self.soft_constraints {
-            let (penalties, cost) = classes
-                .entry(*class)
-                .or_insert_with(|| (Vec::new(), BigRational::zero()));
-            let zero = Real::from_big_rational(&BigRational::zero());
-            penalties.push(constraint.ite(&zero, &Real::from_big_rational(weight)));
-            if !eval_bool(constraint, model)? {
+            let cost = costs.entry(*class).or_insert_with(BigRational::zero);
+            if !model_eval_bool(constraint, model) {
                 *cost += weight;
             }
         }
-        let bounds = classes
-            .into_values()
-            .map(|(penalties, cost)| Real::add(&penalties).le(Real::from_big_rational(&cost)))
+        costs
+    }
+
+    /// Create a formula that enforces that for every priority class, the total weight of the
+    /// violated soft constraints known so far is at most its value in `costs` (see
+    /// [`Self::with_optimal_only`]).
+    fn mk_optimal_bound(&self, costs: &BTreeMap<u32, BigRational>) -> Bool {
+        // Per class: the penalty terms `ite(c, 0, w)`.
+        let mut penalties: BTreeMap<u32, Vec<Real>> = BTreeMap::new();
+        let zero = Real::from_big_rational(&BigRational::zero());
+        for (constraint, class, weight) in &self.soft_constraints {
+            penalties
+                .entry(*class)
+                .or_default()
+                .push(constraint.ite(&zero, &Real::from_big_rational(weight)));
+        }
+        let bounds = penalties
+            .into_iter()
+            .map(|(class, penalties)| {
+                let cost = costs.get(&class).cloned().unwrap_or_else(BigRational::zero);
+                Real::add(&penalties).le(Real::from_big_rational(&cost))
+            })
             .collect::<Vec<_>>();
-        Ok(Bool::and(&bounds))
+        Bool::and(&bounds)
+    }
+
+    /// Whether `model` (accepted by every other extension) costs more than the first solution
+    /// in some priority class (see [`Self::with_optimal_only`]). A class without a known soft
+    /// constraint at the first solution had cost `0` there.
+    fn is_worse_than_optimal(&self, model: &Model) -> bool {
+        let Some(optimal) = &self.optimal_cost else {
+            return false;
+        };
+        let zero = BigRational::zero();
+        self.compute_cost(model)
+            .iter()
+            .any(|(class, cost)| cost != optimal.get(class).unwrap_or(&zero))
     }
 }
 
@@ -318,14 +355,6 @@ impl ProjectionEnumeration {
             .collect();
         Ok(points)
     }
-}
-
-/// The value of the Boolean `formula` in `model` (with model completion).
-fn eval_bool(formula: &Bool, model: &Model) -> anyhow::Result<bool> {
-    model
-        .eval(formula, true)
-        .and_then(|it| it.as_bool())
-        .ok_or_else(|| anyhow!("Formula `{formula}` cannot be evaluated."))
 }
 
 /// Build a formula `term == value`, where `value` is the constant `term` evaluates to in `model`.
@@ -378,6 +407,19 @@ impl SolverExtension for ProjectionEnumeration {
         self.first_pre_check_pending = false;
         Ok(Vec::from_iter(self.pending_optimal_bound.take()))
     }
+
+    /// With [`Self::with_optimal_only`], stop at the first accepted model that is worse than the
+    /// first solution. This extension runs last, so every other extension accepted `model`.
+    ///
+    /// Relies on the fact that solutions are enumerated in non-decreasing lexicographic order of
+    /// costs.
+    fn post_check(&mut self, model: &Model) -> anyhow::Result<Vec<Bool>> {
+        if self.optimal_only && self.is_worse_than_optimal(model) {
+            info!("The next solution is not optimal; no optimal solution remains.");
+            return Ok(vec![Bool::from_bool(false)]);
+        }
+        Ok(Vec::new())
+    }
 }
 
 impl EnumerationExtension for ProjectionEnumeration {
@@ -388,7 +430,9 @@ impl EnumerationExtension for ProjectionEnumeration {
             return Ok(None);
         }
         if self.optimal_only && self.solutions_found == 1 {
-            self.pending_optimal_bound = Some(self.mk_optimal_bound(model)?);
+            let costs = self.compute_cost(model);
+            self.pending_optimal_bound = Some(self.mk_optimal_bound(&costs));
+            self.optimal_cost = Some(costs);
         }
         let (blocking_clause, block_applications) = self.mk_blocking_clause(model)?;
         if self.point_blocking_strategy == PointBlockingStrategy::ExcludeBlocks {
@@ -411,7 +455,7 @@ impl EnumerationExtension for ProjectionEnumeration {
 #[cfg(test)]
 mod tests {
     use super::{PointBlockingStrategy, ProjectionEnumeration, ProjectionTerm};
-    use crate::smt_solver::utils::TypedAst;
+    use crate::smt_solver::utils::{TypedAst, model_eval_bool};
     use crate::smt_solver::{SoftConstraintStrategy, Solver, SolverExtension};
     use num_rational::BigRational;
     use num_traits::One;
@@ -447,13 +491,6 @@ mod tests {
         solver.assert(&Bool::or(&[application.clone(), application.not()]))
     }
 
-    fn eval_bool(formula: &Bool, model: &Model) -> bool {
-        model
-            .eval(formula, true)
-            .and_then(|it| it.as_bool())
-            .unwrap()
-    }
-
     /// Two unconstrained Boolean constants and an enumeration projected onto both.
     fn two_bools_solver(max_solutions: Option<usize>) -> anyhow::Result<(Solver, Bool, Bool)> {
         let a = Bool::new_const("a");
@@ -473,7 +510,7 @@ mod tests {
         let mut seen = BTreeSet::new();
         let mut indices = Vec::new();
         let found = solver.check_enumerate(|_, model, index| {
-            seen.insert((eval_bool(&a, model), eval_bool(&b, model)));
+            seen.insert((model_eval_bool(&a, model), model_eval_bool(&b, model)));
             indices.push(index);
             Ok(())
         })?;
@@ -513,7 +550,7 @@ mod tests {
 
         let mut seen = BTreeSet::new();
         solver.check_enumerate(|_, model, _| {
-            let selected = eval_bool(&s, model);
+            let selected = model_eval_bool(&s, model);
             let value = selected.then(|| model.eval(&v, true).and_then(|it| it.as_u64()).unwrap());
             assert!(seen.insert(value));
             Ok(())
@@ -534,7 +571,7 @@ mod tests {
             if self.rejected.is_some() {
                 return Ok(Vec::new());
             }
-            let value = eval_bool(&self.a, model);
+            let value = model_eval_bool(&self.a, model);
             self.rejected = Some(value);
             Ok(vec![self.a.iff(Bool::from_bool(!value))])
         }
@@ -553,7 +590,7 @@ mod tests {
 
         let mut values = Vec::new();
         let found = solver.check_enumerate(|_, model, _| {
-            values.push(eval_bool(&a, model));
+            values.push(model_eval_bool(&a, model));
             Ok(())
         })?;
 
@@ -640,7 +677,7 @@ mod tests {
             let mut functions = HashSet::new();
             solver.check_enumerate(|_, model, _| {
                 let table = [false, true]
-                    .map(|input| eval_bool(&apply(&f, &Bool::from_bool(input)), model));
+                    .map(|input| model_eval_bool(&apply(&f, &Bool::from_bool(input)), model));
                 assert!(
                     functions.insert(table),
                     "{strategy:?} reported {table:?} twice"
@@ -667,7 +704,7 @@ mod tests {
 
         let mut violated = BTreeSet::new();
         let found = solver.check_enumerate(|_, model, _| {
-            violated.insert((!eval_bool(&a, model), !eval_bool(&b, model)));
+            violated.insert((!model_eval_bool(&a, model), !model_eval_bool(&b, model)));
             Ok(())
         })?;
         assert_eq!(found, 2);

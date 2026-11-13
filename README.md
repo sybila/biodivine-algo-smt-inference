@@ -27,6 +27,7 @@ Each reported solution starts with a `=== Solution #n ===` header (without enume
 Use `--solver` to choose a monotonicity strategy: `instantiated-eager` (default), `instantiated-lazy`, `quantified-individual`, or `quantified-merge`. 
 Use `--soft-constraint-strategy` to choose how soft constraints are treated: `forbidden` (reject a problem that contains any soft constraint; default), `hard` (assert as hard), `ignored` (record but do not enforce), or `enforced` (optimize). 
 `--print-soft-constraints` prints, per priority class, the penalty of every reported solution and the number of soft constraints it violates; under `enforced`, also the penalty bounds reported by Z3's optimization (when enumerating, each solution is optimal among those not yet enumerated, so its penalty can only grow). 
+`--cegar-max-cex-per-prop-per-round` and `--print-cegar-candidates` currently concern `all_fixed_points` properties (see **All fixed points** below). 
 `--print-intermediate-results` prints incremental optimize models, each under a `=== Intermediate model #k (optimizing solution #n) ===` header (states, perturbations, and softs only; no update-rule decode or `.aeon` save). When enumerating, it applies to every solution, so the intermediate models are interleaved with the solutions.
 
 The deprecated binaries use `--solver` for the same monotonicity encodings and can print `?` for UNKNOWN. The deprecated weighted binary is single-solution only.
@@ -129,6 +130,32 @@ A perturbed element's value is specified as either a constant in the domain of t
 ```
 
 The parser rejects unknown keys, values outside the domain, regulations that do not exist, and the same element under both `must` and `may`. `--print-perturbations` prints each value (`a = 0`, `a -> b = 1`, or `unperturbed` for a candidate that is not applied). Examples are in `data/example_simple/perturbation-{sat,unsat,inferred,inferred-weighted,candidate,regulation}.aeon`.
+
+**All fixed points** `state : fixed_point` asks for one fixed point. An `all_fixed_points` property instead constrains every fixed point of the network: each fixed point that satisfies all `when` comparisons must satisfy all `then` comparisons (`when` is optional; at least one `then` is required). The name only groups the comparisons. Operands are constants, `X` (the value of `X` in the fixed point), or `$X` (its update, equal to `X` at a fixed point); states (`s/X`) are not allowed. Under `perturbed : <name>`, the property applies to the fixed points of the perturbed network.
+
+```
+# Every fixed point with `a = 1` has `b = 1`.
+#! all_fixed_points : a_on : when : equal : `a` : `1` :
+#! all_fixed_points : a_on : then : equal : `b` : `1` :
+
+#! perturbed : ctrl : all_fixed_points : no_b : then : equal : `b` : `0` :
+```
+
+These properties are enforced by CEGAR: each candidate network is checked for fixed points that violate a property, and each such counterexample is excluded by a lemma ("this state is not a fixed point") before solving again. 
+`--cegar-max-cex-per-prop-per-round` (default 100) limits the counterexamples per property and round; with `-v`, each round's new counterexamples are logged. 
+`--print-cegar-candidates` prints every rejected CEGAR candidate.
+Examples are in `data/example_simple/all-fixed-points-{sat,unsat,perturbed-sat,perturbed-inferred}.aeon` (the last one with unknown update functions and a knockout).
+
+A property becomes soft with a property-level `weight` and/or `priority_class` (defaults: weight 1, class 0; the weight must be positive). Each violating fixed point then costs the weight in that class, so the optimum minimizes the (weighted) number of violating fixed points; each lemma above becomes a soft constraint. A fixed point that violates several properties (of the same perturbation) gets a single lemma: hard if one of them is hard, otherwise one soft constraint per class whose weight is the sum of their weights. Example: `data/example_simple/all-fixed-points-soft.aeon`.
+
+```
+#! all_fixed_points : a_on : then : equal : `a` : `1` :
+#! all_fixed_points : a_on : weight : 3
+```
+
+- Weights on individual `then` comparisons are not supported, and `when` cannot have weights.
+- With any soft constraint in the problem (ordinary or a soft property), `all_fixed_points` properties are rejected under `--soft-constraint-strategy=ignored` for now.
+- `%soft` is rejected with soft CEGAR-based properties: its soft constraints are the individual violating fixed points, so it would enumerate sets of fixed points, not of properties. `--optimal-only` works with them: it stops at the first solution that costs more than the first one, including the cost of violating fixed points found only later.
 
 ### Enumeration of solutions
 

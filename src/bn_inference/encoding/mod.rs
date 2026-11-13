@@ -1,11 +1,14 @@
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::{InferenceProblem, PerturbationEntry, PerturbedElement};
-use crate::smt_solver::DynSolverExtension;
 use crate::smt_solver::utils::TypedAst;
+use crate::smt_solver::{DynSolverExtension, FunctionDataRegistry};
 use biodivine_lib_param_bn::VariableId;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use z3::ast::Bool;
 
+/// Implementation of [`FreshStatesEncoder`].
+mod fresh_states_encoder;
 /// Implementation of [`PerturbationEncoder`].
 mod perturbation_encoder;
 /// Implementation of [`ProblemEncoder`] responsible for decoding inferred SMT models.
@@ -22,7 +25,8 @@ pub(crate) use sidecar::SidecarQuery;
 ///
 /// [`ProblemEncoder`] implements the unperturbed ("wild type") encoding. A proxy implementor
 /// can change the encoding. For example, [`PerturbationEncoder`] does this for a permanent
-/// perturbation: perturbed variables evaluate to a constant.
+/// perturbation: perturbed variables evaluate to a constant. [`FreshStatesEncoder`] adds
+/// symbolic states over fresh atoms on top of any encoder.
 pub trait Encoder {
     /// The [`InferenceProblem`] being encoded.
     fn problem(&self) -> &InferenceProblem;
@@ -70,6 +74,12 @@ pub struct ProblemEncoder {
     pub problem: InferenceProblem,
     /// Update function definitions of model variables.
     update_functions: BTreeMap<VariableId, UpdateFunctionDefinition>,
+    /// Domains and monotone arguments of the uninterpreted update functions, shared with the
+    /// extensions. Complete after [`Self::prepare`].
+    ///
+    /// This aggregates information that is needed to set up the SMT solver extensions as well as
+    /// for the decoding of the model.
+    function_data: Rc<FunctionDataRegistry>,
     /// Assigns each declared state the literals necessary to construct the state.
     ///
     // Note: Atoms that no assertion references (e.g., all atoms of a declared but unused state,
@@ -125,4 +135,20 @@ pub struct PerturbationEncoder<'a> {
     /// target's update function, the element, and its entry.
     /// This lookup table makes `perturb_arguments` cheap.
     regulations: BTreeMap<VariableId, Vec<(usize, PerturbedElement, &'a PerturbationEntry)>>,
+}
+
+/// An [`Encoder`] that adds named symbolic states that the problem does not declare, each over
+/// fresh atoms, and delegates everything else (including the problem's states and the possibly
+/// perturbed update calls) to an inner encoder.
+///
+/// This builds formulas over quantified states with the usual state constraints, such as
+/// `StateIsFixedPoint` and `ValueComparison`, e.g. CEGAR templates whose counterexample is made
+/// of states: one state for `AllFixedPoints`; later, a `low` / `high` pair for a trap space, or
+/// a sequence of states for a trajectory. Such formulas are only templates: the fresh atoms do
+/// not become states of the problem, so they never show up in decoding, printing, or
+/// projections.
+pub struct FreshStatesEncoder<'a> {
+    inner: &'a dyn Encoder,
+    /// The fresh states with their atoms, per variable.
+    states: BTreeMap<String, BTreeMap<VariableId, TypedAst>>,
 }

@@ -16,10 +16,14 @@ mod iteration;
 /// Test fixed and inferred perturbation values.
 mod perturbations;
 
+/// `all_fixed_points` properties: parsing, and CEGAR solutions checked by an explicit oracle.
+mod all_fixed_points;
+
 use crate::bn_inference::{BlockingAtom, EnumerationOptions, InferenceProblem, ProblemEncoder};
 use crate::smt_solver::SoftConstraintStrategy;
 use crate::smt_solver::Solver;
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
+use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation};
 
 const MONOTONICITY_ENCODINGS: [MonotonicityEncoding; 4] = [
     MonotonicityEncoding::InstantiatedEager,
@@ -73,7 +77,13 @@ fn prepare_solver_for_exact(
     propagate_observations: bool,
     encoding: MonotonicityEncoding,
 ) -> Result<(ProblemEncoder, Solver), anyhow::Error> {
-    prepare_exact_solver_with(problem, propagate_observations, encoding, None)
+    prepare_exact_solver_with(
+        problem,
+        propagate_observations,
+        encoding,
+        None,
+        SoftConstraintStrategy::HARD,
+    )
 }
 
 /// Same as [`prepare_solver_for_exact`], but the solver enumerates all solutions that differ
@@ -84,6 +94,23 @@ fn prepare_solver_for_enumeration(
     encoding: MonotonicityEncoding,
     projection: &[BlockingAtom],
 ) -> Result<(ProblemEncoder, Solver), anyhow::Error> {
+    prepare_solver_for_enumeration_with(
+        problem,
+        propagate_observations,
+        encoding,
+        projection,
+        SoftConstraintStrategy::HARD,
+    )
+}
+
+/// Same as [`prepare_solver_for_enumeration`], with the given soft-constraint `strategy`.
+fn prepare_solver_for_enumeration_with(
+    problem: InferenceProblem,
+    propagate_observations: bool,
+    encoding: MonotonicityEncoding,
+    projection: &[BlockingAtom],
+    strategy: SoftConstraintStrategy,
+) -> Result<(ProblemEncoder, Solver), anyhow::Error> {
     let enumeration = EnumerationOptions {
         projection: projection.to_vec(),
         ..Default::default()
@@ -93,6 +120,7 @@ fn prepare_solver_for_enumeration(
         propagate_observations,
         encoding,
         Some(&enumeration),
+        strategy,
     )
 }
 
@@ -102,13 +130,14 @@ fn prepare_exact_solver_with(
     propagate_observations: bool,
     encoding: MonotonicityEncoding,
     enumeration: Option<&EnumerationOptions>,
+    strategy: SoftConstraintStrategy,
 ) -> Result<(ProblemEncoder, Solver), anyhow::Error> {
     let mut encoder = ProblemEncoder::prepare(problem, propagate_observations, encoding, true)?;
     anyhow::ensure!(
         encoder.check_sidecars()?,
         "sidecar checks must hold before into_solver"
     );
-    let solver = encoder.into_solver(SoftConstraintStrategy::HARD, enumeration)?;
+    let solver = encoder.into_solver(strategy, enumeration)?;
     Ok((encoder, solver))
 }
 
@@ -132,4 +161,36 @@ fn prepare_solver_for_optimize(
     );
     let solver = encoder.into_solver(SoftConstraintStrategy::ENFORCED, None)?;
     Ok((encoder, solver))
+}
+
+/// Build a problem like the CLI does: domains from `#! variable : X : max_value : n`, all
+/// constraints read without weights.
+pub(super) fn problem_from_aeon(model: &str) -> Result<InferenceProblem, anyhow::Error> {
+    problem_from_aeon_with(model, false)
+}
+
+/// Same as [`problem_from_aeon`], optionally reading weights (as the CLI does).
+pub(super) fn problem_from_aeon_with(
+    model: &str,
+    weights: bool,
+) -> Result<InferenceProblem, anyhow::Error> {
+    let psbn = BooleanNetwork::try_from(model).map_err(anyhow::Error::msg)?;
+    let annotation = ModelAnnotation::from_model_string(model);
+    let mut problem = InferenceProblem::new();
+    for var in psbn.variables() {
+        let name = psbn.get_variable_name(var);
+        let max = annotation
+            .get_value(&["variable", name, "max_value"])
+            .map_or(Ok(1), |it| it.parse::<u32>())?;
+        problem.declare_variable(name, (0, max));
+    }
+    problem.initialize_regulations(psbn.as_graph())?;
+    problem.initialize_update_expressions(&psbn)?;
+    problem.initialize_regulation_constraints(psbn.as_graph())?;
+    if weights {
+        problem.initialize_constraints_and_weights(&psbn, &annotation)?;
+    } else {
+        problem.initialize_constraints(&psbn, &annotation)?;
+    }
+    Ok(problem)
 }

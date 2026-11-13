@@ -1,24 +1,28 @@
 use super::{Encoder, PerturbationEncoder, PerturbationSymbol, ProblemEncoder, SidecarChecks};
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{
-    RegulatorIsEssential, RegulatorIsMonotone, SoftConstraint, ValueComparison,
+    AllFixedPoints, RegulatorIsEssential, RegulatorIsMonotone, ValueComparison,
 };
 use crate::bn_inference::{
-    EnumerationOptions, InferenceProblem, PerturbationMode, PerturbationValue, PerturbedElement,
+    BlockingAtom, EnumerationOptions, InferenceProblem, PerturbationMode, PerturbationValue,
+    PerturbedElement,
 };
+use crate::smt_solver::DynSolverExtension;
+use crate::smt_solver::extensions::all_fixed_points_cegar::AllFixedPointsCegarExtension;
 use crate::smt_solver::extensions::bounded_int::BoundedIntExtension;
 use crate::smt_solver::extensions::monotonicity::{
     MonotonicityEncoding, build_monotonicity_extension,
 };
 use crate::smt_solver::utils::{MapDynAst, TypedAst};
-use crate::smt_solver::{SoftConstraintStrategy, Solver};
+use crate::smt_solver::{FunctionData, FunctionDataRegistry, SoftConstraintStrategy, Solver};
 
 use anyhow::bail;
 use biodivine_lib_param_bn::VariableId;
 use log::info;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use z3::AstKind;
+use std::rc::Rc;
 use z3::ast::{Bool, Int};
+use z3::{AstKind, SortKind};
 
 impl Encoder for ProblemEncoder {
     fn problem(&self) -> &InferenceProblem {
@@ -109,8 +113,6 @@ impl ProblemEncoder {
         optimize_boolean_quantifiers: bool,
     ) -> Result<Self, anyhow::Error> {
         problem.validate_perturbations()?;
-        let mut monotonicity =
-            build_monotonicity_extension(monotonicity, optimize_boolean_quantifiers);
         let mut encoder = ProblemEncoder {
             update_functions: problem
                 .variables()
@@ -119,6 +121,8 @@ impl ProblemEncoder {
                     (var, def)
                 })
                 .collect(),
+            // Placeholder that is replaced by the complete registry after the constraint loop below.
+            function_data: Rc::default(),
             state_atoms: problem
                 .states()
                 .map(|state| {
@@ -155,15 +159,30 @@ impl ProblemEncoder {
             }
         }
 
-        let mut bounded_int_ext = BoundedIntExtension::new_strict();
+        // Declare the uninterpreted update functions with their domains. Their monotone
+        // arguments are registered in the constraint loop below.
+        let mut function_data = FunctionDataRegistry::default();
+        for variable in encoder.problem.variables() {
+            // `FuncDecl` is not `Clone`, but the declaration of an update function is
+            // deterministic, so we can rebuild an equivalent one.
+            let UpdateFunctionDefinition::Uninterpreted(declaration) =
+                UpdateFunctionDefinition::from_variable_data(&encoder.problem, variable)
+            else {
+                continue;
+            };
 
-        // Declare domains for `Int` update functions as long as they are uninterpreted:
-        for (var, func) in &encoder.update_functions {
-            let var_data = &encoder.problem[*var];
-            if var_data.is_int()
-                && let Some(declaration) = func.as_uninterpreted()
-            {
-                bounded_int_ext.declare_int(declaration, Some(var_data.domain))?;
+            function_data.declare(FunctionData::new(
+                declaration,
+                encoder.problem.regulator_domains(variable),
+                encoder.problem[variable].domain,
+            )?)?;
+        }
+
+        // Propagate the domains of `Int` update functions into the bounded-int extension.
+        let mut bounded_int_ext = BoundedIntExtension::new_strict();
+        for function in function_data.functions() {
+            if function.symbol().range() == SortKind::Int {
+                bounded_int_ext.declare_int(function.symbol(), Some(function.output_domain()))?;
             }
         }
 
@@ -197,11 +216,15 @@ impl ProblemEncoder {
             }
         }
 
-        // Configure sidecar queries for fully specified monotonicity/essentiality constraints.
+        // Configure sidecar queries for fully specified monotonicity/essentiality constraints,
+        // and build the templates of `all_fixed_points` properties (through the encoder of their
+        // perturbation, one per perturbation).
         // TODO: New constraint types that need pre-registration must be added here.
 
         let mut sidecars = Vec::new();
-        for (constraint, _) in encoder.problem.constraints() {
+        let mut all_fixed_points = Vec::new();
+        let mut perturbation_encoders = BTreeMap::new();
+        for (constraint, perturbation) in encoder.problem.constraints() {
             constraint.validate(&encoder.problem)?;
 
             // TODO: New constraint types that need pre-registration must be added here.
@@ -215,7 +238,7 @@ impl ProblemEncoder {
                 } else {
                     // Monotonicity of uninterpreted functions has to be registered
                     // (only `RegulatorIsMonotone` needs this).
-                    c.register_monotonicity(&encoder, monotonicity.as_mut())?;
+                    c.register_monotonicity(&encoder, &mut function_data)?;
                 }
             }
             if let Some(c) = constraint.downcast_ref::<RegulatorIsEssential>() {
@@ -233,11 +256,74 @@ impl ProblemEncoder {
                     c.declare_auxiliary_ints(&encoder, &mut bounded_int_ext)?;
                 }
             }
+            if let Some(c) = constraint.downcast_ref::<AllFixedPoints>() {
+                // The templates go to the CEGAR extension, built after this loop.
+                let property = match perturbation {
+                    Some(name) => {
+                        let perturbation_encoder = perturbation_encoders
+                            .entry(name.as_str())
+                            .or_insert_with(|| encoder.perturbation_encoder(name));
+                        c.mk_property(&*perturbation_encoder, Some(name))?
+                    }
+                    None => c.mk_property(&encoder, None)?,
+                };
+                all_fixed_points.push(property);
+            }
         }
 
-        encoder.extensions = Some(vec![Box::new(bounded_int_ext), monotonicity]);
+        // The registry is now complete; from now on it becomes shared and read-only.
+        let function_data = Rc::new(function_data);
+        encoder.function_data = Rc::clone(&function_data);
+
+        // Now we can share the registry with the monotonicity extension.
+        let monotonicity_ext = build_monotonicity_extension(
+            monotonicity,
+            Rc::clone(&function_data),
+            optimize_boolean_quantifiers,
+        );
+
+        // Last: All CEGAR extensions that require model decoding must come after lazy (post-check)
+        // extensions, such as lazy monotonicity (see `AllFixedPointsCegarExtension`).
+        let cegar = (!all_fixed_points.is_empty())
+            .then(|| AllFixedPointsCegarExtension::new(function_data, all_fixed_points));
+
+        let mut extensions: Vec<DynSolverExtension> =
+            vec![Box::new(bounded_int_ext), monotonicity_ext];
+        extensions.extend(cegar.map(|it| Box::new(it) as DynSolverExtension));
+
+        encoder.extensions = Some(extensions);
         encoder.sidecars = SidecarChecks::Pending(sidecars);
         Ok(encoder)
+    }
+
+    /// Reject `%soft` with a soft [`AllFixedPoints`] property. This property is solved with CEGAR,
+    /// adding soft lemmas for each counterexample found, so `%soft` would enumerate sets of
+    /// counterexamples, not of actual properties. Plus the enumerated sets of assertions would
+    /// grow with each iteration of the CEGAR solver.
+    fn reject_soft_projection_all_fixed_points(
+        &self,
+        enumeration_options: Option<&EnumerationOptions>,
+    ) -> Result<(), anyhow::Error> {
+        let projects_soft = enumeration_options.is_some_and(|options| {
+            options
+                .projection
+                .contains(&BlockingAtom::MaximalSoftConstraints)
+        });
+        if !projects_soft {
+            return Ok(());
+        }
+        if let Some(property) = self
+            .problem
+            .constraints()
+            .filter_map(|(c, _)| c.downcast_ref::<AllFixedPoints>())
+            .find(|it| it.soft().is_some())
+        {
+            bail!(
+                "`%soft` is not supported with soft `all_fixed_points`: {}.",
+                property.name()
+            );
+        }
+        Ok(())
     }
 
     /// Run queued sidecar queries as independent Z3 queries. Must be called before constructing
@@ -290,8 +376,8 @@ impl ProblemEncoder {
     /// Sidecar checks are independent of this method.
     ///
     /// Under [`SoftConstraintStrategy::FORBIDDEN`], encoding fails if the problem contains any
-    /// [`SoftConstraint`]. The check runs before [`Solver::new`], so a forbidden soft problem
-    /// does not produce a half-built solver.
+    /// soft constraint (see `InferenceConstraint::soft_priority_class`). The check runs before
+    /// [`Solver::new`], so a forbidden soft problem does not produce a half-built solver.
     ///
     /// If `enumeration` options are given, a projection enumeration extension is attached to the
     /// solver (before any constraint is asserted), so that every [`Solver::check`] blocks
@@ -301,9 +387,12 @@ impl ProblemEncoder {
     ///
     /// Returns an error if [`Self::check_sidecars`] has not been run, if a sidecar check
     /// failed, if `strategy` is [`SoftConstraintStrategy::FORBIDDEN`] and the problem contains
-    /// a [`SoftConstraint`], if the enumeration options are not valid (e.g., `%soft` or
-    /// `optimal_only` without [`SoftConstraintStrategy::ENFORCED`]), if [`Self::into_solver`] was
-    /// already called, or if [`Solver::new`] / asserting a constraint fails.
+    /// a soft constraint, if `strategy` is [`SoftConstraintStrategy::IGNORED`] and the problem
+    /// has an [`AllFixedPoints`] property and a soft constraint, if the enumeration options are
+    /// not valid (e.g.,
+    /// `%soft` or `optimal_only` without [`SoftConstraintStrategy::ENFORCED`], or `%soft` with a
+    /// soft [`AllFixedPoints`] property), if [`Self::into_solver`] was already called, or if
+    /// [`Solver::new`] / asserting a constraint fails.
     pub fn into_solver(
         &mut self,
         strategy: SoftConstraintStrategy,
@@ -324,10 +413,30 @@ impl ProblemEncoder {
             && self
                 .problem
                 .constraints()
-                .any(|(c, _)| c.downcast_ref::<SoftConstraint>().is_some())
+                .any(|(c, _)| c.soft_priority_class().is_some())
         {
-            bail!("SoftConstraintStrategy::FORBIDDEN rejects problems that contain SoftConstraint");
+            bail!(
+                "SoftConstraintStrategy::FORBIDDEN rejects problems that contain soft constraints"
+            );
         }
+        // Under `IGNORED`, the CLI decoder reads only the enforced assertions, while CEGAR checks
+        // the network decoded from all of them, so with soft assertions (ordinary soft constraints
+        // or soft properties) a reported network could violate a property.
+        if strategy == SoftConstraintStrategy::IGNORED
+            && self
+                .problem
+                .constraints()
+                .any(|(c, _)| c.downcast_ref::<AllFixedPoints>().is_some())
+            && self
+                .problem
+                .constraints()
+                .any(|(c, _)| c.soft_priority_class().is_some())
+        {
+            bail!(
+                "`all_fixed_points` properties together with soft constraints are not supported under the `ignored` soft constraint strategy (the decoding process for CEGAR does not support ignoring soft constraints)."
+            );
+        }
+        self.reject_soft_projection_all_fixed_points(enumeration_options)?;
         let enumeration = enumeration_options
             .map(|options| self.mk_projection_enumeration(options))
             .transpose()?;

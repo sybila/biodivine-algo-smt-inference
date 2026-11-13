@@ -1,6 +1,7 @@
 use crate::bn_inference::constraints::{
-    ConstraintStrings, RawConstraint, RegulatorIsEssential, RegulatorIsMonotone, SoftConstraint,
-    StateComparison, StateIsFixedPoint, ValueComparison, check_perturbation_exists, sorted_map,
+    AllFixedPoints, ConstraintStrings, RawConstraint, RegulatorIsEssential, RegulatorIsMonotone,
+    SoftConstraint, StateComparison, StateIsFixedPoint, ValueComparison, check_perturbation_exists,
+    sorted_map,
 };
 use crate::bn_inference::{
     DynInferenceConstraint, InferenceConstraint, PerturbationEntry, PerturbationMode,
@@ -81,6 +82,8 @@ impl VariableData {
         self.ast_type().into()
     }
 
+    /// Iterate over the regulators of this variable, in the argument order of its
+    /// update function.
     pub fn regulators_iter(&self) -> impl Iterator<Item = VariableId> {
         self.regulators.iter().copied()
     }
@@ -169,6 +172,16 @@ impl InferenceProblem {
             .iter()
             .position(|it| it.name == name)
             .map(VariableId::from_index)
+    }
+
+    /// The domains of the regulators of `variable`, in the argument order of its update function.
+    ///
+    /// The order depends on the `VariableData::regulators_iter` order.
+    pub fn regulator_domains(&self, variable: VariableId) -> Vec<(u32, u32)> {
+        self[variable]
+            .regulators_iter()
+            .map(|regulator| self[regulator].domain)
+            .collect()
     }
 
     pub fn get_variable_mut(&mut self, variable: VariableId) -> Option<&mut VariableData> {
@@ -581,6 +594,10 @@ impl InferenceProblem {
             self.assert_constraint(c)?;
         }
 
+        for c in AllFixedPoints::read_from(psbn, annotation, false)? {
+            self.assert_constraint(c)?;
+        }
+
         self.assert_perturbed_annotations(psbn, annotation, false)?;
 
         Ok(())
@@ -753,7 +770,7 @@ impl InferenceProblem {
         Ok(result)
     }
 
-    /// Read `state` comparison, fixed-point, and value-comparison constraints under each
+    /// Read `state` comparison, fixed-point, value-comparison, and `all_fixed_points` constraints under each
     /// `perturbed / <name>` child and assert them in that perturbation context.
     fn assert_perturbed_annotations(
         &mut self,
@@ -777,6 +794,9 @@ impl InferenceProblem {
             }
             for (c, meta) in ValueComparison::read_from(psbn, annotation)? {
                 self.assert_parsed_constraint(perturbation.as_str(), c, meta, with_weights)?;
+            }
+            for c in AllFixedPoints::read_from(psbn, annotation, with_weights)? {
+                self.assert_perturbed_constraint(perturbation.as_str(), c)?;
             }
         }
         Ok(())
@@ -851,33 +871,33 @@ impl InferenceProblem {
             self.assert_dyn_constraint(SoftConstraint::wrap_if_soft(c, meta)?)?;
         }
 
-        self.assert_perturbed_annotations(psbn, annotation, true)?;
-
-        // TODO:
-        //  A hack that enforces proper ordering of soft constraints.
-        //  Later implementations should probably just introduce priority class
-        //  as a property on all constraints and use it to introduce them in sorted order.
-        //  This way, if someone wants to later do a "custom soft constraint", it may clash
-        //  with this countermeasure. Also, this is something that should really be done by the
-        //  encoder, assuming we ever get to some additional refactoring in there.
-
-        let mut existing_priority_classes = BTreeSet::new();
-        for (c, _) in &self.inference_constraints {
-            let Some(c) = c.downcast_ref::<SoftConstraint>() else {
-                continue;
-            };
-            existing_priority_classes.insert(c.priority_class);
+        for c in AllFixedPoints::read_from(psbn, annotation, true)? {
+            self.assert_constraint(c)?;
         }
 
+        self.assert_perturbed_annotations(psbn, annotation, true)?;
+
+        // Z3 creates its (lexicographic) objectives in the order in which it first sees their
+        // priority classes. Insert one zero-weight placeholder per class (from
+        // `InferenceConstraint::soft_priority_class`), in ascending order, before every other
+        // constraint.
+        // TODO: This should really be done by the encoder.
+
+        let existing_priority_classes = self
+            .inference_constraints
+            .iter()
+            .filter_map(|(c, _)| c.soft_priority_class())
+            .collect::<BTreeSet<_>>();
+
         for priority_class in existing_priority_classes.iter().rev() {
-            let do_nothing = SoftConstraint::with_weight_and_class(
+            let do_nothing_constraint = SoftConstraint::with_weight_and_class(
                 RawConstraint::from(Bool::from_bool(true)),
                 BigRational::zero(),
                 *priority_class,
             );
 
             self.inference_constraints
-                .insert(0, (Box::new(do_nothing), None));
+                .insert(0, (Box::new(do_nothing_constraint), None));
         }
 
         Ok(())

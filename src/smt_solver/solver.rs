@@ -69,7 +69,8 @@ impl Solver {
             soft_constraint_strategy,
             extensions.len()
         );
-        debug!("Solver extensions: {extensions:?}");
+        let names = extensions.iter().map(|it| it.name()).collect::<Vec<_>>();
+        debug!("Solver extensions: {names:?}");
 
         // Phase 2: Initialize all extensions in the order in which they are registered.
         for e in &mut extensions {
@@ -110,7 +111,7 @@ impl Solver {
         }
 
         extension.on_load(&self.inner)?;
-        debug!("Attached enumeration extension: {extension:?}");
+        debug!("Attached enumeration extension: {}", extension.name());
         self.enumeration = Some(extension);
         Ok(())
     }

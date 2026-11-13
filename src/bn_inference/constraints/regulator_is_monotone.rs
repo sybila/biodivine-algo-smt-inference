@@ -1,10 +1,8 @@
-use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{check_regulator_exists, check_variable_exists};
 use crate::bn_inference::encoding::SidecarQuery;
 use crate::bn_inference::{Encoder, InferenceConstraint, InferenceProblem, ProblemEncoder};
-use crate::smt_solver::Solver;
-use crate::smt_solver::extensions::monotonicity::{MonotonicityConstraint, MonotonicityExtension};
 use crate::smt_solver::utils::TypedAst;
+use crate::smt_solver::{FunctionDataRegistry, Solver};
 use biodivine_lib_param_bn::{Monotonicity, RegulatoryGraph, VariableId};
 use log::info;
 use std::collections::HashMap;
@@ -106,14 +104,15 @@ impl RegulatorIsMonotone {
         ))
     }
 
-    /// Register this regulation with the monotonicity extension. Assumes an uninterpreted
-    /// target; fully specified updates should be handled by [`Self::sidecar_query`].
+    /// Mark the regulator as a monotone argument of the target's update function in
+    /// `function_data`. Assumes an uninterpreted target; fully specified targets are checked by
+    /// [`Self::sidecar_query`] instead (bypassing this registration of monotonicity).
     ///
     /// This is intended to be called from [`ProblemEncoder::prepare`].
     pub(crate) fn register_monotonicity(
         &self,
         encoder: &ProblemEncoder,
-        monotonicity: &mut dyn MonotonicityExtension,
+        function_data: &mut FunctionDataRegistry,
     ) -> Result<(), anyhow::Error> {
         info!(
             "Configuring: regulator `{:?}` is monotone (is_positive={}) in target `{:?}`.",
@@ -123,15 +122,21 @@ impl RegulatorIsMonotone {
             .regulator_index(self.regulator)
             .unwrap_or_else(|| unreachable!()); // Must fail during validation.
 
-        // `FuncDecl` is not `Clone`; reconstruct the same deterministic declaration.
-        // TODO: This is a hack and should maybe be replaced once we have some typed update function structs.
-        let UpdateFunctionDefinition::Uninterpreted(function) =
-            UpdateFunctionDefinition::from_variable_data(&encoder.problem, self.target)
-        else {
-            unreachable!("prepare only calls this for uninterpreted targets")
+        let name = encoder
+            .update_function(self.target)
+            .as_uninterpreted()
+            .expect("prepare only calls this for uninterpreted targets")
+            .name();
+        let monotonicity = if self.is_positive {
+            crate::smt_solver::Monotonicity::Positive
+        } else {
+            crate::smt_solver::Monotonicity::Negative
         };
-        let constraint = MonotonicityConstraint::new(function, argument_index, self.is_positive)?;
-        monotonicity.register_monotonicity(constraint)
+
+        function_data
+            .get_mut(&name)
+            .expect("Correctness violation: Uninterpreted function must be declared.")
+            .set_monotonicity(argument_index, monotonicity)
     }
 }
 

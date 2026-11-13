@@ -109,6 +109,15 @@ impl From<Bool> for TypedAst {
     }
 }
 
+impl From<TypedAst> for Dynamic {
+    fn from(value: TypedAst) -> Self {
+        match value {
+            TypedAst::Int(x) => x.into(),
+            TypedAst::Bool(x) => x.into(),
+        }
+    }
+}
+
 impl Display for TypedAst {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {

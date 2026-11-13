@@ -1,0 +1,13 @@
+# After forcing `a=1`, the only remaining fixed point of this identity
+# network is `11`, so every perturbed fixed point has `b=1`.
+
+a ->? a
+a ->? b
+
+$a: a
+$b: a
+
+#! perturbation : declare : a_on
+#! perturbation : a_on : must : variable : a : 1
+
+#! perturbed : a_on : all_fixed_points : a_on_fps : then : equal : `b` : `1` :

@@ -272,3 +272,59 @@ fn run_inference_rejects_soft_enumeration_without_optimization() {
             .stderr(contains("requires the `enforced` soft constraint strategy"));
     }
 }
+
+#[test]
+fn run_inference_all_fixed_points() {
+    // Fully specified networks: the property folds to a constant, so these check the
+    // parsing and the CLI end to end. `perturbed-sat` checks a perturbed property.
+    for (model, expected) in [
+        ("all-fixed-points-sat", "1\n"),
+        ("all-fixed-points-unsat", "0\n"),
+        ("all-fixed-points-perturbed-sat", "1\n"),
+        // Uninterpreted functions and a knockout.
+        ("all-fixed-points-perturbed-inferred", "1\n"),
+    ] {
+        Command::cargo_bin("solver_prototype")
+            .unwrap()
+            .arg(format!("data/example_simple/{model}.aeon"))
+            .arg("--cegar-max-cex-per-prop-per-round=1")
+            .assert()
+            .success()
+            .stdout(ends_with(expected));
+    }
+}
+
+#[test]
+fn run_inference_all_fixed_points_soft() {
+    // A soft property: the optimum has one violating fixed point (weight 3), and the class
+    // penalty includes the property's lemmas, in agreement with the Z3 bounds.
+    let model = "data/example_simple/all-fixed-points-soft.aeon";
+    Command::cargo_bin("solver_prototype")
+        .unwrap()
+        .arg(model)
+        .arg("--soft-constraint-strategy=enforced")
+        .arg("--print-soft-constraints")
+        .assert()
+        .success()
+        .stdout(contains("class 0: penalty 3 of").and(contains("Z3 bounds [3, 3]")))
+        .stdout(contains(
+            "soft all_fixed_points details (weights already included above):\n    a_on: 1 violating fixed point(s)",
+        ));
+
+    // As hard lemmas, the property cannot hold (`s` is a violating fixed point).
+    Command::cargo_bin("solver_prototype")
+        .unwrap()
+        .arg(model)
+        .arg("--soft-constraint-strategy=hard")
+        .assert()
+        .success()
+        .stdout(ends_with("0\n"));
+
+    // The default strategy (`forbidden`) rejects it.
+    Command::cargo_bin("solver_prototype")
+        .unwrap()
+        .arg(model)
+        .assert()
+        .failure()
+        .stderr(contains("FORBIDDEN"));
+}

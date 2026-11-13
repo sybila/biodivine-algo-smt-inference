@@ -1,0 +1,19 @@
+# Unknown update functions with monotone, essential regulations. The solver infers them so that:
+#  - in the wild type, the state `on` (with `a = 1`) is a fixed point, and every fixed point
+#    has `a` equal to `b`;
+#  - under the knockout `a_ko` (`a` fixed to 0), every fixed point has `b = 0`.
+# For example `f_b = a | b` is excluded: under the knockout it keeps the fixed point `b = 1`.
+
+a -> b
+b -> a
+b -?? b
+
+#! state : declare : on
+#! state : fixed_point : on :
+#! comparison : equal : `on/a` : `1` :
+
+#! all_fixed_points : same : then : equal : `a` : `b` :
+
+#! perturbation : declare : a_ko
+#! perturbation : a_ko : must : variable : a : 0
+#! perturbed : a_ko : all_fixed_points : b_off : then : equal : `b` : `0` :

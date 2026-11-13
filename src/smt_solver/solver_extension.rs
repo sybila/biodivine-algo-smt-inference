@@ -1,7 +1,6 @@
 use downcast_rs::{Downcast, impl_downcast};
 use either::Either;
 use num_rational::BigRational;
-use std::fmt::Debug;
 use z3::Model;
 use z3::ast::Bool;
 
@@ -15,7 +14,13 @@ use z3::ast::Bool;
 // implementations (but it would not be ergonomic for trait users to have them all start
 // with an underscore).
 #[allow(unused_variables)]
-pub trait SolverExtension: Downcast + Debug {
+pub trait SolverExtension: Downcast {
+    /// The name of the extension's type (without its module path), for logging.
+    fn name(&self) -> &'static str {
+        let name = std::any::type_name::<Self>();
+        name.rsplit("::").next().unwrap_or(name)
+    }
+
     /// Called *once* with the Z3 solver when the solver is being initialized.
     ///
     /// Typical use cases:
