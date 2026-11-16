@@ -245,7 +245,7 @@ pub fn decode_function<'a>(
                 continue;
             }
 
-            let clause = variant
+            let cube = variant
                 .eval_arguments(model)
                 .iter()
                 .enumerate()
@@ -253,7 +253,7 @@ pub fn decode_function<'a>(
                 .map(|(i, (value, _))| IntAtom::eq(i, u32::from(*value)))
                 .collect();
             let level = u32::from(out_low);
-            decoded.terms.entry(level).or_default().push(clause);
+            decoded.terms.entry(level).or_default().push(cube);
         }
     }
     decoded.remove_duplicates();

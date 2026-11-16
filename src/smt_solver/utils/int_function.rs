@@ -8,12 +8,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::{Display, Formatter};
 use z3::ast::{Bool, Int};
 
-/// A simple struct that represents an "integer function" by listing a disjunction
-/// of terms for each output level. Note that the lists of terms are not necessarily exclusive
-/// and the output is the highest that matches the input.
+/// A simple struct that represents an "integer function" by listing, for each output level, a
+/// disjunction of cubes (a DNF; a cube is a conjunction of atoms). Note that the lists of cubes
+/// are not necessarily exclusive and the output is the highest level that matches the input.
 #[derive(Clone, Hash, PartialEq, Eq, Debug)]
 pub struct IntFunction {
     pub signature: (Vec<AstType>, AstType),
+    /// The cubes of each output level.
     pub terms: BTreeMap<u32, Vec<Vec<IntAtom>>>,
 }
 
@@ -23,21 +24,21 @@ impl IntFunction {
         self.terms.remove(&0);
     }
 
-    /// Remove duplicate clauses from this [`IntFunction`] and ensure all clauses list atoms
-    /// in an increasing order. A level with an empty clause (always true) keeps only that clause.
+    /// Remove duplicate cubes from this [`IntFunction`] and ensure all cubes list atoms
+    /// in an increasing order. A level with an empty cube (always true) keeps only that cube.
     pub fn remove_duplicates(&mut self) {
-        for clauses in self.terms.values_mut() {
-            // Sort the atoms first, so that clauses differing only in their order are duplicates.
-            let deduplicated = clauses
+        for cubes in self.terms.values_mut() {
+            // Sort the atoms first, so that cubes differing only in their order are duplicates.
+            let deduplicated = cubes
                 .drain(..)
-                .map(|mut clause| {
-                    clause.sort();
-                    clause
+                .map(|mut cube| {
+                    cube.sort();
+                    cube
                 })
                 .collect::<BTreeSet<_>>();
 
-            // Keep the empty clause (always true) if it is present, otherwise the whole dedup list
-            *clauses = if deduplicated.contains(&Vec::new()) {
+            // Keep the empty cube (always true) if it is present, otherwise the whole dedup list
+            *cubes = if deduplicated.contains(&Vec::new()) {
                 vec![Vec::new()]
             } else {
                 Vec::from_iter(deduplicated)
@@ -45,34 +46,34 @@ impl IntFunction {
         }
     }
 
-    /// Remove every clause whose atoms are a strict superset of the atoms of another clause in
-    /// `clauses`: it implies that clause, so the disjunction does not change. The check is
+    /// Remove every cube whose atoms are a strict superset of the atoms of another cube in
+    /// `cubes`: it implies that cube, so the disjunction does not change. The check is
     /// syntactic and only looks at the atoms, e.g., `x >= 1` does not subsume `x == 1`.
-    fn remove_subsumed_clauses(clauses: &mut Vec<Vec<IntAtom>>) {
+    fn remove_subsumed_cubes(cubes: &mut Vec<Vec<IntAtom>>) {
         let mut minimal: Vec<Vec<IntAtom>> = Vec::new();
-        for clause in clauses.drain(..) {
+        for cube in cubes.drain(..) {
             let is_subset = |small: &Vec<IntAtom>, large: &Vec<IntAtom>| {
                 small.len() < large.len() && small.iter().all(|atom| large.contains(atom))
             };
-            if minimal.iter().any(|other| is_subset(other, &clause)) {
+            if minimal.iter().any(|other| is_subset(other, &cube)) {
                 continue;
             }
-            minimal.retain(|other| !is_subset(&clause, other));
-            minimal.push(clause);
+            minimal.retain(|other| !is_subset(&cube, other));
+            minimal.push(cube);
         }
-        *clauses = minimal;
+        *cubes = minimal;
     }
 
     /// Eliminate all atoms that are universally true assuming the specified argument
     /// only falls within the given range of values.
     ///
-    /// Note that this operation can also leave the function with many duplicated clauses
-    /// (since multiple clauses simplify to the same clauses). These can be explicitly
+    /// Note that this operation can also leave the function with many duplicated cubes
+    /// (since multiple cubes simplify to the same cubes). These can be explicitly
     /// removed using [`Self::remove_duplicates`].
     pub fn clamp_argument(&mut self, arg_index: usize, domain: (u32, u32)) {
-        for clauses in self.terms.values_mut() {
-            for clause in clauses.iter_mut() {
-                clause.retain(|atom| {
+        for cubes in self.terms.values_mut() {
+            for cube in cubes.iter_mut() {
+                cube.retain(|atom| {
                     if atom.arg_index == arg_index {
                         // x >= min >= val || x <= max <= val
                         !(atom.op == GE && domain.0 >= atom.val
@@ -92,9 +93,9 @@ impl IntFunction {
     /// **Important:** Currently, the function assumes all atoms of the provided argument
     /// must be equalities.
     pub fn relax_monotone_argument(&mut self, arg_index: usize, monotonicity: Monotonicity) {
-        for clauses in self.terms.values_mut() {
-            for clause in clauses.iter_mut() {
-                for atom in clause.iter_mut() {
+        for cubes in self.terms.values_mut() {
+            for cube in cubes.iter_mut() {
+                for atom in cube.iter_mut() {
                     if atom.arg_index != arg_index {
                         continue;
                     }
@@ -127,7 +128,7 @@ impl IntFunction {
     }
 
     /// The value of this function at the point `args`: the highest output level with a matching
-    /// clause, else `0` (the semantics of [`Self::rules`] and [`Self::to_typed_ast`]). For tests.
+    /// cube, else `0` (the semantics of [`Self::rules`] and [`Self::to_typed_ast`]). For tests.
     #[cfg(test)]
     pub(crate) fn evaluate(&self, args: &[u32]) -> u32 {
         let matches = |atom: &IntAtom| match atom.op {
@@ -138,14 +139,14 @@ impl IntFunction {
         self.terms
             .iter()
             .rev()
-            .find(|(_, clauses)| clauses.iter().any(|clause| clause.iter().all(matches)))
+            .find(|(_, cubes)| cubes.iter().any(|cube| cube.iter().all(matches)))
             .map_or(0, |(level, _)| *level)
     }
 
     /// This function applied to `args` as an SMT expression: the highest output level with a
-    /// matching clause, else `0` / `false` (the semantics of [`Self::rules`]). Used to put a
+    /// matching cube, else `0` / `false` (the semantics of [`Self::rules`]). Used to put a
     /// decoded candidate function into a formula (see [`crate::smt_solver::utils::specialize_formula`]).
-    /// Level-0 terms do not change the value, so the function need not be finalized first.
+    /// Level-0 cubes do not change the value, so the function need not be finalized first.
     ///
     /// # Panics
     ///
@@ -156,21 +157,21 @@ impl IntFunction {
             self.signature.0.len(),
             "Precondition violation: Wrong number of arguments."
         );
-        let condition = |clauses: &Vec<Vec<IntAtom>>| {
-            let clauses = clauses
+        let condition = |cubes: &Vec<Vec<IntAtom>>| {
+            let cubes = cubes
                 .iter()
-                .map(|clause| Bool::and(&Vec::from_iter(clause.iter().map(|it| it.to_bool(args)))))
+                .map(|cube| Bool::and(&Vec::from_iter(cube.iter().map(|it| it.to_bool(args)))))
                 .collect::<Vec<_>>();
-            Bool::or(&clauses)
+            Bool::or(&cubes)
         };
         let levels = self.terms.iter().filter(|(level, _)| **level > 0);
         match self.signature.1 {
-            // True iff some clause of a non-zero level matches.
+            // True iff some cube of a non-zero level matches.
             AstType::Bool => Bool::or(&Vec::from_iter(levels.map(|(_, it)| condition(it)))).into(),
             // An `ite` chain built from the lowest level, so the highest level is checked first.
             AstType::Int => levels
-                .fold(Int::from_u64(0), |value, (level, clauses)| {
-                    condition(clauses).ite(&Int::from_u64(u64::from(*level)), &value)
+                .fold(Int::from_u64(0), |value, (level, cubes)| {
+                    condition(cubes).ite(&Int::from_u64(u64::from(*level)), &value)
                 })
                 .into(),
         }
@@ -195,15 +196,15 @@ impl IntFunction {
             );
         }
 
-        let Some(clauses) = self.terms.get(&1) else {
+        let Some(cubes) = self.terms.get(&1) else {
             // This is a constant zero function:
             return Ok(FnUpdate::mk_false());
         };
 
-        let clauses = clauses
+        let cubes = cubes
             .iter()
-            .map(|clause| {
-                let clause = clause
+            .map(|cube| {
+                let cube = cube
                     .iter()
                     .map(|atom| {
                         let var = args[atom.arg_index];
@@ -222,11 +223,11 @@ impl IntFunction {
                         }
                     })
                     .collect::<Vec<_>>();
-                FnUpdate::mk_conjunction(&clause)
+                FnUpdate::mk_conjunction(&cube)
             })
             .collect::<Vec<_>>();
 
-        Ok(FnUpdate::mk_disjunction(&clauses))
+        Ok(FnUpdate::mk_disjunction(&cubes))
     }
 
     /// Return true if the function is Boolean, meaning it returns a Bool and all of its
@@ -254,24 +255,24 @@ impl IntFunction {
 
         // Build the BDD from the current DNF representation:
         let mut dnf = Vec::new();
-        if let Some(mut terms) = self.terms.get(&1).cloned() {
-            Self::remove_subsumed_clauses(&mut terms);
-            'terms: for term in terms {
-                let mut clause = BddPartialValuation::empty();
-                for atom in term.iter() {
+        if let Some(mut cubes) = self.terms.get(&1).cloned() {
+            Self::remove_subsumed_cubes(&mut cubes);
+            'cubes: for cube in cubes {
+                let mut valuation = BddPartialValuation::empty();
+                for atom in cube.iter() {
                     let bdd_var = BddVariable::from_index(atom.arg_index);
                     match (atom.op, atom.val) {
                         // `>= 1`, `== 1` are positive checks
-                        (GE, 1) | (EQ, 1) => clause[bdd_var] = Some(true),
+                        (GE, 1) | (EQ, 1) => valuation[bdd_var] = Some(true),
                         // `<= 0`, `== 0` are negative checks
-                        (LE, 0) | (EQ, 0) => clause[bdd_var] = Some(false),
+                        (LE, 0) | (EQ, 0) => valuation[bdd_var] = Some(false),
                         // `>= 0`, `<= 1`, `<= x[>1]` are tautologies
                         (GE, 0) | (LE, 1) | (LE, _) => continue,
-                        // `>= x[>1]`, `== x[>1] is a contradiction (skip the whole term because it is UNSAT)
-                        (GE, _) | (EQ, _) => continue 'terms,
+                        // `>= x[>1]`, `== x[>1] is a contradiction (skip the whole cube because it is UNSAT)
+                        (GE, _) | (EQ, _) => continue 'cubes,
                     }
                 }
-                dnf.push(clause);
+                dnf.push(valuation);
             }
         }
 
@@ -342,11 +343,11 @@ impl IntFunction {
         let bdd = build(expression, &bdd_vars, &bdd_var_map);
         let dnf = bdd.to_optimized_dnf();
 
-        // **Second step:** Convert the DNF into `IntFunction` terms.
+        // **Second step:** Convert the DNF into `IntFunction` cubes.
 
-        let mut term_list = Vec::new();
-        for clause in dnf {
-            let clause = clause
+        let mut cubes = Vec::new();
+        for valuation in dnf {
+            let cube = valuation
                 .to_values()
                 .into_iter()
                 .map(|(bdd_var, value)| {
@@ -357,13 +358,13 @@ impl IntFunction {
                     }
                 })
                 .collect::<Vec<_>>();
-            term_list.push(clause);
+            cubes.push(cube);
         }
 
         let args = arg_signatures.iter().map(|(_, b)| *b).collect::<Vec<_>>();
         IntFunction {
             signature: (args, AstType::Bool),
-            terms: BTreeMap::from_iter([(1, term_list)]),
+            terms: BTreeMap::from_iter([(1, cubes)]),
         }
     }
 }
@@ -465,23 +466,23 @@ impl Display for IntAtom {
 
 impl IntFunction {
     /// The rules of the function, one per output level from the highest (e.g., `1 <- (a <= 0)`),
-    /// with argument `i` named `arg_names[i]`. Ends with `0 <- else` if level zero has no terms.
+    /// with argument `i` named `arg_names[i]`. Ends with `0 <- else` if level zero has no cubes.
     pub fn rules<S: AsRef<str>>(&self, arg_names: &[S]) -> impl Iterator<Item = String> {
         let default = (!self.terms.contains_key(&0)).then(|| "0 <- else".to_string());
         self.terms
             .iter()
             .rev()
-            .map(|(out, clauses)| format!("{out} <- {}", fmt_condition(clauses, arg_names)))
+            .map(|(out, cubes)| format!("{out} <- {}", fmt_condition(cubes, arg_names)))
             .chain(default)
     }
 }
 
 /// Format a disjunction of conjunctions of atoms, e.g., `(a <= 0 & b >= 1) | (c == 2)`.
-fn fmt_condition<S: AsRef<str>>(clauses: &[Vec<IntAtom>], arg_names: &[S]) -> String {
-    clauses
+fn fmt_condition<S: AsRef<str>>(cubes: &[Vec<IntAtom>], arg_names: &[S]) -> String {
+    cubes
         .iter()
-        .map(|clause| {
-            let atoms = clause
+        .map(|cube| {
+            let atoms = cube
                 .iter()
                 .map(|atom| atom.fmt_named(arg_names))
                 .join(" & ");
@@ -497,8 +498,8 @@ impl Display for IntFunction {
         let arg_names = (0..self.signature.0.len())
             .map(|i| format!("x_{i}"))
             .collect::<Vec<_>>();
-        for (out, clauses) in self.terms.iter().rev() {
-            writeln!(f, "\t{out} <- {};", fmt_condition(clauses, &arg_names))?;
+        for (out, cubes) in self.terms.iter().rev() {
+            writeln!(f, "\t{out} <- {};", fmt_condition(cubes, &arg_names))?;
         }
         if !self.terms.contains_key(&0) {
             writeln!(f, "\t0 <- else")?;
@@ -514,14 +515,14 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
-    fn remove_duplicates_sorts_before_deduplicating_and_keeps_empty_clauses_alone() {
+    fn remove_duplicates_sorts_before_deduplicating_and_keeps_empty_cubes_alone() {
         let (a, b) = (IntAtom::ge(0, 1), IntAtom::le(1, 0));
         let mut function = IntFunction {
             signature: (vec![AstType::Bool, AstType::Bool], AstType::Bool),
             terms: BTreeMap::from([
-                // The same clause in two atom orders, plus a single-atom clause.
+                // The same cube in two atom orders, plus a single-atom cube.
                 (1, vec![vec![b, a], vec![a, b], vec![a]]),
-                // An empty clause (always true) makes the other clauses redundant.
+                // An empty cube (always true) makes the other cubes redundant.
                 (2, vec![vec![a], vec![], vec![b, a]]),
             ]),
         };
@@ -531,16 +532,16 @@ mod tests {
     }
 
     #[test]
-    fn remove_subsumed_clauses_keeps_the_minimal_clauses() {
+    fn remove_subsumed_cubes_keeps_the_minimal_cubes() {
         let (a, b, c) = (IntAtom::eq(0, 1), IntAtom::eq(1, 0), IntAtom::ge(2, 1));
-        // A clause can be subsumed by an earlier or a later one; equal clauses are kept.
-        let mut clauses = vec![vec![a, b], vec![a], vec![b, c], vec![a, b, c], vec![b, c]];
-        IntFunction::remove_subsumed_clauses(&mut clauses);
-        assert_eq!(clauses, vec![vec![a], vec![b, c], vec![b, c]]);
+        // A cube can be subsumed by an earlier or a later one; equal cubes are kept.
+        let mut cubes = vec![vec![a, b], vec![a], vec![b, c], vec![a, b, c], vec![b, c]];
+        IntFunction::remove_subsumed_cubes(&mut cubes);
+        assert_eq!(cubes, vec![vec![a], vec![b, c], vec![b, c]]);
 
-        // The empty clause (always true) subsumes everything else.
-        let mut clauses = vec![vec![a], vec![], vec![b, c]];
-        IntFunction::remove_subsumed_clauses(&mut clauses);
-        assert_eq!(clauses, vec![Vec::<IntAtom>::new()]);
+        // The empty cube (always true) subsumes everything else.
+        let mut cubes = vec![vec![a], vec![], vec![b, c]];
+        IntFunction::remove_subsumed_cubes(&mut cubes);
+        assert_eq!(cubes, vec![Vec::<IntAtom>::new()]);
     }
 }

@@ -103,7 +103,7 @@ impl ProblemEncoder {
     /// This must be applied after all other post-processing, such as monotonicity extension.
     ///
     /// This clamps arguments to their `argument_domains`, removes the default output level,
-    /// and deduplicates clauses.
+    /// and deduplicates cubes.
     fn finalize_int_function(function: &mut IntFunction, argument_domains: &[(u32, u32)]) {
         for (i, domain) in argument_domains.iter().enumerate() {
             function.clamp_argument(i, *domain);

@@ -562,14 +562,14 @@ impl ProblemEncoder {
                 .expect("Correctness violation: Only a candidate can be unperturbed.")
                 .not();
         };
-        let mut clause = Vec::from_iter(selector.cloned());
+        let mut conjuncts = Vec::from_iter(selector.cloned());
         if let Some(atom) = self.perturbation_value_atom(perturbation, element) {
-            clause.push(
+            conjuncts.push(
                 atom.eq(&atom.ast_type().new_value(value))
                     .expect("Correctness violation: Atom and its value are incomparable."),
             );
         }
-        Bool::and(&clause)
+        Bool::and(&conjuncts)
     }
 
     /// Creates the SMT constants of each perturbation: one atom per inferred value, and one

@@ -13,8 +13,9 @@ use z3::{FuncDecl, Model};
 /// interval is empty and the box is not, no function satisfies the specification.
 ///
 /// **Boolean only:** the function, its arguments, and all bounds are `Bool`, so an interval is
-/// `0`, `1`, `*` (`[0, 1]`), or empty. Functions with `Int` arguments or output are not
-/// supported (see `FunctionData::add_specification`).
+/// `0`, `1`, `*` (`[0, 1]`), or empty in a given model (a non-empty box is then a cube of the
+/// input space). Functions with `Int` arguments or output are not supported (see
+/// `FunctionData::add_specification`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FnSpec {
     /// The `(low, high)` bounds of each argument.
