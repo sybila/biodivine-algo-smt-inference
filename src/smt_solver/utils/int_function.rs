@@ -45,6 +45,24 @@ impl IntFunction {
         }
     }
 
+    /// Remove every clause whose atoms are a strict superset of the atoms of another clause in
+    /// `clauses`: it implies that clause, so the disjunction does not change. The check is
+    /// syntactic and only looks at the atoms, e.g., `x >= 1` does not subsume `x == 1`.
+    fn remove_subsumed_clauses(clauses: &mut Vec<Vec<IntAtom>>) {
+        let mut minimal: Vec<Vec<IntAtom>> = Vec::new();
+        for clause in clauses.drain(..) {
+            let is_subset = |small: &Vec<IntAtom>, large: &Vec<IntAtom>| {
+                small.len() < large.len() && small.iter().all(|atom| large.contains(atom))
+            };
+            if minimal.iter().any(|other| is_subset(other, &clause)) {
+                continue;
+            }
+            minimal.retain(|other| !is_subset(&clause, other));
+            minimal.push(clause);
+        }
+        *clauses = minimal;
+    }
+
     /// Eliminate all atoms that are universally true assuming the specified argument
     /// only falls within the given range of values.
     ///
@@ -236,7 +254,8 @@ impl IntFunction {
 
         // Build the BDD from the current DNF representation:
         let mut dnf = Vec::new();
-        if let Some(terms) = self.terms.get(&1) {
+        if let Some(mut terms) = self.terms.get(&1).cloned() {
+            Self::remove_subsumed_clauses(&mut terms);
             'terms: for term in terms {
                 let mut clause = BddPartialValuation::empty();
                 for atom in term.iter() {
@@ -509,5 +528,19 @@ mod tests {
         function.remove_duplicates();
         assert_eq!(function.terms[&1], vec![vec![a], vec![a, b]]);
         assert_eq!(function.terms[&2], vec![Vec::<IntAtom>::new()]);
+    }
+
+    #[test]
+    fn remove_subsumed_clauses_keeps_the_minimal_clauses() {
+        let (a, b, c) = (IntAtom::eq(0, 1), IntAtom::eq(1, 0), IntAtom::ge(2, 1));
+        // A clause can be subsumed by an earlier or a later one; equal clauses are kept.
+        let mut clauses = vec![vec![a, b], vec![a], vec![b, c], vec![a, b, c], vec![b, c]];
+        IntFunction::remove_subsumed_clauses(&mut clauses);
+        assert_eq!(clauses, vec![vec![a], vec![b, c], vec![b, c]]);
+
+        // The empty clause (always true) subsumes everything else.
+        let mut clauses = vec![vec![a], vec![], vec![b, c]];
+        IntFunction::remove_subsumed_clauses(&mut clauses);
+        assert_eq!(clauses, vec![Vec::<IntAtom>::new()]);
     }
 }

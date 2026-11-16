@@ -17,8 +17,8 @@
 //! last.
 
 use crate::smt_solver::utils::{
-    FunctionApplications, IntFunction, TypedAst, collect_function_applications,
-    decode_point_function, extract_function_applications, model_eval_bool, specialize_formula,
+    FunctionApplications, IntFunction, TypedAst, collect_function_applications, decode_function,
+    extract_function_applications, model_eval_bool, specialize_formula,
 };
 use crate::smt_solver::{FunctionDataRegistry, QuietSegment, SolverExtension};
 use anyhow::bail;
@@ -330,7 +330,8 @@ impl AllFixedPointsCegarExtension {
     }
 
     /// Decode the candidate network that this extension checks: one [`IntFunction`] per
-    /// uninterpreted update function, keyed by its name. It agrees with the CLI decoder
+    /// uninterpreted update function, keyed by its name. It uses the shared decoding
+    /// ([`decode_function`]), so it agrees with the CLI decoder
     /// (`ProblemEncoder::decode_update_functions`) on every point, but skips its printing cleanup.
     ///
     /// **Assumption: `model` is monotone at the collected points**, otherwise the relaxation
@@ -343,8 +344,7 @@ impl AllFixedPointsCegarExtension {
             .map(|data| {
                 let name = data.name();
                 let applications = &self.function_applications[name];
-                let mut function = decode_point_function(data.symbol(), applications, model)?;
-                function.relax_monotone_arguments(data.monotone_arguments());
+                let function = decode_function(data, applications, model)?;
                 Ok((name.to_string(), function))
             })
             .collect()

@@ -2,7 +2,7 @@ use super::{Encoder, ProblemEncoder};
 use crate::bn_inference::{PerturbationValue, PerturbedElement, UpdateFunctionDefinition};
 use crate::smt_solver::Solver;
 use crate::smt_solver::utils::{
-    FunctionApplications, IntFunction, collect_function_applications, decode_point_function,
+    FunctionApplications, IntFunction, collect_function_applications, decode_function,
     model_eval_bool,
 };
 
@@ -112,8 +112,8 @@ impl ProblemEncoder {
         function.remove_duplicates();
     }
 
-    /// Decode all requested uninterpreted update functions into [`IntFunction`] representations.
-    /// Results are already post-processed, including monotonicity extension and clamping.
+    /// Decode all requested uninterpreted update functions into [`IntFunction`] representations
+    /// ([`decode_function`]). Results are already post-processed (clamping and deduplication).
     ///
     /// The function applications are extracted in one batched pass over solver assertions.
     /// All `variables` must correspond to uninterpreted update functions.
@@ -150,18 +150,17 @@ impl ProblemEncoder {
         }
 
         let mut decoded = BTreeMap::new();
-        for (variable, function) in functions {
+        for (variable, function_data) in functions {
             if decoded.contains_key(&variable) {
                 continue; // `variables` can contain duplicates.
             }
 
-            // Decode the function points, then extend them according to the monotonicity.
-            let mut point_function =
-                decode_point_function(function.symbol(), &applications[function.name()], model)?;
-            point_function.relax_monotone_arguments(function.monotone_arguments());
-            // Apply final post-processing (clamping and deduplication).
-            Self::finalize_int_function(&mut point_function, function.argument_domains());
-            decoded.insert(variable, point_function);
+            // The shared decoding (includes points, monotonicity, specifications), then the
+            // final post-processing (clamping and deduplication).
+            let mut int_function =
+                decode_function(function_data, &applications[function_data.name()], model)?;
+            Self::finalize_int_function(&mut int_function, function_data.argument_domains());
+            decoded.insert(variable, int_function);
         }
 
         Ok(decoded)
