@@ -1,0 +1,17 @@
+# Simple 3-variable PSBN with a full trap space hierarchy.
+
+x ->? x
+x ->? y
+y ->? z
+
+$x: x
+$y: x
+$z: y
+
+#! trap : ts1 : {"x": 1, "y": "*", "z": "*"}
+#! trap : ts2 : {"x": 1, "y": "1", "z": "*"}
+#! trap : ts3 : {"x": 1, "y": "1", "z": 1}
+
+#! trap : ts4 : {"x": 0, "y": "*", "z": "*"}
+#! trap : ts5 : {"x": 0, "y": "0", "z": "*"}
+#! trap : ts6 : {"x": 0, "y": "0", "z": "0"}

@@ -1,0 +1,6 @@
+# Minimal 3-variable PSBN for testing trap-space inference.
+
+x -?? y
+y -?? z
+
+#! trap : box1 : {"x": 1, "y": "*", "z": 0}

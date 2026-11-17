@@ -1,0 +1,10 @@
+# Trap spaces that conflict with b -| c (fixed c cannot vary with free b).
+
+a -> a
+a -> b
+b -| c
+a -> c
+
+#! trap : ts1 : {"a": 0, "b": 0, "c": 0}
+#! trap : ts2 : {"a": 1, "b": 1, "c": 1}
+
