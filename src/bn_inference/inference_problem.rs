@@ -1,7 +1,7 @@
 use crate::bn_inference::constraints::{
     AllFixedPoints, ConstraintStrings, RawConstraint, RegulatorIsEssential, RegulatorIsMonotone,
-    SoftConstraint, StateComparison, StateIsFixedPoint, ValueComparison, check_perturbation_exists,
-    sorted_map,
+    SoftConstraint, SpaceIsTrapSpace, StateComparison, StateIsFixedPoint, ValueComparison,
+    check_perturbation_exists, sorted_map,
 };
 use crate::bn_inference::{
     DynInferenceConstraint, InferenceConstraint, PerturbationEntry, PerturbationMode,
@@ -468,24 +468,27 @@ impl InferenceProblem {
 
     /// Same as [`Self::assert_dyn_constraint`], but also applies `perturbation` to that constraint.
     ///
-    /// Regulation constraints ([`RegulatorIsEssential`], [`RegulatorIsMonotone`]) are rejected,
-    /// because they always apply to the unperturbed network.
+    /// Currently, regulation constraints ([`RegulatorIsEssential`], [`RegulatorIsMonotone`]) and
+    /// [`SpaceIsTrapSpace`] can only be asserted on the unperturbed network, so they are rejected.
     pub fn assert_perturbed_dyn_constraint(
         &mut self,
         perturbation: &str,
         constraint: DynInferenceConstraint,
     ) -> Result<(), anyhow::Error> {
         check_perturbation_exists(self, perturbation)?;
-        let regulation_constraint = if constraint.downcast_ref::<RegulatorIsEssential>().is_some() {
+        let wild_type_constraint = if constraint.downcast_ref::<RegulatorIsEssential>().is_some() {
             Some("RegulatorIsEssential")
         } else if constraint.downcast_ref::<RegulatorIsMonotone>().is_some() {
             Some("RegulatorIsMonotone")
+        } else if constraint.downcast_ref::<SpaceIsTrapSpace>().is_some() {
+            // TODO: Allow trap spaces of perturbed networks (see the TODO on `SpaceIsTrapSpace`).
+            Some("SpaceIsTrapSpace")
         } else {
             None
         };
-        if let Some(kind) = regulation_constraint {
+        if let Some(kind) = wild_type_constraint {
             anyhow::bail!(
-                "`{kind}` cannot be asserted under perturbation `{perturbation}`; regulation constraints apply to the unperturbed network"
+                "`{kind}` cannot be asserted under perturbation `{perturbation}`; it applies to the unperturbed network"
             );
         }
         constraint.validate(self)?;
@@ -655,10 +658,12 @@ impl InferenceProblem {
         psbn: &BooleanNetwork,
         annotation: &ModelAnnotation,
     ) -> Result<(), anyhow::Error> {
-        // The legacy JSON fixed-point annotations come first, then all state and perturbation declarations:
+        // Legacy `#! fix` first, then the state and perturbation declarations, then legacy `#! trap` (after
+        // the states, so that `declare_space` reports a clash with a declared state).
         self.initialize_json_fixed_points(annotation)?;
         self.initialize_state_declarations(annotation)?;
         self.initialize_perturbation_declarations(annotation)?;
+        self.initialize_json_trap_spaces(annotation)?;
 
         // Then go through different types of constraints, parse them, and assert them
         // (first for the wild type, then for perturbations).
@@ -934,10 +939,12 @@ impl InferenceProblem {
         psbn: &BooleanNetwork,
         annotation: &ModelAnnotation,
     ) -> Result<(), anyhow::Error> {
-        // The legacy JSON fixed points come first, then all state and perturbation declarations:
+        // Legacy `#! fix` first, then the state and perturbation declarations, then legacy `#! trap` (after
+        // the states, so that `declare_space` reports a clash with a declared state).
         self.initialize_json_fixed_points(annotation)?;
         self.initialize_state_declarations(annotation)?;
         self.initialize_perturbation_declarations(annotation)?;
+        self.initialize_json_trap_spaces(annotation)?;
 
         // Then go through different types of constraints, parse them, and assert them.
 

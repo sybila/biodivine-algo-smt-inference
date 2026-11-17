@@ -46,22 +46,49 @@ impl IntFunction {
         }
     }
 
-    /// Remove every cube whose atoms are a strict superset of the atoms of another cube in
-    /// `cubes`: it implies that cube, so the disjunction does not change. The check is
-    /// syntactic and only looks at the atoms, e.g., `x >= 1` does not subsume `x == 1`.
-    fn remove_subsumed_cubes(cubes: &mut Vec<Vec<IntAtom>>) {
-        let mut minimal: Vec<Vec<IntAtom>> = Vec::new();
+    /// At every output level, remove each cube whose atoms include all atoms of another cube of
+    /// the level (it implies that cube). If there are two equal cubes, the first is kept. The
+    /// disjunction does not change semantically, but the function expression is simplified.
+    ///
+    /// Atoms are compared syntactically, except on Boolean arguments, which are compared by the
+    /// value they allow: `x >= 1` and `x == 1` are the same atom, and so are `x <= 0` and `x == 0`.
+    /// A cube that is kept keeps its own atoms.
+    pub fn remove_subsumed_cubes(&mut self, argument_domains: &[(u32, u32)]) {
+        for cubes in self.terms.values_mut() {
+            Self::remove_subsumed(cubes, argument_domains);
+        }
+    }
+
+    /// [`Self::remove_subsumed_cubes`] for one list of cubes (e.g. DNF at one output level).
+    fn remove_subsumed(cubes: &mut Vec<Vec<IntAtom>>, argument_domains: &[(u32, u32)]) {
+        // The atom as compared: a Boolean argument only keeps the value it allows.
+        let key = |atom: &IntAtom| {
+            if argument_domains[atom.arg_index] != (0, 1) {
+                return *atom;
+            }
+            match (atom.op, atom.val) {
+                (GE, 1) | (EQ, 1) => IntAtom::eq(atom.arg_index, 1),
+                (LE, 0) | (EQ, 0) => IntAtom::eq(atom.arg_index, 0),
+                _ => *atom,
+            }
+        };
+
+        // The cubes not implied by another one so far, with their keys. A new cube is dropped if a
+        // kept one has a subset of its atoms (so of two equal cubes, the first is kept), and it
+        // drops the kept cubes that have a strict superset of its atoms.
+        let mut minimal: Vec<(BTreeSet<IntAtom>, Vec<IntAtom>)> = Vec::new();
         for cube in cubes.drain(..) {
-            let is_subset = |small: &Vec<IntAtom>, large: &Vec<IntAtom>| {
-                small.len() < large.len() && small.iter().all(|atom| large.contains(atom))
-            };
-            if minimal.iter().any(|other| is_subset(other, &cube)) {
+            let atoms = cube.iter().map(key).collect::<BTreeSet<_>>();
+            let is_implied = minimal
+                .iter()
+                .any(|(other, _)| other.len() <= atoms.len() && other.is_subset(&atoms));
+            if is_implied {
                 continue;
             }
-            minimal.retain(|other| !is_subset(&cube, other));
-            minimal.push(cube);
+            minimal.retain(|(other, _)| !(atoms.len() < other.len() && atoms.is_subset(other)));
+            minimal.push((atoms, cube));
         }
-        *cubes = minimal;
+        *cubes = minimal.into_iter().map(|(_, cube)| cube).collect();
     }
 
     /// Eliminate all atoms that are universally true assuming the specified argument
@@ -256,7 +283,7 @@ impl IntFunction {
         // Build the BDD from the current DNF representation:
         let mut dnf = Vec::new();
         if let Some(mut cubes) = self.terms.get(&1).cloned() {
-            Self::remove_subsumed_cubes(&mut cubes);
+            Self::remove_subsumed(&mut cubes, &vec![(0, 1); self.signature.0.len()]);
             'cubes: for cube in cubes {
                 let mut valuation = BddPartialValuation::empty();
                 for atom in cube.iter() {
@@ -533,15 +560,24 @@ mod tests {
 
     #[test]
     fn remove_subsumed_cubes_keeps_the_minimal_cubes() {
-        let (a, b, c) = (IntAtom::eq(0, 1), IntAtom::eq(1, 0), IntAtom::ge(2, 1));
-        // A cube can be subsumed by an earlier or a later one; equal cubes are kept.
-        let mut cubes = vec![vec![a, b], vec![a], vec![b, c], vec![a, b, c], vec![b, c]];
-        IntFunction::remove_subsumed_cubes(&mut cubes);
-        assert_eq!(cubes, vec![vec![a], vec![b, c], vec![b, c]]);
+        let (a, b, c) = (IntAtom::eq(0, 1), IntAtom::eq(1, 0), IntAtom::ge(2, 2));
+        let domains = [(0, 1), (0, 1), (0, 3)];
+        // A cube can be subsumed by an earlier or a later one; of two equal cubes, the first is
+        // kept. On a Boolean argument, `x >= 1` is the same atom as `x == 1`.
+        let mut cubes = vec![
+            vec![a, b],
+            vec![a],
+            vec![b, c],
+            vec![a, b, c],
+            vec![b, c],
+            vec![IntAtom::ge(0, 1)],
+        ];
+        IntFunction::remove_subsumed(&mut cubes, &domains);
+        assert_eq!(cubes, vec![vec![a], vec![b, c]]);
 
         // The empty cube (always true) subsumes everything else.
         let mut cubes = vec![vec![a], vec![], vec![b, c]];
-        IntFunction::remove_subsumed_cubes(&mut cubes);
+        IntFunction::remove_subsumed(&mut cubes, &domains);
         assert_eq!(cubes, vec![Vec::<IntAtom>::new()]);
     }
 }

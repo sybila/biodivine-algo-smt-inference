@@ -13,8 +13,8 @@
 //! `post_check` returned nothing), so a counterexample found by a soft property violates no hard
 //! one.
 //!
-//! Must run after lazy monotonicity (see `decode_candidate`); `ProblemEncoder::prepare` puts it
-//! last.
+//! Must run after lazy monotonicity and after the trap-space extension (see `decode_candidate`);
+//! `ProblemEncoder::prepare` puts it last.
 
 use crate::smt_solver::utils::{
     FunctionApplications, IntFunction, TypedAst, collect_function_applications, decode_function,
@@ -334,10 +334,11 @@ impl AllFixedPointsCegarExtension {
     /// ([`decode_function`]), so it agrees with the CLI decoder
     /// (`ProblemEncoder::decode_update_functions`) on every point, but skips its printing cleanup.
     ///
-    /// **Assumption: `model` is monotone at the collected points**, otherwise the relaxation
-    /// ([`IntFunction::relax_monotone_arguments`]) changes their values and known
-    /// counterexamples can be found again (see `post_check`). Lazy monotonicity only ensures
-    /// this in its own `post_check`, so this extension must run after it.
+    /// **Assumption: `model` is monotone at the collected points and satisfies the subspace
+    /// specifications** (the assumption of [`decode_function`]), otherwise the decoding differs
+    /// from the model at some point and known counterexamples can be found again (see
+    /// `post_check`). Lazy extensions only ensure this in their own `post_check`, so this
+    /// extension must run after lazy monotonicity and after the trap-space extension.
     pub fn decode_candidate(&self, model: &Model) -> anyhow::Result<BTreeMap<String, IntFunction>> {
         self.function_data
             .functions()

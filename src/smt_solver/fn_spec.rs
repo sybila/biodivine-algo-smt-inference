@@ -67,8 +67,9 @@ impl FnSpec {
         FnSpec { args, out }
     }
 
-    /// Whether the output interval is the constant `[0, 1]`, so that the specification holds for
-    /// every function. This is a syntactic check: symbolic bounds are never trivial.
+    /// Whether the output interval is the constant `[0, 1]`, so that the specification trivially
+    /// holds for every Boolean function. This is a syntactic check: symbolic bounds are never
+    /// trivial.
     pub fn has_trivial_output_interval(&self) -> bool {
         self.out.0.as_bool() == Some(false) && self.out.1.as_bool() == Some(true)
     }
@@ -86,25 +87,42 @@ impl FnSpec {
             application.is_app(),
             "Precondition violation: Not a function application."
         );
-        let arguments = application.children();
+        let arguments = application
+            .children()
+            .iter()
+            .map(|argument| {
+                argument
+                    .as_bool()
+                    .expect("Precondition violation: Function argument is not a `Bool`.")
+            })
+            .collect::<Vec<_>>();
+        self.mk_condition(&arguments, application)
+    }
+
+    /// The specification at one input: if `arguments` lie in the input box, `output` lies in the
+    /// output interval. For a function without arguments, this is only the output condition.
+    ///
+    /// Unlike [`Self::mk_application_lemma`], `output` is more general. It can be an application
+    /// but also an arbitrary expression (e.g., the output of a fully specified update function
+    /// applied to `arguments`).
+    ///
+    /// # Panics
+    ///
+    /// There must be [`Self::arity`] arguments.
+    pub fn mk_condition(&self, arguments: &[Bool], output: &Bool) -> Bool {
         assert_eq!(
             arguments.len(),
             self.arity(),
             "Precondition violation: Wrong number of arguments."
         );
 
-        // "If the arguments lay in the input box, then the output is in the output interval".
+        // "If the arguments lie in the input box, then the output is in the output interval".
         let in_box = arguments
             .iter()
             .zip(&self.args)
-            .map(|(argument, bounds)| {
-                let argument = argument
-                    .as_bool()
-                    .expect("Precondition violation: Function argument is not a `Bool`.");
-                mk_in_interval(&argument, bounds)
-            })
+            .map(|(argument, bounds)| mk_in_interval(argument, bounds))
             .collect::<Vec<_>>();
-        let in_output = mk_in_interval(application, &self.out);
+        let in_output = mk_in_interval(output, &self.out);
 
         // If there are no arguments, the function is constant and the output must be in the
         // output interval regardless.
@@ -173,7 +191,7 @@ impl FnSpec {
         let lemma = self.mk_application_lemma(&application);
 
         // If there are no arguments, the function is constant and the output must be in the
-        // output interval regardless.
+        // output interval regardless. Otherwise, quantify over the fresh arguments.
         if arguments.is_empty() {
             lemma
         } else {
@@ -214,7 +232,7 @@ impl FnSpec {
 /// empty**. Without monotone arguments, the variants only split the output bounds.
 ///
 /// **Boolean only:** the constants `0` and `1` in the variants are the ends of a Boolean domain.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MonotoneFnSpec {
     original: FnSpec,
     up: FnSpec,

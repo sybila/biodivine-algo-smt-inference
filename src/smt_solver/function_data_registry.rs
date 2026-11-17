@@ -2,6 +2,7 @@ use crate::smt_solver::extensions::FunctionName;
 use crate::smt_solver::utils::{Monotonicity, check_is_supported_scalar};
 use crate::smt_solver::{FnSpec, MonotoneFnSpec};
 use anyhow::bail;
+use linked_hash_set::LinkedHashSet;
 use std::collections::BTreeMap;
 use z3::{FuncDecl, SortKind};
 
@@ -19,8 +20,9 @@ pub struct FunctionData {
     output_domain: (u32, u32),
     monotone_arguments: BTreeMap<usize, Monotonicity>,
     // Unique, in insertion order, with the precomputed relaxed variants for
-    // `monotone_arguments` (which cannot change once a specification is added).
-    specifications: Vec<MonotoneFnSpec>,
+    // `monotone_arguments` (which cannot change once a specification is added, so two entries
+    // are equal exactly if their original specifications are).
+    specifications: LinkedHashSet<MonotoneFnSpec>,
 }
 
 impl FunctionData {
@@ -59,7 +61,7 @@ impl FunctionData {
             argument_domains,
             output_domain,
             monotone_arguments: BTreeMap::new(),
-            specifications: Vec::new(),
+            specifications: LinkedHashSet::new(),
         })
     }
 
@@ -129,8 +131,13 @@ impl FunctionData {
     /// The subspace specifications of this function, in insertion order, each with its precomputed
     /// relaxed variants for the current `monotone_arguments`. This is *Boolean-only*: always empty
     /// for a function that is not Boolean (see [`Self::add_specification`]).
-    pub fn specifications(&self) -> &[MonotoneFnSpec] {
-        &self.specifications
+    pub fn specifications(&self) -> impl Iterator<Item = &MonotoneFnSpec> {
+        self.specifications.iter()
+    }
+
+    /// Whether this function has at least one subspace specification.
+    pub fn has_specifications(&self) -> bool {
+        !self.specifications.is_empty()
     }
 
     /// Add a new function subspace specification. Adding the same specification again is a no-op.
@@ -160,14 +167,8 @@ impl FunctionData {
                 specification.arity()
             );
         }
-        let is_new = self
-            .specifications
-            .iter()
-            .all(|it| *it.original() != specification);
-        if is_new {
-            let specification = MonotoneFnSpec::new(specification, &self.monotone_arguments);
-            self.specifications.push(specification);
-        }
+        let specification = MonotoneFnSpec::new(specification, &self.monotone_arguments);
+        self.specifications.insert_if_absent(specification);
         Ok(())
     }
 }
@@ -250,7 +251,7 @@ mod tests {
         f.add_specification(mk_spec("a")).unwrap();
         f.add_specification(mk_spec("b")).unwrap();
         f.add_specification(mk_spec("a")).unwrap();
-        assert_eq!(f.specifications().len(), 2);
+        assert_eq!(f.specifications().count(), 2);
     }
 
     #[test]

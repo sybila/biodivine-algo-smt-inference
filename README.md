@@ -111,7 +111,7 @@ The compared values need to be enclosed in backticks (i.e, \`). In general, all 
 
 Note that for the whole states, the only supported comparisons are `equal` and `not-equal`, as there are multiple partial orders that we could consider to implement the remaining comparisons.
 
-**Legacy JSON fixed points (to be deprecated)** For backwards compatibility, a fixed point can also be given as one JSON object. `fix : <state> : <json>` declares the state, requires it to be a fixed point, and assigns the listed variables. These constraints are always hard (no `weight` or `priority_class`). Prefer the `state` annotations above in new files.
+**Legacy JSON fixed points** For backwards compatibility, a fixed point can also be given as one JSON object. `fix : <state> : <json>` declares the state, requires it to be a fixed point, and assigns the listed variables. These constraints are always hard (no `weight` or `priority_class`). Prefer the `state` annotations above in new files.
 
 ```
 # This is the same as declaring 'stateA', asserting that it is a fixed point,
@@ -120,6 +120,16 @@ Note that for the whole states, the only supported comparisons are `equal` and `
 
 #! fix : stateA : {"varX": 1, "varY": 0}
 ```
+
+**Legacy JSON trap spaces** A *space* assigns each variable either a fixed `0`, `1`, or leaves it "free" `*` (both values). A space is a *trap space* of the network if every update function maps every state of the space back into the space (for each variable, every input in the space, projected to its regulators, gives an output allowed by the space). `trap : <name> : <json>` declares a space that must be a trap space; the JSON object gives the allowed literals of selected variables, either one literal (`0`, `1`, `"0"`, `"1"`, `"*"`) or a non-empty list of them. The other variables can evaluate to any values in the space (the only condition is that a space is never empty). Trap spaces are always hard constraints, only supported in Boolean models, and cannot be perturbed. They currently need `--solver quantified-individual` or `--solver quantified-merge`. Examples are in `data/example_trap_space/`.
+
+```
+# 'ts1' is a trap space with x = 1, y = 0 or *, and any value of z.
+
+#! trap : ts1 : {"x": 1, "y": [0, "*"]}
+```
+
+`--print-state-valuations` prints each space as one line (`ts1: x = 1, y = *, z = 0`), instead of its two internal bound states (`ts1__low` and `ts1__high`).
 
 **Perturbations** A perturbation is a named system intervention that is applied to the constraints listed under `perturbed : <name>` (state comparisons, fixed points, and value comparisons, optionally with `weight` and `priority_class`). States are shared with the unperturbed network, so a perturbation only changes the update functions these constraints evaluate. The perturbation can modify (one or more of) either:
 
@@ -197,6 +207,10 @@ projected items:
 
 `solver_prototype` projects onto `*/*`, `$*`, and `@*/*` by default. Don't forget to escape `$` when running from
 `bash`.
+
+**Spaces.** The bound states of a space are not ordinary states: `*/*` and `*/var` skip them, and `state/*` or
+`state/var` cannot name them. Spaces themselves cannot be projected for now, so solutions that differ only in their spaces are
+reported once, including networks that differ only in the update function values those spaces force.
 
 **Unconstrained values.** A state variable, an inferred perturbation value, or a candidate that no constraint uses is
 unconstrained: it is printed as `0` (or `unperturbed`), and projecting onto it enumerates all its values. For example,

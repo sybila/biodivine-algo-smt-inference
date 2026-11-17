@@ -15,6 +15,9 @@ pub use state_comparison::StateComparison;
 mod space_variables_binding;
 pub use space_variables_binding::SpaceVariablesBinding;
 
+mod space_is_trap_space;
+pub use space_is_trap_space::SpaceIsTrapSpace;
+
 mod regulator_is_monotone;
 pub use regulator_is_monotone::RegulatorIsMonotone;
 

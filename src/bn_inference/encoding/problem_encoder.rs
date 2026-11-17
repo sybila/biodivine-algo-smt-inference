@@ -1,7 +1,7 @@
 use super::{Encoder, PerturbationEncoder, PerturbationSymbol, ProblemEncoder, SidecarChecks};
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{
-    AllFixedPoints, RegulatorIsEssential, RegulatorIsMonotone, ValueComparison,
+    AllFixedPoints, RegulatorIsEssential, RegulatorIsMonotone, SpaceIsTrapSpace, ValueComparison,
 };
 use crate::bn_inference::{
     BlockingAtom, EnumerationOptions, InferenceProblem, PerturbationMode, PerturbationValue,
@@ -13,6 +13,7 @@ use crate::smt_solver::extensions::bounded_int::BoundedIntExtension;
 use crate::smt_solver::extensions::monotonicity::{
     MonotonicityEncoding, build_monotonicity_extension,
 };
+use crate::smt_solver::extensions::trap_spaces::build_trap_space_extension;
 use crate::smt_solver::utils::{MapDynAst, TypedAst};
 use crate::smt_solver::{FunctionData, FunctionDataRegistry, SoftConstraintStrategy, Solver};
 
@@ -272,6 +273,14 @@ impl ProblemEncoder {
             }
         }
 
+        // Subspace specifications of trap spaces. Their variants need all monotone arguments,
+        // which the loop above registers, so they come in a second pass.
+        for (constraint, _) in encoder.problem.constraints() {
+            if let Some(c) = constraint.downcast_ref::<SpaceIsTrapSpace>() {
+                c.register_specifications(&encoder, &mut function_data)?;
+            }
+        }
+
         // The registry is now complete; from now on it becomes shared and read-only.
         let function_data = Rc::new(function_data);
         encoder.function_data = Rc::clone(&function_data);
@@ -283,13 +292,22 @@ impl ProblemEncoder {
             optimize_boolean_quantifiers,
         );
 
+        // The trap-space extension, only if some function has a specification.
+        // By default, this is added after the monotonicity extension.
+        let trap_spaces_ext = function_data
+            .functions()
+            .any(|it| it.has_specifications())
+            .then(|| build_trap_space_extension(monotonicity, Rc::clone(&function_data)));
+
         // Last: All CEGAR extensions that require model decoding must come after lazy (post-check)
-        // extensions, such as lazy monotonicity (see `AllFixedPointsCegarExtension`).
+        // extensions, such as lazy monotonicity, and after the trap-space extension (see
+        // `AllFixedPointsCegarExtension`).
         let cegar = (!all_fixed_points.is_empty())
             .then(|| AllFixedPointsCegarExtension::new(function_data, all_fixed_points));
 
         let mut extensions: Vec<DynSolverExtension> =
             vec![Box::new(bounded_int_ext), monotonicity_ext];
+        extensions.extend(trap_spaces_ext.map(|it| it as DynSolverExtension));
         extensions.extend(cegar.map(|it| Box::new(it) as DynSolverExtension));
 
         encoder.extensions = Some(extensions);

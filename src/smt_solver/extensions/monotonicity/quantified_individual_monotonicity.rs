@@ -1,4 +1,5 @@
 use super::{Monotonicity, MonotonicityExtension};
+use crate::smt_solver::extensions::silence_quantified_optimization_warning;
 use crate::smt_solver::utils::{AstType, MapDynAst, TypedAst, extract_function_type_signature};
 use crate::smt_solver::{FunctionData, FunctionDataRegistry, SolverExtension};
 use std::rc::Rc;
@@ -28,7 +29,7 @@ impl QuantifiedIndividualMonotonicity {
         optimize_boolean_quantifiers: bool,
     ) -> Self {
         // Silence the z3 warning "WARNING: optimization with quantified constraints is not supported"
-        super::silence_quantified_optimization_warning();
+        silence_quantified_optimization_warning();
 
         QuantifiedIndividualMonotonicity {
             function_data,

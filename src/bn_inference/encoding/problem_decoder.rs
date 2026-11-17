@@ -136,13 +136,16 @@ impl ProblemEncoder {
     /// This must be applied after all other post-processing, such as monotonicity extension.
     ///
     /// This clamps arguments to their `argument_domains`, removes the default output level,
-    /// and deduplicates cubes.
+    /// and removes duplicate and subsumed cubes (e.g., the box of a subspace specification
+    /// subsumes the application points inside it). That just cleans up the function expression,
+    /// without changing its semantics.
     fn finalize_int_function(function: &mut IntFunction, argument_domains: &[(u32, u32)]) {
         for (i, domain) in argument_domains.iter().enumerate() {
             function.clamp_argument(i, *domain);
         }
         function.drop_default_output_level();
         function.remove_duplicates();
+        function.remove_subsumed_cubes(argument_domains);
     }
 
     /// Decode all requested uninterpreted update functions into [`IntFunction`] representations

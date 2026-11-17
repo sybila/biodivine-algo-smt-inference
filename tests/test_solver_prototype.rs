@@ -328,3 +328,73 @@ fn run_inference_all_fixed_points_soft() {
         .failure()
         .stderr(contains("FORBIDDEN"));
 }
+
+// Trap spaces: the example models in `data/example_trap_space/` (see its readme), under every
+// `--solver` encoding that supports them.
+
+// TODO: Add the instantiated encodings once their trap-space extensions exist.
+const TRAP_SPACE_SOLVERS: [&str; 2] = ["quantified-individual", "quantified-merge"];
+
+/// Run `solver_prototype` on a model from `data/example_trap_space/` with every encoding and the
+/// given arguments. Check the stdout using `assert_stdout` function (e.g. to check the SAT/UNSAT
+/// status).
+fn assert_trap_space_example(
+    model: &str,
+    args: &[&str],
+    assert_stdout: impl Fn(assert_cmd::assert::Assert) -> assert_cmd::assert::Assert,
+) {
+    for solver in TRAP_SPACE_SOLVERS {
+        let assert = Command::cargo_bin("solver_prototype")
+            .unwrap()
+            .arg(format!("--solver={solver}"))
+            .args(args)
+            .arg(format!("data/example_trap_space/{model}.aeon"))
+            .assert()
+            .success();
+        assert_stdout(assert);
+    }
+}
+
+#[test]
+/// Test that some example models in `data/example_trap_space/` finish with the
+/// correct SAT/UNSAT status.
+fn run_trap_space_examples() {
+    let models = [
+        ("simple-trap", "1\n"),
+        ("two-trap-monotone", "1\n"),
+        ("fully-spec-fp", "1\n"),
+        ("4v-trap-hierarchy", "1\n"),
+        ("3v-trap-hierarchy", "1\n"),
+        ("fully-spec-3v-trap-hierarchy", "1\n"),
+        ("fully-spec-4v-trap-hierarchy", "1\n"),
+        ("fully-spec-constraint-combination", "1\n"),
+        ("fully-spec-fp-unsat", "0\n"),
+        ("fully-spec-unsat", "0\n"),
+        ("monotone-unsat", "0\n"),
+        ("monotone-unsat2", "0\n"),
+        ("conflicting-traps-unsat", "0\n"),
+        ("conflicting-traps-mono-unsat", "0\n"),
+    ];
+    for (model, result) in models {
+        assert_trap_space_example(model, &[], |assert| assert.stdout(ends_with(result)));
+    }
+}
+
+/// Test that the network forced by the trap spaces of `3v-trap-hierarchy` is printed:
+/// `x = x`, `y = x`, and `z = y`.
+#[test]
+fn run_trap_space_example_forced_network() {
+    // On a Boolean argument, the rule can be printed as `>= 1` or `== 1`.
+    let rule = |target: &str, regulator: &str| {
+        let header = format!("{target}({regulator}):\n    1 <- ");
+        contains(format!("{header}({regulator} >= 1)\n"))
+            .or(contains(format!("{header}({regulator} == 1)\n")))
+    };
+    assert_trap_space_example("3v-trap-hierarchy", &["--print-update-rules"], |assert| {
+        assert
+            .stdout(ends_with("1\n"))
+            .stdout(rule("x", "x"))
+            .stdout(rule("y", "x"))
+            .stdout(rule("z", "y"))
+    });
+}

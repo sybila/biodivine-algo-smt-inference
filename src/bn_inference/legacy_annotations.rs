@@ -7,7 +7,8 @@
 //! value (the `serde_json` default).
 
 use crate::bn_inference::constraints::{
-    ConstraintStrings, SpaceVariablesBinding, StateIsFixedPoint, ValueComparison, sorted_map,
+    ConstraintStrings, SpaceIsTrapSpace, SpaceVariablesBinding, StateIsFixedPoint, ValueComparison,
+    sorted_map,
 };
 use crate::bn_inference::{InferenceProblem, SpaceLiteral};
 use anyhow::bail;
@@ -56,16 +57,15 @@ impl InferenceProblem {
 
     /// Read legacy JSON trap-space annotations `trap : <space> : {"<variable>": <literals>, ...}`,
     /// where `<literals>` is `0`, `1`, `"*"`, or a non-empty array of these (the allowed literals
-    /// of the variable). Each one declares its space and binds the listed variables to their
-    /// allowed literals ([`SpaceVariablesBinding`], all hard constraints).
-    ///
-    /// TODO: Only the bindings are asserted for now: nothing requires the space to be a trap space.
+    /// of the variable). Each one declares its space, requires it to be a trap space
+    /// ([`SpaceIsTrapSpace`]), and binds the listed variables to their allowed literals
+    /// ([`SpaceVariablesBinding`]). All of these are hard constraints.
     ///
     /// # Errors
     ///
     /// Fails on invalid JSON or literals, an unknown variable, a repeated space, a missing space
     /// name, or any annotation nested under the space (e.g., `weight`).
-    pub fn initialize_json_trap_spaces(
+    pub(crate) fn initialize_json_trap_spaces(
         &mut self,
         annotation: &ModelAnnotation,
     ) -> Result<(), anyhow::Error> {
@@ -97,10 +97,16 @@ impl InferenceProblem {
                 let literals = literals_from_json(&value).map_err(|err| {
                     anyhow::anyhow!("Variable `{variable_name}` in `trap : {space}`: {err}")
                 })?;
-                allowed_values.insert(variable, literals);
+
+                // Dont add the case where everything is allowed. If all three literals are possible, it only excludes
+                // the "empty" value, which `SpaceIsTrapSpace` already excludes (always enforces `low <= high`).
+                if literals.len() < 3 {
+                    allowed_values.insert(variable, literals);
+                }
             }
 
             self.declare_space(space)?;
+            self.assert_constraint(SpaceIsTrapSpace::new(space))?;
             if !allowed_values.is_empty() {
                 self.assert_constraint(SpaceVariablesBinding::new(space, allowed_values))?;
             }
