@@ -1,5 +1,5 @@
-use crate::bn_inference::InferenceProblem;
 use crate::bn_inference::inference_problem::VariableData;
+use crate::bn_inference::{InferenceProblem, Space};
 use anyhow::anyhow;
 use biodivine_lib_param_bn::{ModelAnnotation, VariableId};
 use std::collections::{BTreeMap, HashMap};
@@ -20,6 +20,8 @@ impl ConstraintStrings {
     pub const VARIABLE: &str = "variable";
     pub const REGULATION: &str = "regulation";
     pub const ALL_FIXED_POINTS: &str = "all_fixed_points";
+    pub const FIX: &str = "fix";
+    pub const TRAP: &str = "trap";
     pub const WHEN: &str = "when";
     pub const THEN: &str = "then";
 
@@ -43,6 +45,15 @@ pub fn check_state_exists(problem: &InferenceProblem, state: &str) -> Result<(),
         anyhow::bail!("State `{state}` not found.");
     }
     Ok(())
+}
+
+pub fn check_space_exists<'a>(
+    problem: &'a InferenceProblem,
+    space: &str,
+) -> Result<&'a Space, anyhow::Error> {
+    problem
+        .get_space(space)
+        .ok_or_else(|| anyhow!("Space `{space}` not found."))
 }
 
 pub fn check_perturbation_exists(

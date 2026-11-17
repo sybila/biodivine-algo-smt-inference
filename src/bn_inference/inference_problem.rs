@@ -5,7 +5,7 @@ use crate::bn_inference::constraints::{
 };
 use crate::bn_inference::{
     DynInferenceConstraint, InferenceConstraint, PerturbationEntry, PerturbationMode,
-    PerturbationValue, PerturbedElement,
+    PerturbationValue, PerturbedElement, Space,
 };
 use crate::smt_solver::{AstType, TypedAst};
 use biodivine_lib_param_bn::{
@@ -25,6 +25,8 @@ pub struct InferenceProblem {
     /// Collection of "named states" that can be referenced by inference constraints
     /// to assert model properties.
     declared_abstract_states: BTreeSet<String>,
+    /// Named spaces. The two bound states of each space are also declared states.
+    declared_spaces: BTreeMap<String, Space>,
     /// Named perturbations. Each map fixes selected elements (variable outputs, or a regulator
     /// argument of an update function) to a constant or inferred value. Some perturbations may
     /// be candidates: the solver decides whether to apply them.
@@ -158,6 +160,7 @@ impl InferenceProblem {
         InferenceProblem {
             declared_variables: vec![],
             declared_abstract_states: Default::default(),
+            declared_spaces: Default::default(),
             declared_perturbations: Default::default(),
             inference_constraints: vec![],
         }
@@ -210,8 +213,33 @@ impl InferenceProblem {
         (0..self.declared_variables.len()).map(VariableId::from_index)
     }
 
+    /// All declared states, including the bound states of spaces.
     pub fn states(&self) -> impl Iterator<Item = String> {
         self.declared_abstract_states.iter().cloned()
+    }
+
+    /// All states apart from those that were declared as bound states of a space
+    /// (see [`Self::declare_space`]).
+    pub fn non_space_states(&self) -> impl Iterator<Item = String> {
+        self.states().filter(|state| !self.is_space_bound(state))
+    }
+
+    /// Whether `state` was declared as the lower or upper bound state of a
+    /// space (see [`Self::declare_space`]).
+    pub fn is_space_bound(&self, state: &str) -> bool {
+        self.declared_spaces
+            .values()
+            .any(|space| space.low() == state || space.high() == state)
+    }
+
+    /// Get the space with the given name.
+    pub fn get_space(&self, space: &str) -> Option<&Space> {
+        self.declared_spaces.get(space)
+    }
+
+    /// All declared spaces.
+    pub fn spaces(&self) -> impl Iterator<Item = String> {
+        self.declared_spaces.keys().cloned()
     }
 
     pub fn perturbations(&self) -> impl Iterator<Item = String> {
@@ -257,6 +285,49 @@ impl InferenceProblem {
         true
     }
 
+    /// Declare a named space together with its two bound states (see [`Space`]).
+    ///
+    /// # Errors
+    ///
+    /// Fails if `name` is not an identifier, if the space is already declared, or if one of
+    /// its bound states is already a declared state.
+    pub fn declare_space(&mut self, name: &str) -> Result<(), anyhow::Error> {
+        Self::check_identifier("Space", name)?;
+        if self.declared_spaces.contains_key(name) {
+            anyhow::bail!("Space `{name}` is declared more than once");
+        }
+        let space = Space::new(name);
+        for state in [space.low(), space.high()] {
+            if self.has_state(state) {
+                anyhow::bail!(
+                    "State `{state}` is already declared, but space `{name}` needs it as a bound"
+                );
+            }
+        }
+
+        self.declare_state(space.low());
+        self.declare_state(space.high());
+        self.declared_spaces.insert(name.to_string(), space);
+        Ok(())
+    }
+
+    /// Check that a problem with spaces has only Boolean variables (spaces are **Boolean only**).
+    pub fn validate_spaces(&self) -> Result<(), anyhow::Error> {
+        if self.declared_spaces.is_empty() {
+            return Ok(());
+        }
+
+        if let Some(variable) = self.declared_variables.iter().find(|it| !it.is_boolean()) {
+            anyhow::bail!(
+                "Spaces are currently only supported in Boolean models, but variable `{}` has the domain `[{},{}]`",
+                variable.name,
+                variable.domain.0,
+                variable.domain.1
+            );
+        }
+        Ok(())
+    }
+
     /// Declare a named perturbation. Fails if `name` is already declared.
     ///
     /// `perturbation` maps perturbed elements (a variable's update output, or one regulator
@@ -277,9 +348,11 @@ impl InferenceProblem {
         Ok(())
     }
 
-    /// A perturbation name must be an identifier (it is used as an annotation key, in `@`
-    /// projections, and in SMT symbol names), and `declare` is reserved.
-    fn check_perturbation_name(name: &str) -> Result<(), anyhow::Error> {
+    /// A name of the given `kind` (e.g., `Perturbation`) must be a valid identifier: it is
+    /// used as an annotation key, in projections, and in SMT symbol names.
+    ///
+    /// *Valid identifiers* start with a letter or `_` and contain only letters, digits, and `_`.
+    fn check_identifier(kind: &str, name: &str) -> Result<(), anyhow::Error> {
         let mut chars = name.chars();
         let is_identifier = chars
             .next()
@@ -287,9 +360,16 @@ impl InferenceProblem {
             && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
         if !is_identifier {
             anyhow::bail!(
-                "Perturbation name `{name}` must start with a letter or `_` and contain only letters, digits, and `_`"
+                "{kind} name `{name}` must start with a letter or `_` and contain only letters, digits, and `_`"
             );
         }
+        Ok(())
+    }
+
+    /// A perturbation name must be a valid identifier ([`Self::check_identifier`]), and `declare`
+    /// is reserved.
+    fn check_perturbation_name(name: &str) -> Result<(), anyhow::Error> {
+        Self::check_identifier("Perturbation", name)?;
         if name == ConstraintStrings::DECLARE {
             anyhow::bail!("Perturbation name `declare` is reserved");
         }
@@ -575,7 +655,8 @@ impl InferenceProblem {
         psbn: &BooleanNetwork,
         annotation: &ModelAnnotation,
     ) -> Result<(), anyhow::Error> {
-        // First, go through all state and perturbation declarations:
+        // The legacy JSON fixed-point annotations come first, then all state and perturbation declarations:
+        self.initialize_json_fixed_points(annotation)?;
         self.initialize_state_declarations(annotation)?;
         self.initialize_perturbation_declarations(annotation)?;
 
@@ -853,7 +934,8 @@ impl InferenceProblem {
         psbn: &BooleanNetwork,
         annotation: &ModelAnnotation,
     ) -> Result<(), anyhow::Error> {
-        // First, go through all state and perturbation declarations:
+        // The legacy JSON fixed points come first, then all state and perturbation declarations:
+        self.initialize_json_fixed_points(annotation)?;
         self.initialize_state_declarations(annotation)?;
         self.initialize_perturbation_declarations(annotation)?;
 

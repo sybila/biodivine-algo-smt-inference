@@ -111,6 +111,16 @@ The compared values need to be enclosed in backticks (i.e, \`). In general, all 
 
 Note that for the whole states, the only supported comparisons are `equal` and `not-equal`, as there are multiple partial orders that we could consider to implement the remaining comparisons.
 
+**Legacy JSON fixed points (to be deprecated)** For backwards compatibility, a fixed point can also be given as one JSON object. `fix : <state> : <json>` declares the state, requires it to be a fixed point, and assigns the listed variables. These constraints are always hard (no `weight` or `priority_class`). Prefer the `state` annotations above in new files.
+
+```
+# This is the same as declaring 'stateA', asserting that it is a fixed point,
+# and that 'varX = 1' and 'varY = 0'. The JSON object can also be written
+# escaped, as #`{...}`#.
+
+#! fix : stateA : {"varX": 1, "varY": 0}
+```
+
 **Perturbations** A perturbation is a named system intervention that is applied to the constraints listed under `perturbed : <name>` (state comparisons, fixed points, and value comparisons, optionally with `weight` and `priority_class`). States are shared with the unperturbed network, so a perturbation only changes the update functions these constraints evaluate. The perturbation can modify (one or more of) either:
 
  - the output of a variable's update function (`variable`), modelling an over-expression or a knockout;

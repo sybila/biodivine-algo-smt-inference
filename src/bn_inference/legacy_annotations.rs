@@ -1,0 +1,146 @@
+//! Readers of the legacy JSON annotations (deprecated, but supported):
+//!
+//! - `fix : <state> : {"<variable>": <value>, ...}`: a fixed point with listed values;
+//! - `trap : <space> : {"<variable>": <literals>, ...}`: a space with allowed literals.
+//!
+//! Both JSON forms parse, plain and escaped as #`{...}`#. A repeated JSON key takes the last
+//! value (the `serde_json` default).
+
+use crate::bn_inference::constraints::{
+    ConstraintStrings, SpaceVariablesBinding, StateIsFixedPoint, ValueComparison, sorted_map,
+};
+use crate::bn_inference::{InferenceProblem, SpaceLiteral};
+use anyhow::bail;
+use biodivine_lib_param_bn::ModelAnnotation;
+use std::collections::{BTreeMap, BTreeSet};
+
+impl InferenceProblem {
+    /// Read the legacy JSON fixed points `fix : <state> : {"<variable>": <value>, ...}`. Each
+    /// one declares its state, asserts that it is a fixed point, and assigns the listed
+    /// variables (all hard constraints).
+    pub(crate) fn initialize_json_fixed_points(
+        &mut self,
+        annotation: &ModelAnnotation,
+    ) -> Result<(), anyhow::Error> {
+        let Some(root) = annotation.get_child(&[ConstraintStrings::FIX]) else {
+            return Ok(());
+        };
+
+        for (state, node) in sorted_map(root.children()) {
+            let Some(json) = node.value() else {
+                anyhow::bail!("`fix : {state}` has no value; expected a JSON object");
+            };
+            let values: BTreeMap<String, u32> = serde_json::from_str(json)
+                .map_err(|err| anyhow::anyhow!("Invalid JSON in `fix : {state}`: {err}"))?;
+
+            // Collect the variable assignments.
+            let mut assignments = Vec::new();
+            for (variable_name, value) in values {
+                let Some(variable) = self.find_variable(&variable_name) else {
+                    anyhow::bail!("Unknown variable `{variable_name}` in `fix : {state}`");
+                };
+                assignments.push(ValueComparison::variable_assignment(state, variable, value));
+            }
+
+            // Declare the state, assert that it is a fixed point, and assign the variables.
+            if !self.declare_state(state) {
+                anyhow::bail!("State `{state}` is declared more than once.");
+            }
+            self.assert_constraint(StateIsFixedPoint::new(state))?;
+            for assignment in assignments {
+                self.assert_constraint(assignment)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Read legacy JSON trap-space annotations `trap : <space> : {"<variable>": <literals>, ...}`,
+    /// where `<literals>` is `0`, `1`, `"*"`, or a non-empty array of these (the allowed literals
+    /// of the variable). Each one declares its space and binds the listed variables to their
+    /// allowed literals ([`SpaceVariablesBinding`], all hard constraints).
+    ///
+    /// TODO: Only the bindings are asserted for now: nothing requires the space to be a trap space.
+    ///
+    /// # Errors
+    ///
+    /// Fails on invalid JSON or literals, an unknown variable, a repeated space, a missing space
+    /// name, or any annotation nested under the space (e.g., `weight`).
+    pub fn initialize_json_trap_spaces(
+        &mut self,
+        annotation: &ModelAnnotation,
+    ) -> Result<(), anyhow::Error> {
+        let Some(root) = annotation.get_child(&[ConstraintStrings::TRAP]) else {
+            return Ok(());
+        };
+        if let Some(value) = root.value() {
+            anyhow::bail!(
+                "Unexpected value `{value}` in `trap`; expected `trap : <name> : <json>`"
+            );
+        }
+        for (space, node) in sorted_map(root.children()) {
+            if let Some(key) = sorted_map(node.children()).into_keys().next() {
+                anyhow::bail!(
+                    "Unexpected `{key}` in `trap : {space}`; only a JSON object is expected"
+                );
+            }
+            let Some(json) = node.value() else {
+                anyhow::bail!("`trap : {space}` has no value; expected a JSON object");
+            };
+            let values: BTreeMap<String, serde_json::Value> = serde_json::from_str(json)
+                .map_err(|err| anyhow::anyhow!("Invalid JSON in `trap : {space}`: {err}"))?;
+
+            let mut allowed_values = BTreeMap::new();
+            for (variable_name, value) in values {
+                let Some(variable) = self.find_variable(&variable_name) else {
+                    anyhow::bail!("Unknown variable `{variable_name}` in `trap : {space}`");
+                };
+                let literals = literals_from_json(&value).map_err(|err| {
+                    anyhow::anyhow!("Variable `{variable_name}` in `trap : {space}`: {err}")
+                })?;
+                allowed_values.insert(variable, literals);
+            }
+
+            self.declare_space(space)?;
+            if !allowed_values.is_empty() {
+                self.assert_constraint(SpaceVariablesBinding::new(space, allowed_values))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Read one subspace value from JSON: the numbers `0` / `1`, or the strings `"0"` / `"1"` / `"*"`.
+/// This is *Boolean only* for now.
+fn literal_from_json(value: &serde_json::Value) -> Result<SpaceLiteral, anyhow::Error> {
+    let literal = match value {
+        serde_json::Value::Number(number) => match number.as_u64() {
+            Some(0) => Some(SpaceLiteral::Zero),
+            Some(1) => Some(SpaceLiteral::One),
+            _ => None,
+        },
+        serde_json::Value::String(string) => match string.as_str() {
+            "0" => Some(SpaceLiteral::Zero),
+            "1" => Some(SpaceLiteral::One),
+            "*" => Some(SpaceLiteral::Any),
+            _ => None,
+        },
+        _ => None,
+    };
+    match literal {
+        Some(literal) => Ok(literal),
+        None => bail!("`{value}` is not a space literal (`0`, `1`, or `\"*\"`)"),
+    }
+}
+
+/// Read the list of allowed literals of one variable from JSON (e.g. `[1, "*"]` or `0`).
+/// A single literal is allowed without the brackets and is read as a singleton set; a list
+/// must be non-empty. This is *Boolean only* for now.
+fn literals_from_json(value: &serde_json::Value) -> Result<BTreeSet<SpaceLiteral>, anyhow::Error> {
+    match value {
+        serde_json::Value::Array(values) if values.is_empty() => {
+            bail!("An empty set of space literals is not allowed")
+        }
+        serde_json::Value::Array(values) => values.iter().map(literal_from_json).collect(),
+        other => Ok(BTreeSet::from([literal_from_json(other)?])),
+    }
+}

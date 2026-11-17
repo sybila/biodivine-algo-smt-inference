@@ -1,5 +1,7 @@
 use super::{Encoder, ProblemEncoder};
-use crate::bn_inference::{PerturbationValue, PerturbedElement, UpdateFunctionDefinition};
+use crate::bn_inference::{
+    PerturbationValue, PerturbedElement, SpaceLiteral, UpdateFunctionDefinition,
+};
 use crate::smt_solver::Solver;
 use crate::smt_solver::utils::{
     FunctionApplications, IntFunction, collect_function_applications, decode_function,
@@ -30,6 +32,37 @@ impl ProblemEncoder {
                     .eval_as_constant(model)
                     .expect("Correctness violation: AST does not evaluate to a constant.");
                 (*var, eval)
+            })
+            .collect()
+    }
+
+    /// Extract the literal of each variable in the given space: `0`, `1`, or `*`, and `None`
+    /// for a variable that is empty in `model` (`low > high`). This is *Boolean only* for now.
+    ///
+    /// # Panics
+    ///
+    /// The space must exist in this [`ProblemEncoder`].
+    pub fn decode_space(
+        &self,
+        space: &str,
+        model: &Model,
+    ) -> BTreeMap<VariableId, Option<SpaceLiteral>> {
+        let space = self
+            .problem
+            .get_space(space)
+            .unwrap_or_else(|| panic!("Unknown space `{space}`."));
+        let low = self.decode_state(space.low(), model);
+        let high = self.decode_state(space.high(), model);
+
+        low.into_iter()
+            .map(|(variable, low)| {
+                let literal = match (low, high[&variable]) {
+                    (0, 0) => Some(SpaceLiteral::Zero),
+                    (1, 1) => Some(SpaceLiteral::One),
+                    (0, 1) => Some(SpaceLiteral::Any),
+                    _ => None,
+                };
+                (variable, literal)
             })
             .collect()
     }

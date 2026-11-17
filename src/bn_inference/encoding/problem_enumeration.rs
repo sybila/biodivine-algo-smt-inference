@@ -29,14 +29,14 @@ impl ProblemEncoder {
         for atom in BTreeSet::from_iter(&options.projection) {
             match atom {
                 BlockingAtom::AllStates => {
-                    for state in self.problem.states() {
+                    for state in self.problem.non_space_states() {
                         self.push_state_terms(&mut terms, &state);
                     }
                 }
                 BlockingAtom::State(state) => self.push_state_terms(&mut terms, state),
                 BlockingAtom::Variable(var_name) => {
                     let variable = self.get_variable(var_name);
-                    for state in self.problem.states() {
+                    for state in self.problem.non_space_states() {
                         terms.push(self.mk_state_term(&state, variable));
                     }
                 }

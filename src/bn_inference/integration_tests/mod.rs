@@ -19,6 +19,9 @@ mod perturbations;
 /// `all_fixed_points` properties: parsing, and CEGAR solutions checked by an explicit oracle.
 mod all_fixed_points;
 
+/// Spaces: declaration, variable bindings, the legacy JSON annotations, and projections.
+mod spaces;
+
 use crate::bn_inference::{BlockingAtom, EnumerationOptions, InferenceProblem, ProblemEncoder};
 use crate::smt_solver::SoftConstraintStrategy;
 use crate::smt_solver::Solver;

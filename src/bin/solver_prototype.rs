@@ -1,6 +1,4 @@
-use biodivine_algo_smt_inference::bn_inference::constraints::{
-    SoftConstraint, StateIsFixedPoint, ValueComparison,
-};
+use biodivine_algo_smt_inference::bn_inference::constraints::SoftConstraint;
 use biodivine_algo_smt_inference::bn_inference::{
     BlockingAtom, EnumerationOptions, InferenceProblem, ProblemEncoder,
 };
@@ -313,13 +311,26 @@ fn print_details(
 
     if args.print_state_valuations {
         println!("--- States ---");
-        for state in encoder.problem.states() {
+        for state in encoder.problem.non_space_states() {
             let values = encoder
                 .decode_state(&state, model)
                 .into_iter()
                 .map(|(var, value)| format!("{} = {value}", psbn.get_variable_name(var)))
                 .collect::<Vec<_>>();
             println!("{state}: {}", values.join(", "));
+        }
+
+        // A space is one line of literals (`0`, `1`, `*`) instead of its two bound states.
+        for space in encoder.problem.spaces() {
+            let values = encoder
+                .decode_space(&space, model)
+                .into_iter()
+                .map(|(var, literal)| {
+                    let literal = literal.map_or("empty".to_string(), |it| it.to_string());
+                    format!("{} = {literal}", psbn.get_variable_name(var))
+                })
+                .collect::<Vec<_>>();
+            println!("{space}: {}", values.join(", "));
         }
     }
 
@@ -518,18 +529,6 @@ fn main() -> Result<(), anyhow::Error> {
 
     let annotations = ModelAnnotation::from_model_string(&model_string);
 
-    // Legacy `#fix` JSON observations. Keep for backwards compatibility with the old CLI.
-    let mut observations = BTreeMap::new();
-    #[allow(clippy::iter_over_hash_type)]
-    if let Some(fix_node) = annotations.get_child(&["fix"]) {
-        for (fp_id, fp_values) in fix_node.children() {
-            let json_str = fp_values.value().expect("Missing annotation value");
-            let map: BTreeMap<String, u32> =
-                serde_json::from_str(json_str).expect("Failed to parse fixed-point string as JSON");
-            observations.insert(fp_id.to_string(), map);
-        }
-    }
-
     info!(
         "Building solver using `{}` soft constraint strategy and `{}` monotonicity encoding..",
         args.soft_constraint_strategy, args.solver
@@ -550,20 +549,6 @@ fn main() -> Result<(), anyhow::Error> {
     inference_problem.initialize_regulations(psbn.as_graph())?;
     inference_problem.initialize_update_expressions(&psbn)?;
     inference_problem.initialize_regulation_constraints(psbn.as_graph())?;
-
-    for (state_name, observation) in &observations {
-        assert!(inference_problem.declare_state(state_name.as_str()));
-        inference_problem.assert_constraint(StateIsFixedPoint::new(state_name.as_str()))?;
-        for (var_name, value) in observation {
-            let var_id = psbn
-                .as_graph()
-                .find_variable(var_name)
-                .unwrap_or_else(|| panic!("Unknown variable: `{var_name}`"));
-            inference_problem.assert_constraint(ValueComparison::variable_assignment(
-                state_name, var_id, *value,
-            ))?;
-        }
-    }
 
     inference_problem.initialize_constraints_and_weights(&psbn, &annotations)?;
 

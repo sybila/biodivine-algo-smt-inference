@@ -113,6 +113,7 @@ impl ProblemEncoder {
         optimize_boolean_quantifiers: bool,
     ) -> Result<Self, anyhow::Error> {
         problem.validate_perturbations()?;
+        problem.validate_spaces()?;
         let mut encoder = ProblemEncoder {
             update_functions: problem
                 .variables()

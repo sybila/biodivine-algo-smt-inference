@@ -44,7 +44,9 @@ static RE_AT_NAME_SLASH_NAME: LazyLock<Regex> = LazyLock::new(|| {
 ///   [`EnumerationOptions::point_blocking_strategy`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum BlockingAtom {
-    /// Blocks all variables valuations across all states (represented as `*/*`).
+    /// Blocks all variables valuations across all states (represented as `*/*`). Here and in
+    /// `*/variable`, the bound states of spaces are skipped; naming one in `state/*` or
+    /// `state/variable` is an error.
     AllStates,
 
     /// Block all variable valuations in the given state (represented as `state/*`).
@@ -93,13 +95,13 @@ impl BlockingAtom {
     /// Check that the blocking atom can be safely applied in the given [`InferenceProblem`].
     pub fn validate(&self, problem: &InferenceProblem) -> Result<(), anyhow::Error> {
         match self {
-            BlockingAtom::State(state_name) => check_state_exists(problem, state_name),
+            BlockingAtom::State(state_name) => check_projected_state(problem, state_name),
             BlockingAtom::Variable(var_name) | BlockingAtom::FunctionPoints(var_name) => {
                 check_variable_name_exists(problem, var_name)?;
                 Ok(())
             }
             BlockingAtom::VariableInState(state_name, var_name) => {
-                check_state_exists(problem, state_name)?;
+                check_projected_state(problem, state_name)?;
                 check_variable_name_exists(problem, var_name)?;
                 Ok(())
             }
@@ -146,6 +148,15 @@ impl BlockingAtom {
             | BlockingAtom::MaximalSoftConstraints => Ok(()),
         }
     }
+}
+
+/// A state named in a projection must exist and must not be a bound state of a space.
+fn check_projected_state(problem: &InferenceProblem, state: &str) -> Result<(), anyhow::Error> {
+    check_state_exists(problem, state)?;
+    if problem.is_space_bound(state) {
+        anyhow::bail!("State `{state}` is a bound of a space and cannot be projected.");
+    }
+    Ok(())
 }
 
 impl FromStr for BlockingAtom {

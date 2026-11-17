@@ -12,6 +12,9 @@ pub use value_comparison::ValueComparison;
 mod state_comparison;
 pub use state_comparison::StateComparison;
 
+mod space_variables_binding;
+pub use space_variables_binding::SpaceVariablesBinding;
+
 mod regulator_is_monotone;
 pub use regulator_is_monotone::RegulatorIsMonotone;
 
