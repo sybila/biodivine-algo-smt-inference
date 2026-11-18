@@ -20,8 +20,9 @@ use std::str::FromStr;
 use z3::Model;
 
 /// The encodings that support trap spaces.
-// TODO: Add the instantiated encodings once their trap-space extensions exist.
-const ENCODINGS: [MonotonicityEncoding; 2] = [
+// TODO: Add the instantiated lazy encoding once its trap-space extension exists.
+const ENCODINGS: [MonotonicityEncoding; 3] = [
+    MonotonicityEncoding::InstantiatedEager,
     MonotonicityEncoding::QuantifiedIndividual,
     MonotonicityEncoding::QuantifiedAggregated,
 ];

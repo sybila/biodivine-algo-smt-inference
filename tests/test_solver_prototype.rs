@@ -332,8 +332,12 @@ fn run_inference_all_fixed_points_soft() {
 // Trap spaces: the example models in `data/example_trap_space/` (see its readme), under every
 // `--solver` encoding that supports them.
 
-// TODO: Add the instantiated encodings once their trap-space extensions exist.
-const TRAP_SPACE_SOLVERS: [&str; 2] = ["quantified-individual", "quantified-merge"];
+// TODO: Add the instantiated lazy encoding once its trap-space extension exists.
+const TRAP_SPACE_SOLVERS: [&str; 3] = [
+    "instantiated-eager",
+    "quantified-individual",
+    "quantified-merge",
+];
 
 /// Run `solver_prototype` on a model from `data/example_trap_space/` with every encoding and the
 /// given arguments. Check the stdout using `assert_stdout` function (e.g. to check the SAT/UNSAT
