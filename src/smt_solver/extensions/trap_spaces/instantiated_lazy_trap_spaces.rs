@@ -32,11 +32,16 @@ use z3::ast::{Ast, Bool};
 /// lemmas are only checked in rounds where the lazy monotonicity extension (which runs before
 /// this one) adds none.
 ///
+/// By default, consistency lemmas are deferred (see [`Self::set_defer_consistency_lemmas`]).
+///
 // TODO: Expand small consistency lemmas to CNF, as the deprecated solver did (also for eager).
 pub struct InstantiatedLazyTrapSpaces {
     function_data: Rc<FunctionDataRegistry>,
     /// The applications of functions with specifications, per function.
     applications: BTreeMap<FunctionName, LinkedHashSet<TypedAst>>,
+    /// Whether the consistency lemmas of a function are only generated in rounds when no
+    /// specification lemmas are violated anymore.
+    defer_consistency_lemmas: bool,
 }
 
 impl InstantiatedLazyTrapSpaces {
@@ -44,23 +49,40 @@ impl InstantiatedLazyTrapSpaces {
         InstantiatedLazyTrapSpaces {
             function_data,
             applications: BTreeMap::new(),
+            defer_consistency_lemmas: true,
         }
+    }
+
+    /// If `defer` is `true` (the default), the violated consistency lemmas of a function are only
+    /// generated in a round that generates no specification lemmas for it, i.e., once the model
+    /// agrees with the specifications at every application (and monotonicity, which is checked in
+    /// earlier rounds). Only the points that no application mentions can then still conflict.
+    ///
+    /// Either way, a model only passes if it violates no lemma.
+    pub fn set_defer_consistency_lemmas(&mut self, defer: bool) {
+        self.defer_consistency_lemmas = defer;
     }
 }
 
 /// Lazily generate all specification and consistency lemmas of `function` violated in `model`
-/// (in this order), building the application and specification lookup tables only once.
+/// (in this order), building the application and specification lookup tables only once. With
+/// `defer_consistency_lemmas`, the consistency lemmas are only generated if there are no
+/// specification lemmas in that round.
 fn lazily_generate_lemmas(
     function: &FunctionData,
     applications: &LinkedHashSet<TypedAst>,
     model: &Model,
+    defer_consistency_lemmas: bool,
 ) -> (Vec<Bool>, Vec<Bool>) {
     let app_table = build_app_table(applications, model);
     let spec_table = build_spec_table(function, model);
-    (
-        lazily_generate_specification_lemmas(&app_table, &spec_table),
-        lazily_generate_consistency_lemmas(&spec_table),
-    )
+    let spec_lemmas = lazily_generate_specification_lemmas(&app_table, &spec_table);
+    let consistency_lemmas = if spec_lemmas.is_empty() || !defer_consistency_lemmas {
+        lazily_generate_consistency_lemmas(&spec_table)
+    } else {
+        Vec::new()
+    };
+    (spec_lemmas, consistency_lemmas)
 }
 
 /// Generate the specification lemmas violated by the applications in `app_table`.
@@ -236,8 +258,12 @@ impl SolverExtension for InstantiatedLazyTrapSpaces {
 
             // A function without applications still needs its consistency lemmas.
             let applications = self.applications.get(function.name()).unwrap_or(&empty);
-            let (spec_lemmas, consistency_lemmas) =
-                lazily_generate_lemmas(function, applications, model);
+            let (spec_lemmas, consistency_lemmas) = lazily_generate_lemmas(
+                function,
+                applications,
+                model,
+                self.defer_consistency_lemmas,
+            );
             created_spec_lemmas += spec_lemmas.len();
             created_consistency_lemmas += consistency_lemmas.len();
             lemmas.extend(spec_lemmas);
@@ -255,8 +281,10 @@ impl SolverExtension for InstantiatedLazyTrapSpaces {
 
 #[cfg(test)]
 mod tests {
+    use super::InstantiatedLazyTrapSpaces;
     use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
     use crate::smt_solver::extensions::trap_spaces::test_setup;
+    use z3::ast::Bool;
 
     #[test]
     fn specification_lemmas_use_the_variants() -> anyhow::Result<()> {
@@ -270,5 +298,28 @@ mod tests {
         test_setup::assert_consistency_lemmas_reject_conflicting_specifications(
             MonotonicityEncoding::InstantiatedLazy,
         )
+    }
+
+    #[test]
+    fn deferring_consistency_lemmas_gives_the_same_result() -> anyhow::Result<()> {
+        // The conflicting specifications "`f(0) = 1`" and "`f(1) = 0`" of a positive `f`, with
+        // the applications `f(0)` and `f(1)`: every first model violates a specification lemma,
+        // so with deferral, the consistency lemmas wait for a later round.
+        for defer in [true, false] {
+            let encoding = MonotonicityEncoding::InstantiatedLazy;
+            let mut solver = test_setup::mk_test_solver(encoding, &[(false, true), (true, false)])?;
+            solver
+                .find_extension_mut::<InstantiatedLazyTrapSpaces>()
+                .expect("The extension exists.")
+                .set_defer_consistency_lemmas(defer);
+
+            let [f_0, f_1] = [false, true].map(|input| {
+                let f = test_setup::mk_f();
+                f.apply(&[&Bool::from_bool(input)]).as_bool().unwrap()
+            });
+            solver.assert(&Bool::or(&[&f_0, &f_1, &f_0.not()]))?;
+            assert!(solver.check()?.is_none());
+        }
+        Ok(())
     }
 }

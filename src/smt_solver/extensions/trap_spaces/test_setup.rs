@@ -8,13 +8,13 @@ use std::rc::Rc;
 use z3::ast::Bool;
 use z3::{FuncDecl, Sort};
 
-fn mk_f() -> FuncDecl {
+pub(crate) fn mk_f() -> FuncDecl {
     FuncDecl::new("f", &[&Sort::bool()], &Sort::bool())
 }
 
 /// A solver with the `encoding` trap-space extension for `f(x)`, positive in `x`, with the given
 /// specifications (each a constant input `x` and a constant output).
-fn mk_test_solver(
+pub(crate) fn mk_test_solver(
     encoding: MonotonicityEncoding,
     specifications: &[(bool, bool)],
 ) -> anyhow::Result<Solver> {

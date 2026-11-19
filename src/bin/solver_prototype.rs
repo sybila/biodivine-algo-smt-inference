@@ -7,6 +7,7 @@ use biodivine_algo_smt_inference::smt_solver::extensions::all_fixed_points_cegar
 };
 use biodivine_algo_smt_inference::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use biodivine_algo_smt_inference::smt_solver::extensions::projection_enumeration::PointBlockingStrategy;
+use biodivine_algo_smt_inference::smt_solver::extensions::trap_spaces::InstantiatedLazyTrapSpaces;
 use biodivine_algo_smt_inference::smt_solver::utils::{IntFunction, model_eval_bool};
 use biodivine_algo_smt_inference::smt_solver::{SoftConstraintStrategy, Solver};
 use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation, VariableId};
@@ -77,6 +78,12 @@ struct Arguments {
     /// Automatically propagates exact state observations, simplifying the SMT query
     #[clap(long, default_value = "true")]
     propagate_observations: Option<bool>,
+
+    /// When solving a problem involving trap space constraints with the `instantiated-lazy`
+    /// strategy, only add the consistency lemmas between the trap spaces of an update function
+    /// once its other trap-space lemmas hold. Currently enabled by default.
+    #[clap(long, default_value = "true")]
+    defer_lazy_consistency_lemmas: Option<bool>,
 
     /// If set to `true`, the solver will print the inferred update functions for all variables.
     #[clap(long, default_value = "false")]
@@ -574,9 +581,16 @@ fn main() -> Result<(), anyhow::Error> {
         optimal_only: args.optimal_only,
     });
     let mut solver = encoder.into_solver(soft_strategy, enumeration.as_ref())?;
+
+    // Set configuration flags for the extensions.
     if let Some(all_fixed_points) = solver.find_extension_mut::<AllFixedPointsCegarExtension>() {
         all_fixed_points.set_max_cex_per_prop_per_round(args.cegar_max_cex_per_prop_per_round);
     }
+    if let Some(trap_spaces) = solver.find_extension_mut::<InstantiatedLazyTrapSpaces>() {
+        trap_spaces
+            .set_defer_consistency_lemmas(args.defer_lazy_consistency_lemmas.unwrap_or(true));
+    }
+
     let encoder = Rc::new(encoder);
 
     // The number of the solution being optimized, and of its intermediate models so far.
