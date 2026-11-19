@@ -1,17 +1,23 @@
 use anyhow::bail;
 use z3::SortKind;
 
+mod decode;
 mod extract;
 mod int_function;
+mod model_eval;
 mod rewrite;
 mod typed_ast;
 
+pub use decode::decode_function;
 pub use extract::{
-    FunctionApplications, collect_function_applications, decode_function,
-    extract_function_applications, extract_function_type_signature, extract_int_functions,
-    extract_specific_function_applications, model_eval_bool, model_eval_int_function,
+    FunctionApplications, collect_function_applications, extract_function_applications,
+    extract_function_type_signature, extract_int_functions, extract_specific_function_applications,
 };
 pub use int_function::{CmpOp, IntAtom, IntFunction};
+pub use model_eval::{
+    EvaluatedAppTable, EvaluatedSpecTable, build_app_table, build_spec_table, model_eval_bool,
+    model_eval_int_function,
+};
 pub use rewrite::specialize_formula;
 pub use typed_ast::{AstType, MapDynAst, TypedAst};
 

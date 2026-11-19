@@ -5,7 +5,8 @@
 
 use crate::bn_inference::constraints::{SpaceIsTrapSpace, SpaceVariablesBinding};
 use crate::bn_inference::integration_tests::{
-    prepare_solver_for_enumeration, prepare_solver_for_exact, problem_from_aeon,
+    for_each_monotonicity_encoding, prepare_solver_for_enumeration, prepare_solver_for_exact,
+    problem_from_aeon,
 };
 use crate::bn_inference::{
     BlockingAtom, InferenceProblem, PerturbationEntry, PerturbationMode, PerturbationValue,
@@ -18,14 +19,6 @@ use biodivine_lib_param_bn::RegulatoryGraph;
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 use z3::Model;
-
-/// The encodings that support trap spaces.
-// TODO: Add the instantiated lazy encoding once its trap-space extension exists.
-const ENCODINGS: [MonotonicityEncoding; 3] = [
-    MonotonicityEncoding::InstantiatedEager,
-    MonotonicityEncoding::QuantifiedIndividual,
-    MonotonicityEncoding::QuantifiedAggregated,
-];
 
 /// A problem with the given regulatory graph, all update functions unknown, and the space `ts`.
 fn mk_problem_with_space(graph: &str) -> Result<InferenceProblem, anyhow::Error> {
@@ -133,14 +126,12 @@ fn example_models_have_their_trap_spaces() -> Result<(), anyhow::Error> {
     for name in models {
         let path = format!("data/example_trap_space/{name}.aeon");
         let model = std::fs::read_to_string(&path)?;
-        for encoding in ENCODINGS {
-            let count = solve_checked(problem_from_aeon(&model)?, encoding, 5)
-                .map_err(|err| anyhow::anyhow!("`{name}`, `{encoding:?}`: {err}"))?;
-            anyhow::ensure!(
-                count > 0,
-                "`{name}` must be satisfiable under `{encoding:?}`"
-            );
-        }
+        for_each_monotonicity_encoding(|encoding| {
+            let count = solve_checked(problem_from_aeon(&model)?, encoding, 5)?;
+            anyhow::ensure!(count > 0, "the problem must be satisfiable");
+            Ok(())
+        })
+        .map_err(|err| anyhow::anyhow!("`{name}`: {err}"))?;
     }
     Ok(())
 }
@@ -149,16 +140,45 @@ fn example_models_have_their_trap_spaces() -> Result<(), anyhow::Error> {
 /// also at a variable without regulators (`a`).
 #[test]
 fn trap_space_without_bindings() -> Result<(), anyhow::Error> {
-    for encoding in ENCODINGS {
+    for_each_monotonicity_encoding(|encoding| {
         let mut problem = mk_problem_with_space("a -?? b\nb -?? b\n")?;
         problem.assert_constraint(SpaceIsTrapSpace::new("ts"))?;
         let count = solve_checked(problem, encoding, 5)?;
+        anyhow::ensure!(count > 0, "the problem must be satisfiable");
+        Ok(())
+    })
+}
+
+/// Test a trap space together with an `all_fixed_points` property (CEGAR checks the network
+/// decoded with the points the trap space forces). The trap space forces `f_a(1) = 1`, and the
+/// property forbids fixed points with `a = 1`, so `f_b` must have no fixed point: `f_b = !b`.
+/// With `b = 1` in the trap space as well, `11` is a fixed point and the problem is unsatisfiable.
+#[test]
+fn trap_space_with_all_fixed_points() -> Result<(), anyhow::Error> {
+    let mk_model = |trap: &str| {
+        format!(
+            "a -?? a\nb -?? b\n#! trap : ts : {trap}\n\
+            #! all_fixed_points : no_a : when : equal : `a` : `1` :\n\
+            #! all_fixed_points : no_a : then : equal : `a` : `0` :\n"
+        )
+    };
+    for_each_monotonicity_encoding(|encoding| {
+        let problem = problem_from_aeon(&mk_model(r#"{"a": 1}"#))?;
+        let b = problem.find_variable("b").expect("`b` exists");
+        let (encoder, mut solver) = prepare_solver_for_exact(problem, true, encoding)?;
+        let model = solver.check()?.expect("The problem must be satisfiable.");
+        check_trap_spaces(&encoder, &solver, &model)?;
+        let functions = encoder.decode_update_functions(&[b], &solver, &model)?;
+        anyhow::ensure!(functions[&b].evaluate(&[0]) == 1 && functions[&b].evaluate(&[1]) == 0);
+
+        let problem = problem_from_aeon(&mk_model(r#"{"a": 1, "b": 1}"#))?;
+        let (_, mut solver) = prepare_solver_for_exact(problem, true, encoding)?;
         anyhow::ensure!(
-            count > 0,
-            "the problem must be satisfiable under `{encoding:?}`"
+            solver.check()?.is_none(),
+            "the problem must be unsatisfiable"
         );
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Test that each bound variable gets one of its allowed values: a single literal (`a`, `b`)

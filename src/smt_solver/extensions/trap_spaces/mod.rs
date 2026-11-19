@@ -8,9 +8,13 @@ use downcast_rs::impl_downcast;
 use std::rc::Rc;
 
 mod instantiated_eager_trap_spaces;
+mod instantiated_lazy_trap_spaces;
 mod quantified_trap_spaces;
+#[cfg(test)]
+mod test_setup;
 
 pub use instantiated_eager_trap_spaces::InstantiatedEagerTrapSpaces;
+pub use instantiated_lazy_trap_spaces::InstantiatedLazyTrapSpaces;
 pub use quantified_trap_spaces::QuantifiedTrapSpaces;
 
 /// Marker trait of the solver extensions that enforce the subspace specifications of a
@@ -24,12 +28,8 @@ pub type DynTrapSpaceExtension = Box<dyn TrapSpaceExtension>;
 /// Build the trap-space extension that matches the monotonicity `encoding` (the `--solver`
 /// value), enforcing the subspace specifications of `function_data`.
 ///
-/// Both quantified encodings get [`QuantifiedTrapSpaces`], the instantiated eager encoding gets
-/// [`InstantiatedEagerTrapSpaces`].
-///
-/// # Panics
-///
-/// The instantiated lazy encoding is not implemented yet.
+/// Both quantified encodings get [`QuantifiedTrapSpaces`], the instantiated ones
+/// [`InstantiatedEagerTrapSpaces`] and [`InstantiatedLazyTrapSpaces`].
 pub fn build_trap_space_extension(
     encoding: MonotonicityEncoding,
     function_data: Rc<FunctionDataRegistry>,
@@ -42,7 +42,7 @@ pub fn build_trap_space_extension(
             Box::new(InstantiatedEagerTrapSpaces::new(function_data))
         }
         MonotonicityEncoding::InstantiatedLazy => {
-            unimplemented!("Trap spaces are not implemented for instantiated lazy encoding.")
+            Box::new(InstantiatedLazyTrapSpaces::new(function_data))
         }
     }
 }

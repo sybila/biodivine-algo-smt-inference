@@ -29,6 +29,7 @@ use z3::ast::{Ast, Bool};
 /// The `up` / `down` variants are used rather than the specifications themselves because the
 /// monotonicity extension only ensures monotonicity between applications, and the decoding relies
 /// on the variants.
+///
 // TODO: Skip consistency pairs that cannot conflict syntactically (disjoint boxes, or outputs that
 //       cannot be disjoint), and expand small consistency lemmas to CNF, as the deprecated solver
 //       did. Both mainly help once the bounds of spaces are propagated to constants.
@@ -67,7 +68,8 @@ impl InstantiatedEagerTrapSpaces {
         for (i, first) in specifications.iter().enumerate() {
             for (j, second) in specifications.iter().enumerate() {
                 // A specification is consistent with itself if its output interval is not empty,
-                // which `SpaceIsTrapSpace` ensures (`low <= high`).
+                // which `SpaceIsTrapSpace` ensures (`low <= high`). Asserting it would not even be
+                // valid in general: for an empty box, the variants' boxes can still intersect.
                 if i != j
                     && let Some(lemma) = Self::mk_consistency_lemma(first, second)
                 {
@@ -193,58 +195,20 @@ impl SolverExtension for InstantiatedEagerTrapSpaces {
 
 #[cfg(test)]
 mod tests {
-    use super::InstantiatedEagerTrapSpaces;
-    use crate::smt_solver::utils::Monotonicity;
-    use crate::smt_solver::{
-        FnSpec, FunctionData, FunctionDataRegistry, SoftConstraintStrategy, Solver,
-    };
-    use std::rc::Rc;
-    use z3::ast::Bool;
-    use z3::{FuncDecl, Sort};
-
-    /// A solver with the extension for `f(x)`, positive in `x`, with the given specifications
-    /// (each a constant input `x` and a constant output).
-    fn mk_solver(specifications: &[(bool, bool)]) -> anyhow::Result<(Solver, FuncDecl)> {
-        let mk_f = || FuncDecl::new("f", &[&Sort::bool()], &Sort::bool());
-
-        let mut data = FunctionData::new(mk_f(), vec![(0, 1)], (0, 1))?;
-        data.set_monotonicity(0, Monotonicity::Positive)?;
-
-        for (input, output) in specifications {
-            let (input, output) = (Bool::from_bool(*input), Bool::from_bool(*output));
-            data.add_specification(FnSpec::new(
-                vec![(input.clone(), input)],
-                (output.clone(), output),
-            ))?;
-        }
-
-        let mut functions = FunctionDataRegistry::default();
-        functions.declare(data)?;
-
-        let extension = InstantiatedEagerTrapSpaces::new(Rc::new(functions));
-        let solver = Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![Box::new(extension)])?;
-        Ok((solver, mk_f()))
-    }
+    use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
+    use crate::smt_solver::extensions::trap_spaces::test_setup;
 
     #[test]
     fn specification_lemmas_use_the_variants() -> anyhow::Result<()> {
-        // "`f(0) = 1`" and `f` positive, so its `up` variant forces `f(1) = 1` as well.
-        let (mut solver, f) = mk_solver(&[(false, true)])?;
-        let f_1 = f.apply(&[&Bool::from_bool(true)]).as_bool().unwrap();
-        solver.assert(&f_1.not())?;
-        assert!(solver.check()?.is_none());
-        Ok(())
+        test_setup::assert_specification_lemmas_use_the_variants(
+            MonotonicityEncoding::InstantiatedEager,
+        )
     }
 
     #[test]
     fn consistency_lemmas_reject_conflicting_specifications() -> anyhow::Result<()> {
-        // "`f(0) = 1`" and "`f(1) = 0`" contradict a positive `f`, without any application.
-        let (mut solver, _) = mk_solver(&[(false, true), (true, false)])?;
-        assert!(solver.check()?.is_none());
-
-        // Either one alone is satisfiable.
-        let (mut solver, _) = mk_solver(&[(false, true)])?;
-        assert!(solver.check()?.is_some());
-        Ok(())
+        test_setup::assert_consistency_lemmas_reject_conflicting_specifications(
+            MonotonicityEncoding::InstantiatedEager,
+        )
     }
 }

@@ -1,9 +1,8 @@
 use crate::smt_solver::FunctionData;
 use crate::smt_solver::extensions::monotonicity::Monotonicity;
-use crate::smt_solver::utils::{TypedAst, model_eval_int_function};
+use crate::smt_solver::utils::{TypedAst, build_app_table};
 use linked_hash_set::LinkedHashSet;
 use log::debug;
-use std::collections::BTreeMap;
 use z3::Model;
 use z3::ast::Bool;
 
@@ -107,14 +106,7 @@ pub fn generate_broken_monotonicity_lemmas(
 
     // First, build a table which holds the evaluated arguments and their output for each
     // known function application.
-    let mut table: BTreeMap<u32, BTreeMap<Vec<u32>, Vec<TypedAst>>> = BTreeMap::new();
-
-    for app in occurrences.iter() {
-        let (args, output) = model_eval_int_function(app, model);
-        let output_grouped_rows = table.entry(output).or_default();
-        let row_applications = output_grouped_rows.entry(args).or_default();
-        row_applications.push(app.clone());
-    }
+    let table = build_app_table(occurrences, model);
 
     // Second, for all inputs that generate value `H`, check all inputs that generate value
     // `L` s.t. `L < H`. Some of these input pairs could be breaking monotonicity, assuming

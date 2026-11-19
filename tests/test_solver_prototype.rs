@@ -330,11 +330,11 @@ fn run_inference_all_fixed_points_soft() {
 }
 
 // Trap spaces: the example models in `data/example_trap_space/` (see its readme), under every
-// `--solver` encoding that supports them.
+// `--solver` encoding.
 
-// TODO: Add the instantiated lazy encoding once its trap-space extension exists.
-const TRAP_SPACE_SOLVERS: [&str; 3] = [
+const TRAP_SPACE_SOLVERS: [&str; 4] = [
     "instantiated-eager",
+    "instantiated-lazy",
     "quantified-individual",
     "quantified-merge",
 ];

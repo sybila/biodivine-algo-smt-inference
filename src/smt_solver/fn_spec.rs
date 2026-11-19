@@ -102,9 +102,9 @@ impl FnSpec {
     /// The specification at one input: if `arguments` lie in the input box, `output` lies in the
     /// output interval. For a function without arguments, this is only the output condition.
     ///
-    /// Unlike [`Self::mk_application_lemma`], `output` is more general. It can be an application
-    /// but also an arbitrary expression (e.g., the output of a fully specified update function
-    /// applied to `arguments`).
+    /// This is internally used by [`Self::mk_application_lemma`], but `output` can be more general:
+    /// it can be an application but also an arbitrary expression (e.g., the output of a fully specified
+    /// update function applied to `arguments`).
     ///
     /// # Panics
     ///
