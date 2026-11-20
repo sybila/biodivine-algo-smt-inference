@@ -30,9 +30,7 @@ use z3::ast::{Ast, Bool};
 /// monotonicity extension only ensures monotonicity between applications, and the decoding relies
 /// on the variants.
 ///
-// TODO: Skip consistency pairs that cannot conflict syntactically (disjoint boxes, or outputs that
-//       cannot be disjoint), and expand small consistency lemmas to CNF, as the deprecated solver
-//       did. Both mainly help once the bounds of spaces are propagated to constants.
+// TODO: Expand small consistency lemmas to CNF, as the deprecated solver did.
 pub struct InstantiatedEagerTrapSpaces {
     function_data: Rc<FunctionDataRegistry>,
     /// Applications whose specification lemmas were already asserted, per function.
@@ -81,11 +79,15 @@ impl InstantiatedEagerTrapSpaces {
     }
 
     /// The consistency lemma of the `up` variant of `first` and the `down` variant of `second`,
-    /// or `None` if one of them is trivial (i.e., the output is unconstrained, so the lemma then
-    /// always holds).
+    /// or `None` if it always holds trivially: either one of the variants is trivial (its output
+    /// is unconstrained), or their input intervals cannot overlap. Both checks are syntactic, so
+    /// they mainly matter for constant (propagated) bounds.
     fn mk_consistency_lemma(first: &MonotoneFnSpec, second: &MonotoneFnSpec) -> Option<Bool> {
         let (up, down) = (first.up(), second.down());
         if up.has_trivial_output_interval() || down.has_trivial_output_interval() {
+            return None;
+        }
+        if !up.can_have_overlap_inputs(down) {
             return None;
         }
         Some(up.mk_consistency_lemma(down))
