@@ -1,4 +1,5 @@
 use crate::bn_inference::constraints::check_perturbation_exists;
+use crate::bn_inference::constraints::check_space_exists;
 use crate::bn_inference::constraints::check_state_exists;
 use crate::bn_inference::constraints::check_variable_name_exists;
 use crate::bn_inference::{InferenceProblem, PerturbedElement};
@@ -15,6 +16,11 @@ static RE_DOLLAR_NAME: LazyLock<Regex> =
 /// Matches `name/name`, `*/name`, `name/*`, and `*/*` to identify `state/variable` combinations.
 static RE_NAME_SLASH_NAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^([a-zA-Z_][a-zA-Z0-9_]*|\*)/([a-zA-Z_][a-zA-Z0-9_]*|\*)$").unwrap()
+});
+
+/// Matches `#name/name`, `#*/name`, `#name/*`, and `#*/*` to identify `space/variable` combinations.
+static RE_HASH_NAME_SLASH_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^#([a-zA-Z_][a-zA-Z0-9_]*|\*)/([a-zA-Z_][a-zA-Z0-9_]*|\*)$").unwrap()
 });
 
 /// Matches `@name/name->name` to identify a `perturbation/regulator->target` combination.
@@ -46,17 +52,33 @@ static RE_AT_NAME_SLASH_NAME: LazyLock<Regex> = LazyLock::new(|| {
 pub enum BlockingAtom {
     /// Blocks all variables valuations across all states (represented as `*/*`). Here and in
     /// `*/variable`, the bound states of spaces are skipped; naming one in `state/*` or
-    /// `state/variable` is an error.
+    /// `state/variable` is an error. `low` and `high` states defined for spaces are projected
+    /// by the `#` atoms ([`BlockingAtom::AllSpaces`] and the following ones).
     AllStates,
 
     /// Block all variable valuations in the given state (represented as `state/*`).
     State(String),
 
     /// Block the valuations of the given variable across all states (represented as `*/variable`).
+    /// This does not block the space literals of the variable, use [`BlockingAtom::SpaceVariable`]
+    /// for that.
     Variable(String),
 
     /// Block the valuation of a single variable in a given state (represented as `state/variable`).
     VariableInState(String, String),
+
+    /// Block the space literals (`0`, `1`, `*`) of all variables in all spaces (represented as `#*/*`).
+    /// A literal is blocked through both bounds of the space (a trap space is never empty).
+    AllSpaces,
+
+    /// Block the space literals of all variables in the given space (represented as `#space/*`).
+    Space(String),
+
+    /// Block the space literals of the given variable across all spaces (represented as `#*/var`).
+    SpaceVariable(String),
+
+    /// Block the space literal of a single variable in a given space (represented as `#space/var`).
+    VariableInSpace(String, String),
 
     /// Block the partial specifications of all update functions (represented as `$*`).
     /// See [`BlockingAtom`] for how update functions are blocked.
@@ -96,7 +118,15 @@ impl BlockingAtom {
     pub fn validate(&self, problem: &InferenceProblem) -> Result<(), anyhow::Error> {
         match self {
             BlockingAtom::State(state_name) => check_projected_state(problem, state_name),
-            BlockingAtom::Variable(var_name) | BlockingAtom::FunctionPoints(var_name) => {
+            BlockingAtom::Space(space) => check_space_exists(problem, space).map(|_| ()),
+            BlockingAtom::VariableInSpace(space, var_name) => {
+                check_space_exists(problem, space)?;
+                check_variable_name_exists(problem, var_name)?;
+                Ok(())
+            }
+            BlockingAtom::Variable(var_name)
+            | BlockingAtom::SpaceVariable(var_name)
+            | BlockingAtom::FunctionPoints(var_name) => {
                 check_variable_name_exists(problem, var_name)?;
                 Ok(())
             }
@@ -143,6 +173,7 @@ impl BlockingAtom {
                 Ok(())
             }
             BlockingAtom::AllStates
+            | BlockingAtom::AllSpaces
             | BlockingAtom::AllFunctions
             | BlockingAtom::AllPerturbations
             | BlockingAtom::MaximalSoftConstraints => Ok(()),
@@ -154,7 +185,9 @@ impl BlockingAtom {
 fn check_projected_state(problem: &InferenceProblem, state: &str) -> Result<(), anyhow::Error> {
     check_state_exists(problem, state)?;
     if problem.is_space_bound(state) {
-        anyhow::bail!("State `{state}` is a bound of a space and cannot be projected.");
+        anyhow::bail!(
+            "State `{state}` is a bound of a space and cannot be projected; project the space instead (`#space/variable`)."
+        );
     }
     Ok(())
 }
@@ -186,6 +219,15 @@ impl FromStr for BlockingAtom {
                 (_, "*") => Ok(BlockingAtom::Perturbation(perturbation)),
                 (_, _) => Ok(BlockingAtom::PerturbationVariable(perturbation, var_name)),
             }
+        } else if let Some(caps) = RE_HASH_NAME_SLASH_NAME.captures(input) {
+            let space_name = caps[1].to_string();
+            let var_name = caps[2].to_string();
+            match (space_name.as_str(), var_name.as_str()) {
+                ("*", "*") => Ok(BlockingAtom::AllSpaces),
+                ("*", _) => Ok(BlockingAtom::SpaceVariable(var_name)),
+                (_, "*") => Ok(BlockingAtom::Space(space_name)),
+                (_, _) => Ok(BlockingAtom::VariableInSpace(space_name, var_name)),
+            }
         } else if let Some(caps) = RE_NAME_SLASH_NAME.captures(input) {
             let state_name = caps[1].to_string();
             let var_name = caps[2].to_string();
@@ -197,7 +239,7 @@ impl FromStr for BlockingAtom {
             }
         } else {
             Err(anyhow!(
-                "Input `{input}` is not an update function (`$name`), a state expression (`state/variable`), a perturbation expression (`@perturbation/variable` or `@perturbation/regulator->target`), or `%soft`"
+                "Input `{input}` is not an update function (`$name`), a state expression (`state/variable`), a space expression (`#space/variable`), a perturbation expression (`@perturbation/variable` or `@perturbation/regulator->target`), or `%soft`"
             ))
         }
     }

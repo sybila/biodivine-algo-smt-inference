@@ -220,6 +220,30 @@ fn state_projections_skip_space_bounds() -> Result<(), anyhow::Error> {
     Ok(())
 }
 
+/// Test that the space projections separate solutions that differ only in a space: the trap
+/// space `ts` of `a` can be `a = 0`, `a = 1`, or `a = *`, which are three solutions with each
+/// `#` atom, but one with `*/*`. Projecting an unknown space or variable is an error.
+#[test]
+fn space_projections_block_the_literals() -> Result<(), anyhow::Error> {
+    let encoding = MonotonicityEncoding::InstantiatedEager;
+
+    let count = |projection: &str| -> Result<usize, anyhow::Error> {
+        let mut problem = mk_problem_with_space("a -?? a\n")?;
+        problem.assert_constraint(SpaceIsTrapSpace::new("ts"))?;
+        let projection = [BlockingAtom::from_str(projection)?];
+        let (_, mut solver) = prepare_solver_for_enumeration(problem, true, encoding, &projection)?;
+        solver.check_enumerate(|_, _, _| Ok(()))
+    };
+
+    for projection in ["#*/*", "#ts/*", "#*/a", "#ts/a"] {
+        assert_eq!(count(projection)?, 3, "projection `{projection}`");
+    }
+    assert_eq!(count("*/*")?, 1);
+    assert!(count("#nope/*").is_err());
+    assert!(count("#ts/b").is_err());
+    Ok(())
+}
+
 /// Test for rejected inputs: a trap space under a perturbation, and a space in a multivalued model.
 #[test]
 fn invalid_inputs_are_rejected() -> Result<(), anyhow::Error> {

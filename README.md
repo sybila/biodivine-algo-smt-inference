@@ -193,6 +193,10 @@ projected items:
 | `state/*`                            | all variables in a state                   |
 | `*/var`                              | a specific variable across all states      |
 | `*/*`                                | all state data                             |
+| `#space/var`                         | a specific variable in a space (its space literal `0`, `1`, or `*`) |
+| `#space/*`                           | all variables in a space                   |
+| `#*/var`                             | a specific variable across all spaces      |
+| `#*/*`                               | all spaces                                 |
 | `$var`                               | a specific update function                 |
 | `$*`                                 | all update functions                       |
 | `@perturbation/var`                  | a perturbed variable in a perturbation     |
@@ -201,12 +205,13 @@ projected items:
 | `@*/*`                               | everything perturbed by all perturbations  |
 | `%soft`                              | the set of violated soft constraints (only with `--soft-constraint-strategy=enforced`, see below) |
 
-`solver_prototype` projects onto `*/*`, `$*`, and `@*/*` by default. Don't forget to escape `$` when running from
-`bash`.
+`solver_prototype` projects onto `*/*`, `#*/*`, `$*`, and `@*/*` by default. Don't forget to escape `$` and `#` when
+running from `bash`.
 
 **Spaces.** The bound states of a space are not ordinary states: `*/*` and `*/var` skip them, and `state/*` or
-`state/var` cannot name them. Spaces themselves cannot be projected for now, so solutions that differ only in their spaces are
-reported once, including networks that differ only in the update function values those spaces force.
+`state/var` cannot name them. Spaces are projected with the `#` items instead, which block the space literal (`0`, `1`, or `*`)
+of each projected variable. Without them, solutions that differ only in their spaces are reported once, *including
+networks that differ only in the update function values those spaces force*.
 
 **Unconstrained values.** A state variable, an inferred perturbation value, or a candidate that no constraint uses is
 unconstrained: it is printed as `0` (or `unperturbed`), and projecting onto it enumerates all its values. For example,

@@ -128,12 +128,14 @@ struct Arguments {
     /// Items in which enumerated solutions must differ (repeatable; see README for details):
     ///   - states: `*/*` all, `state/*` one state, `*/var` one variable in all states,
     ///     `state/var` one variable in one state
+    ///   - spaces: `#*/*` all, `#space/*` one space, `#*/var` one variable in all spaces,
+    ///     `#space/var` one variable in one space (its literal `0`, `1`, or `*`)
     ///   - functions: `$*` all, `$var` the update function of `var`
     ///   - perturbations: `@*/*` all, `@p/*` all of perturbation `p`, `@p/var` variable `var`
     ///     in `p`, `@p/r->t` regulation `r -> t` in `p`
     ///   - soft constraints: `%soft` maximal sets of satisfied soft constraints (requires
     ///     `--soft-constraint-strategy=enforced`)
-    #[clap(long, verbatim_doc_comment, value_parser = parse_blocking_atom, default_values = ["*/*", "$*", "@*/*"])]
+    #[clap(long, verbatim_doc_comment, value_parser = parse_blocking_atom, default_values = ["*/*", "#*/*", "$*", "@*/*"])]
     projection: Vec<BlockingAtom>,
 
     /// Which points of the update functions are blocked during enumeration (for `$` projections).
