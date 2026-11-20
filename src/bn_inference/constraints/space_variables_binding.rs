@@ -35,6 +35,16 @@ impl SpaceVariablesBinding {
             allowed_values,
         }
     }
+
+    /// The name of the bound space.
+    pub fn space(&self) -> &str {
+        &self.space
+    }
+
+    /// The allowed literals of each bound variable.
+    pub fn allowed_values(&self) -> &BTreeMap<VariableId, BTreeSet<SpaceLiteral>> {
+        &self.allowed_values
+    }
 }
 
 impl SimpleInferenceConstraint for SpaceVariablesBinding {

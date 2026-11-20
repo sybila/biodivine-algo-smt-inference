@@ -1,7 +1,7 @@
 use super::{Encoder, PerturbationEncoder, PerturbationSymbol, ProblemEncoder, SidecarChecks};
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{
-    AllFixedPoints, RegulatorIsEssential, RegulatorIsMonotone, SpaceIsTrapSpace, ValueComparison,
+    AllFixedPoints, RegulatorIsEssential, RegulatorIsMonotone, SpaceIsTrapSpace,
 };
 use crate::bn_inference::{
     BlockingAtom, EnumerationOptions, InferenceProblem, PerturbationMode, PerturbationValue,
@@ -19,7 +19,6 @@ use crate::smt_solver::{FunctionData, FunctionDataRegistry, SoftConstraintStrate
 
 use anyhow::bail;
 use biodivine_lib_param_bn::VariableId;
-use log::info;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use z3::ast::{Bool, Int};
@@ -96,7 +95,8 @@ impl ProblemEncoder {
     /// monotonicity extensions. Does not construct a [`Solver`].
     ///
     /// If `propagate_observations` is set to `true`, the encoder will try to inline known
-    /// values of atoms that are fully determined by observations.
+    /// values of atoms that are fully determined by observations and space variable bindings
+    /// (see `propagate_observations`).
     ///
     /// The monotonicity extension is built from `monotonicity` via [`build_monotonicity_extension`].
     /// `optimize_boolean_quantifiers` is forwarded there and is only used by
@@ -139,26 +139,7 @@ impl ProblemEncoder {
         };
 
         if propagate_observations {
-            // For each state, find observations that reason about this state. In these observations,
-            // detect exact observations and use those to replace current free atoms with known
-            // state values. Value propagation fixes shared state atoms, so the perturbation tag
-            // is ignored.
-            for (constraint, _) in encoder.problem.constraints() {
-                let Some(constraint) = constraint.downcast_ref::<ValueComparison>() else {
-                    continue;
-                };
-                let Some((state, var, value)) = constraint.as_assignment() else {
-                    continue;
-                };
-
-                let atoms = encoder
-                    .state_atoms
-                    .get_mut(&state)
-                    .expect("Unreachable: State must exist.");
-                let val_const = encoder.problem[var].ast_type().new_value(value);
-                atoms.insert(var, val_const);
-                info!("Propagated value of `{var:?}` in state `{state}` to `{value}.");
-            }
+            encoder.propagate_observations();
         }
 
         // Declare the uninterpreted update functions with their domains. Their monotone

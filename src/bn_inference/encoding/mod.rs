@@ -9,6 +9,8 @@ use z3::ast::Bool;
 
 /// Implementation of [`FreshStatesEncoder`].
 mod fresh_states_encoder;
+/// Implementation of [`ProblemEncoder`] responsible for inlining values fixed by observations.
+mod observation_propagation;
 /// Implementation of [`PerturbationEncoder`].
 mod perturbation_encoder;
 /// Implementation of [`ProblemEncoder`] responsible for decoding inferred SMT models.

@@ -9,8 +9,8 @@ use crate::bn_inference::integration_tests::{
     problem_from_aeon,
 };
 use crate::bn_inference::{
-    BlockingAtom, InferenceProblem, PerturbationEntry, PerturbationMode, PerturbationValue,
-    PerturbedElement, ProblemEncoder, SpaceLiteral,
+    BlockingAtom, Encoder, InferenceProblem, PerturbationEntry, PerturbationMode,
+    PerturbationValue, PerturbedElement, ProblemEncoder, SpaceLiteral,
 };
 use crate::smt_solver::Solver;
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
@@ -201,6 +201,49 @@ fn space_variables_binding_restricts_the_allowed_values() -> Result<(), anyhow::
     assert_eq!(literals[&a], Some(One));
     assert_eq!(literals[&b], Some(Any));
     assert!(matches!(literals[&c], Some(Zero | One)));
+    Ok(())
+}
+
+/// Test that value propagation turns the atoms a binding fixes into constants: `a` in `{1}`
+/// fixes both bounds, `b` in `{0, *}` fixes `low`, and `c` in `{0, 1}` makes both bounds one atom.
+/// Without propagation, all bounds stay symbolic.
+#[test]
+fn bindings_propagate_bound_values() -> Result<(), anyhow::Error> {
+    for propagate in [true, false] {
+        let mut problem = mk_problem_with_space("a -?? a\nb -?? b\nc -?? c\n")?;
+        let [a, b, c] = ["a", "b", "c"].map(|name| problem.find_variable(name).expect("exists"));
+        let allowed_values = BTreeMap::from([
+            (a, BTreeSet::from([One])),
+            (b, BTreeSet::from([Zero, Any])),
+            (c, BTreeSet::from([Zero, One])),
+        ]);
+        problem.assert_constraint(SpaceVariablesBinding::new("ts", allowed_values))?;
+
+        let encoding = MonotonicityEncoding::InstantiatedEager;
+        let encoder = ProblemEncoder::prepare(problem, propagate, encoding, true)?;
+
+        let bounds = |var| {
+            let low = encoder.state_atom("ts__low", var).clone();
+            let high = encoder.state_atom("ts__high", var).clone();
+            (low, high)
+        };
+        let values = |var| {
+            let (low, high) = bounds(var);
+            (low.as_value(), high.as_value())
+        };
+
+        if propagate {
+            assert_eq!(values(a), (Some(1), Some(1)));
+            assert_eq!(values(b), (Some(0), None));
+            assert_eq!(values(c), (None, None));
+            let (low, high) = bounds(c);
+            assert_eq!(low, high);
+        } else {
+            for var in [a, b, c] {
+                assert_eq!(values(var), (None, None));
+            }
+        }
+    }
     Ok(())
 }
 

@@ -75,7 +75,8 @@ struct Arguments {
     #[clap(long, default_value = "true")]
     boolean_quantifier_optimization: Option<bool>,
 
-    /// Automatically propagates exact state observations, simplifying the SMT query
+    /// Automatically propagates exact state observations and the space bounds fixed by trap-space
+    /// bindings, simplifying the SMT query
     #[clap(long, default_value = "true")]
     propagate_observations: Option<bool>,
 
