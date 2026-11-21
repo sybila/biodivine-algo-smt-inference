@@ -6,6 +6,7 @@ use anyhow::bail;
 use either::Either;
 use log::{debug, info, trace};
 use num_rational::BigRational;
+use std::time::Instant;
 use z3::ast::{Bool, Dynamic};
 use z3::{Model, SatResult, Symbol};
 
@@ -70,7 +71,7 @@ impl Solver {
             extensions.len()
         );
         let names = extensions.iter().map(|it| it.name()).collect::<Vec<_>>();
-        debug!("Solver extensions: {names:?}");
+        debug!("Solver extensions: {names:?}.");
 
         // Phase 2: Initialize all extensions in the order in which they are registered.
         for e in &mut extensions {
@@ -111,7 +112,7 @@ impl Solver {
         }
 
         extension.on_load(&self.inner)?;
-        debug!("Attached enumeration extension: {}", extension.name());
+        debug!("Attached enumeration extension `{}`.", extension.name());
         self.enumeration = Some(extension);
         Ok(())
     }
@@ -379,7 +380,9 @@ impl Solver {
         // the loop, because the extensions remain borrowed while iterating.
         let mut hard_to_add = Vec::new();
         let mut soft_to_add = Vec::new();
+        let mut source = "";
         for extension in self.extensions_mut() {
+            source = extension.name();
             // Phase 1: Check and enforce hard constraints.
             hard_to_add = extension.pre_check()?;
             if !hard_to_add.is_empty() {
@@ -395,7 +398,7 @@ impl Solver {
 
         if !hard_to_add.is_empty() {
             info!(
-                "Pre-check introduced {} assertion(s). Restarting pre-check after adding them.",
+                "Pre-check of `{source}` introduced {} assertion(s); repeating the pre-check.",
                 hard_to_add.len()
             );
             for formula in hard_to_add {
@@ -406,7 +409,7 @@ impl Solver {
 
         if !soft_to_add.is_empty() {
             info!(
-                "Pre-check introduced {} soft assertion(s). Restarting pre-check after adding them.",
+                "Pre-check of `{source}` introduced {} soft assertion(s); repeating the pre-check.",
                 soft_to_add.len()
             );
             for (formula, class, weight) in soft_to_add {
@@ -435,7 +438,9 @@ impl Solver {
         // the loop, because the extensions remain borrowed while iterating.
         let mut hard_to_add = Vec::new();
         let mut soft_to_add = Vec::new();
+        let mut source = "";
         for extension in self.extensions_mut() {
+            source = extension.name();
             // Phase 1: Check and enforce hard constraints.
             hard_to_add = extension.post_check(model)?;
             if !hard_to_add.is_empty() {
@@ -451,7 +456,7 @@ impl Solver {
 
         if !hard_to_add.is_empty() {
             info!(
-                "Result is spurious. Generated {} additional assertion(s) in post-check. Total hard/soft stored: {}/{}.",
+                "Post-check of `{source}` introduced {} assertion(s); the model is spurious. Hard/soft assertions stored: {}/{}.",
                 hard_to_add.len(),
                 self.hard_constraints.len(),
                 self.soft_constraints.len()
@@ -464,7 +469,7 @@ impl Solver {
 
         if !soft_to_add.is_empty() {
             info!(
-                "Result is spurious. Generated {} additional soft assertion(s) in post-check. Total hard/soft stored: {}/{}.",
+                "Post-check of `{source}` introduced {} soft assertion(s); the model is spurious. Hard/soft assertions stored: {}/{}.",
                 soft_to_add.len(),
                 self.hard_constraints.len(),
                 self.soft_constraints.len()
@@ -505,7 +510,7 @@ impl Solver {
             && enumeration.limit_reached()
         {
             info!(
-                "Enumeration limit reached after {} solution(s). Skipping check.",
+                "Enumeration: the limit was reached after {} solution(s); skipping the check.",
                 enumeration.solutions_found()
             );
             return Ok(None);
@@ -517,14 +522,17 @@ impl Solver {
             while !self.pre_check()? {}
 
             // Phase 2: Actually call the solver to get a SAT/UNSAT result and a model.
+            let start = Instant::now();
+            info!("Calling the Z3 solver...");
             let sat_result = match self.inner.as_ref() {
                 Either::Left(solver) => solver.check(),
                 Either::Right(solver) => solver.check(&[]),
             };
+            let elapsed = start.elapsed();
 
             let model = match sat_result {
                 SatResult::Unsat => {
-                    info!("Z3 returned `UNSAT`. Terminating as UNSAT.");
+                    info!("Z3 returned `UNSAT` in {elapsed:?}. Terminating as UNSAT.");
                     return Ok(None);
                 }
                 SatResult::Unknown => {
@@ -534,17 +542,17 @@ impl Solver {
                     };
                     match reason {
                         Some(reason) => {
-                            info!("Z3 returned `UNKNOWN`: {reason}");
+                            info!("Z3 returned `UNKNOWN` in {elapsed:?}: {reason}.");
                             bail!("Z3 returned UNKNOWN: {reason}");
                         }
                         None => {
-                            info!("Z3 returned `UNKNOWN`.");
+                            info!("Z3 returned `UNKNOWN` in {elapsed:?}.");
                             bail!("Z3 returned UNKNOWN");
                         }
                     }
                 }
                 SatResult::Sat => {
-                    info!("Z3 returned `Sat`. Proceeding to post-check.");
+                    info!("Z3 returned `SAT` in {elapsed:?}. Proceeding to post-check.");
                     match self.inner.as_ref() {
                         Either::Left(solver) => solver.get_model(),
                         Either::Right(solver) => solver.get_model(),
@@ -557,7 +565,7 @@ impl Solver {
             // are introduced, we want to re-run pre-check and solving.
             if self.post_check(&model)? {
                 info!(
-                    "Post-check passed. The model is verified. Hard/soft stored: {}/{}.",
+                    "Post-check passed; the model is verified. Hard/soft assertions stored: {}/{}.",
                     self.hard_constraints.len(),
                     self.soft_constraints.len()
                 );
@@ -607,9 +615,9 @@ impl Solver {
             .expect("Correctness violation: Enumeration extension must be attached.");
         let found = enumeration.solutions_found();
         if enumeration.limit_reached() {
-            info!("Enumeration stopped at the limit after {found} solution(s).");
+            info!("Enumeration: stopped at the limit after {found} solution(s).");
         } else {
-            info!("Enumeration exhausted all {found} solution(s).");
+            info!("Enumeration: exhausted all {found} solution(s).");
         }
         Ok(found)
     }

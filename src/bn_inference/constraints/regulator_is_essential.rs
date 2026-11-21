@@ -113,12 +113,18 @@ impl RegulatorIsEssential {
         let high = TypedAst::from_fn_update(expression, &args);
 
         Ok(SidecarQuery::holds_if_sat(
-            format!(
-                "fully specified: regulator `{}` is essential in `{}`",
-                self.regulator, expression
-            ),
+            format!("fully specified: {}", self.describe(&encoder.problem)),
             low.eq(&high)?.not(),
         ))
+    }
+
+    /// A description for logs: "regulator `a` is essential in the update function of `b`", with
+    /// variable names.
+    fn describe(&self, problem: &InferenceProblem) -> String {
+        format!(
+            "regulator `{}` is essential in the update function of `{}`",
+            problem[self.regulator].name, problem[self.target].name
+        )
     }
 
     /// Declare domains for this constraint's auxiliary `Int` atoms. Assumes an uninterpreted
@@ -131,10 +137,7 @@ impl RegulatorIsEssential {
         encoder: &ProblemEncoder,
         bounded_int_ext: &mut BoundedIntExtension,
     ) -> Result<(), anyhow::Error> {
-        info!(
-            "Configuring: regulator `{:?}` is essential in target `{:?}`.",
-            self.regulator, self.target
-        );
+        info!("Configuring: {}.", self.describe(&encoder.problem));
         let target_data = &encoder.problem[self.target];
 
         for (i, reg) in target_data.regulators_iter().enumerate() {

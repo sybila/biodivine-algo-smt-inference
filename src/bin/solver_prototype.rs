@@ -235,7 +235,7 @@ fn report_solution(
                 info!("Inferred Boolean network exported to {output_path}.");
             }
             Err(err) => {
-                error!("Unable to decode Boolean network. {err}");
+                error!("Unable to decode the Boolean network: {err}.");
             }
         }
     }
@@ -435,7 +435,7 @@ fn print_soft_constraints(
         if !is_satisfied {
             data.violated_constraints += 1;
             data.violated += &constraint.weight;
-            debug!("Violated: `{constraint:?}`");
+            debug!("Violated: `{constraint:?}`.");
         }
     }
 
@@ -546,12 +546,12 @@ fn main() -> Result<(), anyhow::Error> {
     let psbn = BooleanNetwork::try_from(model_string.as_str()).map_err(anyhow::Error::msg)?;
     let psbn = Rc::new(psbn.name_implicit_parameters());
 
-    info!("Loading observations and collecting fixed-point specification...");
+    info!("Reading the annotations of the model...");
 
     let annotations = ModelAnnotation::from_model_string(&model_string);
 
     info!(
-        "Building solver using `{}` soft constraint strategy and `{}` monotonicity encoding..",
+        "Building solver using `{}` soft constraint strategy and `{}` monotonicity encoding...",
         args.soft_constraint_strategy, args.solver
     );
 
@@ -674,7 +674,10 @@ fn main() -> Result<(), anyhow::Error> {
     info!("Checking for solution...");
 
     let sat = if args.solutions > 1 {
-        info!("Enumeration projection: {:?}", args.projection);
+        info!(
+            "Solution enumeration is on: using projection {:?}.",
+            args.projection
+        );
         let found = solver.check_enumerate(|solver, model, index| {
             info!("Found valid solution {index}.");
             report_solution(&encoder, solver, model, &psbn, &args, Some(index))?;

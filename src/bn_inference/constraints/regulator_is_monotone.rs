@@ -96,12 +96,23 @@ impl RegulatorIsMonotone {
             low.lt(&high)
         }?;
         Ok(SidecarQuery::holds_if_unsat(
-            format!(
-                "fully specified: regulator `{}` is monotone (is_positive={}) in `{}`",
-                self.regulator, self.is_positive, expression
-            ),
+            format!("fully specified: {}", self.describe(&encoder.problem)),
             assertion,
         ))
+    }
+
+    /// A description for logs: "regulator `a` is monotone (positive) in the update function of
+    /// `b`", with variable names.
+    fn describe(&self, problem: &InferenceProblem) -> String {
+        let sign = if self.is_positive {
+            "positive"
+        } else {
+            "negative"
+        };
+        format!(
+            "regulator `{}` is monotone ({sign}) in the update function of `{}`",
+            problem[self.regulator].name, problem[self.target].name
+        )
     }
 
     /// Mark the regulator as a monotone argument of the target's update function in
@@ -114,10 +125,7 @@ impl RegulatorIsMonotone {
         encoder: &ProblemEncoder,
         function_data: &mut FunctionDataRegistry,
     ) -> Result<(), anyhow::Error> {
-        info!(
-            "Configuring: regulator `{:?}` is monotone (is_positive={}) in target `{:?}`.",
-            self.regulator, self.is_positive, self.target
-        );
+        info!("Configuring: {}.", self.describe(&encoder.problem));
         let argument_index = encoder.problem[self.target]
             .regulator_index(self.regulator)
             .unwrap_or_else(|| unreachable!()); // Must fail during validation.

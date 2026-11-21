@@ -1,6 +1,7 @@
 use super::TrapSpaceExtension;
 use crate::smt_solver::extensions::silence_quantified_optimization_warning;
 use crate::smt_solver::{FunctionDataRegistry, SolverExtension};
+use log::info;
 use std::rc::Rc;
 use z3::ast::Bool;
 
@@ -47,6 +48,10 @@ impl SolverExtension for QuantifiedTrapSpaces {
                 }
             }
         }
+        info!(
+            "Trap spaces: {} quantified specification(s) asserted.",
+            formulas.len()
+        );
         Ok(formulas)
     }
 }

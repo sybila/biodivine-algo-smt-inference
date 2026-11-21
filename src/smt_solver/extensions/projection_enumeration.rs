@@ -271,6 +271,10 @@ impl ProjectionEnumeration {
                 }
             }
         }
+        info!(
+            "Enumeration: created a blocking clause with {} disjunct(s).",
+            disjuncts.len()
+        );
         Ok((Bool::or(&Vec::from_iter(disjuncts)), block_applications))
     }
 
@@ -417,7 +421,7 @@ impl SolverExtension for ProjectionEnumeration {
     /// costs.
     fn post_check(&mut self, model: &Model) -> anyhow::Result<Vec<Bool>> {
         if self.optimal_only && self.is_worse_than_optimal(model) {
-            info!("The next solution is not optimal; no optimal solution remains.");
+            info!("Enumeration: the next solution is not optimal; no optimal solution remains.");
             return Ok(vec![Bool::from_bool(false)]);
         }
         Ok(Vec::new())

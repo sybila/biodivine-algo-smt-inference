@@ -34,6 +34,10 @@ use z3::ast::{Ast, Bool};
 /// The `up` / `down` variants are used rather than the specifications themselves because the
 /// monotonicity extension only ensures monotonicity between applications, and the decoding relies
 /// on the variants.
+///
+// TODO: The trap-space conditions of fully specified update functions are currently asserted separately
+//       as quantified formulas (in `SpaceIsTrapSpace`). We should formally prove that combining them
+//       with the instantiation lemmas asserted by this extension is correct.
 pub struct InstantiatedEagerTrapSpaces {
     function_data: Rc<FunctionDataRegistry>,
     /// Applications whose specification lemmas were already asserted, per function.
@@ -192,10 +196,12 @@ impl SolverExtension for InstantiatedEagerTrapSpaces {
                     lemmas.extend(assertions);
                 }
             }
-            info!(
-                "Trap spaces: {consistency_lemmas} consistency lemma(s) generated, as {} assertion(s).",
-                lemmas.len()
-            );
+            if consistency_lemmas > 0 {
+                info!(
+                    "Trap spaces: {consistency_lemmas} consistency lemma(s) generated, as {} assertion(s).",
+                    lemmas.len()
+                );
+            }
         }
 
         // Generate specification lemmas for the new applications (since the last pre-check).

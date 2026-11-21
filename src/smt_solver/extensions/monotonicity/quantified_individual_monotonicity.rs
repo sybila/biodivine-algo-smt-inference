@@ -2,6 +2,7 @@ use super::{Monotonicity, MonotonicityExtension};
 use crate::smt_solver::extensions::silence_quantified_optimization_warning;
 use crate::smt_solver::utils::{AstType, MapDynAst, TypedAst, extract_function_type_signature};
 use crate::smt_solver::{FunctionData, FunctionDataRegistry, SolverExtension};
+use log::info;
 use std::rc::Rc;
 use z3::FuncDecl;
 use z3::ast::{Bool, forall_const};
@@ -151,6 +152,10 @@ impl SolverExtension for QuantifiedIndividualMonotonicity {
                 constraint,
             )?);
         }
+        info!(
+            "Monotonicity: {} quantified formula(s) asserted.",
+            formulas.len()
+        );
         Ok(formulas)
     }
 }

@@ -83,6 +83,12 @@ impl SpaceIsTrapSpace {
     /// # Panics
     ///
     /// The update function of `variable` must be fully specified, and every atom `Bool`.
+    ///
+    // TODO: Under the instantiated encodings, this quantified formula is asserted next to the
+    //       instantiation lemmas of the monotonicity and trap-space extensions (which only see
+    //       applications of uninterpreted functions). We should formally prove that this combination
+    //       is correct (this should hold because the quantified formula has no function symbols, but
+    //       the shared atoms may require some reasoning).
     fn mk_fully_specified_condition(
         &self,
         encoder: &dyn Encoder,
@@ -152,7 +158,7 @@ impl InferenceConstraint for SpaceIsTrapSpace {
     /// nothing here**: their specifications are enforced by a trap-space extension.
     fn assert_self(&self, encoder: &dyn Encoder, solver: &mut Solver) -> Result<(), anyhow::Error> {
         info!(
-            "Asserting: space `{}` is not empty. Trap space condition will be handled by the solver extension.",
+            "Asserting: space `{}` is not empty (the trap-space specification itself will be enforced by the solver extensions).",
             self.space
         );
 
@@ -168,11 +174,13 @@ impl InferenceConstraint for SpaceIsTrapSpace {
 
             // A fully specified update has no function symbol to attach a specification to, so
             // its condition is asserted directly: a propositional formula over the space atoms,
-            // quantified over the inputs.
+            // quantified over the inputs. This is also done under the instantiated encodings (see
+            // the TODO below on `mk_fully_specified_condition`).
             if let UpdateFunctionDefinition::FullySpecified(_) = encoder.update_function(variable) {
                 info!(
-                    "Asserting: fully specified update function `{}` is trapping in the space `{}`.",
-                    variable, self.space
+                    "Asserting: the fully specified update function of `{}` is trapped in space `{}`.",
+                    encoder.problem()[variable].name,
+                    self.space
                 );
                 conjuncts.push(self.mk_fully_specified_condition(encoder, input, variable));
             }

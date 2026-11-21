@@ -131,8 +131,7 @@ pub fn generate_broken_monotonicity_lemmas(
                         for low_app in low_applications {
                             for high_app in high_applications {
                                 debug!(
-                                    "Asserting: Monotonicity lemma for {} and {}.",
-                                    high_app, low_app
+                                    "Monotonicity: generating a lemma for `{high_app}` and `{low_app}`."
                                 );
                                 let lemma = mk_monotonicity_lemma(fn_data, high_app, low_app)
                                     .expect("Unreachable: The lemma must exist if it is violated.");

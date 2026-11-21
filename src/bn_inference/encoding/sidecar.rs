@@ -38,7 +38,7 @@ impl SidecarQuery {
     /// Returns `Ok(true)` if the property holds, `Ok(false)` if it does not, and `Err`
     /// if Z3 returns [`SatResult::Unknown`].
     pub(crate) fn check(&self) -> Result<bool, anyhow::Error> {
-        info!("Checking sidecar: {}.", self.description);
+        info!("Sidecar: checking {}.", self.description);
 
         // Run the query in a quiet segment to avoid spamming the log with Z3's verbose output.
         let quiet_segment = QuietSegment::begin();
@@ -53,7 +53,7 @@ impl SidecarQuery {
                 anyhow::bail!("Sidecar query `{}` returned UNKNOWN.", self.description)
             }
             _ => {
-                info!("Sidecar mismatch: {}.", self.description);
+                info!("Sidecar: does not hold: {}.", self.description);
                 Ok(false)
             }
         }

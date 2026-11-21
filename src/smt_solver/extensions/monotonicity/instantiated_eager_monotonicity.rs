@@ -5,7 +5,7 @@ use crate::smt_solver::utils::{TypedAst, extract_function_applications};
 use crate::smt_solver::{FunctionData, FunctionDataRegistry, SolverExtension};
 
 use linked_hash_set::LinkedHashSet;
-use log::debug;
+use log::{debug, info};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use z3::ast::{Ast, Bool};
@@ -60,15 +60,11 @@ impl InstantiatedEagerMonotonicity {
 
         for new_app in new_occurrences {
             for other_app in known_before.iter().chain(seen_new.iter().copied()) {
-                debug!(
-                    "Asserting: Monotonicity lemma for {} and {}.",
-                    new_app, other_app
-                );
-                if let Some(lemma) = mk_monotonicity_lemma(fn_info, new_app, other_app) {
-                    new_lemmas.push(lemma);
-                }
-                if let Some(lemma) = mk_monotonicity_lemma(fn_info, other_app, new_app) {
-                    new_lemmas.push(lemma);
+                for (first, second) in [(new_app, other_app), (other_app, new_app)] {
+                    if let Some(lemma) = mk_monotonicity_lemma(fn_info, first, second) {
+                        debug!("Monotonicity: generating alemma for `{first}` and `{second}`.");
+                        new_lemmas.push(lemma);
+                    }
                 }
             }
             seen_new.push(new_app);
@@ -153,6 +149,9 @@ impl SolverExtension for InstantiatedEagerMonotonicity {
                 .extend(new_occurrences);
         }
 
+        if !lemmas.is_empty() {
+            info!("Monotonicity: {} lemma(s) generated.", lemmas.len());
+        }
         Ok(lemmas)
     }
 }

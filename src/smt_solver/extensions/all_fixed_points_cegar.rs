@@ -271,7 +271,7 @@ impl AllFixedPointsCegarExtension {
                 continue;
             }
             info!(
-                "CEGAR round {}: `{}` has {} new counterexample(s).",
+                "CEGAR: round {}, `{}` has {} new fixed-point counterexample(s).",
                 self.candidates_checked,
                 property.label,
                 counterexamples.len()

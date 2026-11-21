@@ -3,7 +3,7 @@ use crate::bn_inference::SpaceLiteral;
 use crate::bn_inference::constraints::{SpaceVariablesBinding, ValueComparison};
 use crate::smt_solver::utils::TypedAst;
 use biodivine_lib_param_bn::VariableId;
-use log::info;
+use log::{debug, info};
 
 impl ProblemEncoder {
     /// Go through the inference constraints, find those that fix value of some state atom, and
@@ -35,11 +35,19 @@ impl ProblemEncoder {
             }
         }
 
+        let mut propagated_values = 0;
         for (state, var, value) in values {
-            self.propagate_state_value(&state, var, value);
+            propagated_values += usize::from(self.propagate_state_value(&state, var, value));
         }
+        let mut propagated_equivalences = 0;
         for (state_a, state_b, var) in equivalences {
-            self.propagate_state_value_equivalence(&state_a, &state_b, var);
+            propagated_equivalences +=
+                usize::from(self.propagate_state_value_equivalence(&state_a, &state_b, var));
+        }
+        if propagated_values + propagated_equivalences > 0 {
+            info!(
+                "Propagated {propagated_values} value(s) and {propagated_equivalences} equivalence(s) of state atoms."
+            );
         }
     }
 
@@ -94,33 +102,37 @@ impl ProblemEncoder {
     }
 
     /// Replace the atom of `variable` in `state` by the constant `value`, unless it is already a
-    /// constant.
-    fn propagate_state_value(&mut self, state: &str, variable: VariableId, value: u32) {
+    /// constant. Returns whether the atom was replaced.
+    fn propagate_state_value(&mut self, state: &str, variable: VariableId, value: u32) -> bool {
         let atom = self.state_atom_mut(state, variable);
         if atom.as_value().is_some() {
-            return;
+            return false;
         }
         *atom = atom.ast_type().new_value(value);
-        info!("Propagated value of `{variable:?}` in state `{state}` to `{value}`.");
+        let name = &self.problem[variable].name;
+        debug!("Propagated value of `{name}` in state `{state}` to `{value}`.");
+        true
     }
 
     /// Make the atoms of `variable` in two states equal: if one is a constant, the other becomes
     /// the same constant, if neither is, the atom in `state_b` becomes the one in `state_a`. Two
-    /// constants are kept.
+    /// constants are kept. Returns whether an atom was replaced.
     fn propagate_state_value_equivalence(
         &mut self,
         state_a: &str,
         state_b: &str,
         variable: VariableId,
-    ) {
+    ) -> bool {
         let atom_a = self.state_atom_mut(state_a, variable).clone();
         let atom_b = self.state_atom_mut(state_b, variable).clone();
         match (atom_a.as_value(), atom_b.as_value()) {
-            (Some(_), Some(_)) => return,
+            (Some(_), Some(_)) => return false,
             (None, Some(_)) => *self.state_atom_mut(state_a, variable) = atom_b,
             (Some(_), None) | (None, None) => *self.state_atom_mut(state_b, variable) = atom_a,
         }
-        info!("Propagated equivalence of `{variable:?}` in states `{state_a}` and `{state_b}`.");
+        let name = &self.problem[variable].name;
+        debug!("Propagated equivalence of `{name}` in states `{state_a}` and `{state_b}`.");
+        true
     }
 
     /// The atom of `variable` in `state`, for replacement.
