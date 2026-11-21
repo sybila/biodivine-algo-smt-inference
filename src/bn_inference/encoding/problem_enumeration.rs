@@ -24,7 +24,7 @@ impl ProblemEncoder {
         }
 
         // Some atoms can "overlap" (e.g., `*/*` and `x/*`). The repeated terms are harmless,
-        // because the blocking clause keeps each literal once.
+        // because the blocking clause keeps each disjunct once.
         let mut terms = Vec::new();
         for atom in BTreeSet::from_iter(&options.projection) {
             match atom {

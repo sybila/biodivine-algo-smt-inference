@@ -1,8 +1,10 @@
 //! Enumeration of solutions that differ in a *projection*: a list of [`ProjectionTerm`]s.
 //!
 //! After every solution, [`ProjectionEnumeration`] asserts a *blocking clause* (*block* for
-//! short): a disjunction of literals, each saying that a later solution differs from this one in
-//! a projected term (e.g., `x != 1`). So later solutions differ in at least one projected term.
+//! short): a disjunction, each disjunct saying that a later solution differs from this one in a
+//! projected term (e.g., `x != 1`). So later solutions differ in at least one projected term. The
+//! disjuncts are literals, except for `%soft`, whose disjuncts are the violated soft constraints
+//! themselves (formulas).
 //!
 //! Constants are blocked by their values. Uninterpreted functions are blocked point-based:
 //! `f(p) != v` for the points `p` of the collected applications of `f` (see
@@ -233,43 +235,43 @@ impl ProjectionEnumeration {
     }
 
     /// Build the blocking clause of `model`, together with the function applications it
-    /// introduces. Each literal says that a later solution differs from `model` in one item.
+    /// introduces. Each disjunct says that a later solution differs from `model` in one item.
     fn mk_blocking_clause(&self, model: &Model) -> anyhow::Result<(Bool, Vec<TypedAst>)> {
-        // Some terms can repeat (e.g., overlapping projections), so keep each literal once.
-        let mut literals = LinkedHashSet::new();
+        // Some terms can repeat (e.g., overlapping projections), so keep each disjunct once.
+        let mut disjuncts = LinkedHashSet::new();
         let mut block_applications = Vec::new();
         for term in &self.terms {
             match term {
                 ProjectionTerm::Value(term) => {
-                    literals.insert(mk_value_eq(term, model)?.not());
+                    disjuncts.insert(mk_value_eq(term, model)?.not());
                 }
                 ProjectionTerm::Guarded { selector, value } => {
                     if !model_eval_bool(selector, model) {
-                        literals.insert(selector.clone());
+                        disjuncts.insert(selector.clone());
                         continue;
                     }
-                    literals.insert(selector.not());
+                    disjuncts.insert(selector.not());
                     if let Some(value) = value {
-                        literals.insert(mk_value_eq(value, model)?.not());
+                        disjuncts.insert(mk_value_eq(value, model)?.not());
                     }
                 }
                 ProjectionTerm::MaximalSoftConstraints => {
                     // Satisfy some soft constraint that `model` violates.
                     for (constraint, _, _) in &self.soft_constraints {
                         if !model_eval_bool(constraint, model) {
-                            literals.insert(constraint.clone());
+                            disjuncts.insert(constraint.clone());
                         }
                     }
                 }
                 ProjectionTerm::FunctionPoints(declaration) => {
                     for (application, output) in self.mk_function_points(declaration, model)? {
-                        literals.insert(application.eq(&output)?.not());
+                        disjuncts.insert(application.eq(&output)?.not());
                         block_applications.push(application);
                     }
                 }
             }
         }
-        Ok((Bool::or(&Vec::from_iter(literals)), block_applications))
+        Ok((Bool::or(&Vec::from_iter(disjuncts)), block_applications))
     }
 
     /// The cost of `model` per priority class: the total weight of the violated soft

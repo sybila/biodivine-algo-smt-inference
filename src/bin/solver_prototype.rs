@@ -7,9 +7,13 @@ use biodivine_algo_smt_inference::smt_solver::extensions::all_fixed_points_cegar
 };
 use biodivine_algo_smt_inference::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use biodivine_algo_smt_inference::smt_solver::extensions::projection_enumeration::PointBlockingStrategy;
-use biodivine_algo_smt_inference::smt_solver::extensions::trap_spaces::InstantiatedLazyTrapSpaces;
+use biodivine_algo_smt_inference::smt_solver::extensions::trap_spaces::{
+    InstantiatedEagerTrapSpaces, InstantiatedLazyTrapSpaces,
+};
 use biodivine_algo_smt_inference::smt_solver::utils::{IntFunction, model_eval_bool};
-use biodivine_algo_smt_inference::smt_solver::{SoftConstraintStrategy, Solver};
+use biodivine_algo_smt_inference::smt_solver::{
+    DEFAULT_CNF_EXPANSION_CUTOFF, SoftConstraintStrategy, Solver,
+};
 use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation, VariableId};
 use clap::Parser;
 use clap::builder::PossibleValuesParser;
@@ -85,6 +89,13 @@ struct Arguments {
     /// once its other trap-space lemmas hold. Currently enabled by default.
     #[clap(long, default_value = "true")]
     defer_lazy_consistency_lemmas: Option<bool>,
+
+    /// When solving a problem involving trap space constraints with an `instantiated-*` strategy,
+    /// a consistency lemma between two trap spaces whose CNF has at most this many clauses is
+    /// asserted as that CNF, a larger one as a single disjunction (`0`: always a single
+    /// disjunction).
+    #[clap(long, default_value_t = DEFAULT_CNF_EXPANSION_CUTOFF)]
+    cnf_expansion_cutoff: u64,
 
     /// If set to `true`, the solver will print the inferred update functions for all variables.
     #[clap(long, default_value = "false")]
@@ -589,9 +600,13 @@ fn main() -> Result<(), anyhow::Error> {
     if let Some(all_fixed_points) = solver.find_extension_mut::<AllFixedPointsCegarExtension>() {
         all_fixed_points.set_max_cex_per_prop_per_round(args.cegar_max_cex_per_prop_per_round);
     }
+    if let Some(trap_spaces) = solver.find_extension_mut::<InstantiatedEagerTrapSpaces>() {
+        trap_spaces.set_cnf_expansion_cutoff(args.cnf_expansion_cutoff);
+    }
     if let Some(trap_spaces) = solver.find_extension_mut::<InstantiatedLazyTrapSpaces>() {
         trap_spaces
             .set_defer_consistency_lemmas(args.defer_lazy_consistency_lemmas.unwrap_or(true));
+        trap_spaces.set_cnf_expansion_cutoff(args.cnf_expansion_cutoff);
     }
 
     let encoder = Rc::new(encoder);

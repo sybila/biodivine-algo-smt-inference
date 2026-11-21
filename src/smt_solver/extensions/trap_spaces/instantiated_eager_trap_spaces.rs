@@ -1,7 +1,10 @@
 use super::TrapSpaceExtension;
 use crate::smt_solver::extensions::FunctionName;
 use crate::smt_solver::utils::extract_function_applications;
-use crate::smt_solver::{FunctionData, FunctionDataRegistry, MonotoneFnSpec, SolverExtension};
+use crate::smt_solver::{
+    DEFAULT_CNF_EXPANSION_CUTOFF, FunctionData, FunctionDataRegistry, MonotoneFnSpec,
+    SolverExtension,
+};
 use linked_hash_set::LinkedHashSet;
 use log::info;
 use std::collections::BTreeMap;
@@ -17,6 +20,8 @@ use z3::ast::{Ast, Bool};
 /// - a *consistency lemma* for every ordered pair of different specifications of one function,
 ///   the `up` variant of the first against the `down` variant of the second
 ///   ([`crate::smt_solver::FnSpec::mk_consistency_lemma`]), all asserted in the first pre-check.
+///   Each lemma is asserted as either a list of CNF clauses or as a single disjunction based on
+///   the cutoff set by [`Self::set_cnf_expansion_cutoff`].
 ///   Only these pairs can conflict: two `up` (or two `down`) variants bound the output from the
 ///   same side. Consistency lemmas are needed because specifications also constrain points that
 ///   no application mentions: they ensure that a function satisfying all specifications exists.
@@ -29,8 +34,6 @@ use z3::ast::{Ast, Bool};
 /// The `up` / `down` variants are used rather than the specifications themselves because the
 /// monotonicity extension only ensures monotonicity between applications, and the decoding relies
 /// on the variants.
-///
-// TODO: Expand small consistency lemmas to CNF, as the deprecated solver did.
 pub struct InstantiatedEagerTrapSpaces {
     function_data: Rc<FunctionDataRegistry>,
     /// Applications whose specification lemmas were already asserted, per function.
@@ -40,6 +43,9 @@ pub struct InstantiatedEagerTrapSpaces {
     /// Whether the consistency lemmas were already generated (in the first pre-check).
     /// Consistency lemmas are generated only once, because they do not depend on the applications.
     consistency_generated: bool,
+    /// The largest number of clauses for which a consistency lemma is asserted as its CNF
+    /// directly, otherwise as a single disjunction.
+    cnf_expansion_cutoff: u64,
 }
 
 impl InstantiatedEagerTrapSpaces {
@@ -49,7 +55,16 @@ impl InstantiatedEagerTrapSpaces {
             applications_processed: BTreeMap::new(),
             applications_new: BTreeMap::new(),
             consistency_generated: false,
+            cnf_expansion_cutoff: DEFAULT_CNF_EXPANSION_CUTOFF,
         }
+    }
+
+    /// A consistency lemma whose CNF has at most `cutoff` clauses is asserted as that CNF,
+    /// directly (one assertion per clause), otherwise as a single disjunction (see
+    /// [`crate::smt_solver::FnSpec::mk_consistency_assertions`]). The default is
+    /// [`DEFAULT_CNF_EXPANSION_CUTOFF`]. Must be set before the first check.
+    pub fn set_cnf_expansion_cutoff(&mut self, cutoff: u64) {
+        self.cnf_expansion_cutoff = cutoff;
     }
 
     /// The functions that have at least one specification, ordered by name.
@@ -59,8 +74,11 @@ impl InstantiatedEagerTrapSpaces {
             .filter(|function| function.has_specifications())
     }
 
-    /// The consistency lemmas of all ordered pairs of different specifications of `function`.
-    fn mk_consistency_lemmas(function: &FunctionData) -> Vec<Bool> {
+    /// The consistency lemmas for all ordered pairs of different specifications of `function`.
+    ///
+    /// Each lemma is returned as a list of its assertions. Lemmas that trivially hold (no
+    /// assertions needed) are left out.
+    fn mk_consistency_lemmas(function: &FunctionData, cnf_expansion_cutoff: u64) -> Vec<Vec<Bool>> {
         let specifications = function.specifications().collect::<Vec<_>>();
         let mut lemmas = Vec::new();
         for (i, first) in specifications.iter().enumerate() {
@@ -68,29 +86,37 @@ impl InstantiatedEagerTrapSpaces {
                 // A specification is consistent with itself if its output interval is not empty,
                 // which `SpaceIsTrapSpace` ensures (`low <= high`). Asserting it would not even be
                 // valid in general: for an empty box, the variants' boxes can still intersect.
-                if i != j
-                    && let Some(lemma) = Self::mk_consistency_lemma(first, second)
-                {
-                    lemmas.push(lemma);
+                if i != j {
+                    let lemma_assertions =
+                        Self::mk_consistency_lemma(first, second, cnf_expansion_cutoff);
+                    if !lemma_assertions.is_empty() {
+                        lemmas.push(lemma_assertions);
+                    }
                 }
             }
         }
         lemmas
     }
 
-    /// The consistency lemma of the `up` variant of `first` and the `down` variant of `second`,
-    /// or `None` if it always holds trivially: either one of the variants is trivial (its output
-    /// is unconstrained), or their input intervals cannot overlap. Both checks are syntactic, so
-    /// they mainly matter for constant (propagated) bounds.
-    fn mk_consistency_lemma(first: &MonotoneFnSpec, second: &MonotoneFnSpec) -> Option<Bool> {
+    /// The assertions for the consistency lemma between the `up` variant of `first` and the `down`
+    /// variant of `second`, or none if it always holds trivially.
+    ///
+    /// The lemma is trivially true if either one of the variants is trivial (its output is
+    /// unconstrained), or their input intervals cannot overlap. Both checks are syntactic, so they
+    /// mainly matter for constant (propagated) bounds.
+    fn mk_consistency_lemma(
+        first: &MonotoneFnSpec,
+        second: &MonotoneFnSpec,
+        cnf_expansion_cutoff: u64,
+    ) -> Vec<Bool> {
         let (up, down) = (first.up(), second.down());
         if up.has_trivial_output_interval() || down.has_trivial_output_interval() {
-            return None;
+            return Vec::new();
         }
         if !up.can_have_overlap_inputs(down) {
-            return None;
+            return Vec::new();
         }
-        Some(up.mk_consistency_lemma(down))
+        up.mk_consistency_assertions(down, cnf_expansion_cutoff)
     }
 
     /// The specification lemmas of `application` against every non-trivial variant of the
@@ -158,11 +184,16 @@ impl SolverExtension for InstantiatedEagerTrapSpaces {
         // Generate all consistency lemmas once (they do not depend on the applications).
         if !self.consistency_generated {
             self.consistency_generated = true;
+            let cutoff = self.cnf_expansion_cutoff;
+            let mut consistency_lemmas = 0;
             for function in self.specified_functions() {
-                lemmas.extend(Self::mk_consistency_lemmas(function));
+                for assertions in Self::mk_consistency_lemmas(function, cutoff) {
+                    consistency_lemmas += 1;
+                    lemmas.extend(assertions);
+                }
             }
             info!(
-                "Trap spaces: {} consistency lemma(s) generated.",
+                "Trap spaces: {consistency_lemmas} consistency lemma(s) generated, as {} assertion(s).",
                 lemmas.len()
             );
         }

@@ -4,7 +4,9 @@ use crate::smt_solver::utils::{
     EvaluatedAppTable, EvaluatedSpecTable, TypedAst, build_app_table, build_spec_table,
     extract_function_applications,
 };
-use crate::smt_solver::{FnSpec, FunctionData, FunctionDataRegistry, SolverExtension};
+use crate::smt_solver::{
+    DEFAULT_CNF_EXPANSION_CUTOFF, FnSpec, FunctionData, FunctionDataRegistry, SolverExtension,
+};
 use linked_hash_set::LinkedHashSet;
 use log::info;
 use std::collections::BTreeMap;
@@ -13,8 +15,8 @@ use z3::Model;
 use z3::ast::{Ast, Bool};
 
 /// Enforces the subspace specifications of a [`FunctionDataRegistry`] with lazily instantiated
-/// lemmas (matching the lazy monotonicity extension). The lemmas are same as in the eager version,
-/// but each `post_check` only asserts the ones the model violates:
+/// lemmas (matching the lazy monotonicity extension). The lemmas are the same as in the eager
+/// version, but each `post_check` only asserts the ones the model violates:
 ///
 /// - a *specification lemma* of an application and an `up` (`down`) specification variant if it
 ///   forces the output `1` (`0`), the arguments of the application lie in its box, and the
@@ -33,8 +35,8 @@ use z3::ast::{Ast, Bool};
 /// this one) adds none.
 ///
 /// By default, consistency lemmas are deferred (see [`Self::set_defer_consistency_lemmas`]).
-///
-// TODO: Expand small consistency lemmas to CNF, as the deprecated solver did (also for eager).
+/// A violated consistency lemma is asserted as either a list of CNF clauses (one assertion per
+/// clause) or a single disjunction, based on the cutoff set by [`Self::set_cnf_expansion_cutoff`].
 pub struct InstantiatedLazyTrapSpaces {
     function_data: Rc<FunctionDataRegistry>,
     /// The applications of functions with specifications, per function.
@@ -42,6 +44,9 @@ pub struct InstantiatedLazyTrapSpaces {
     /// Whether the consistency lemmas of a function are only generated in rounds when no
     /// specification lemmas are violated anymore.
     defer_consistency_lemmas: bool,
+    /// The largest number of clauses for which a consistency lemma is asserted as its CNF
+    /// directly, otherwise as a single disjunction.
+    cnf_expansion_cutoff: u64,
 }
 
 impl InstantiatedLazyTrapSpaces {
@@ -50,6 +55,7 @@ impl InstantiatedLazyTrapSpaces {
             function_data,
             applications: BTreeMap::new(),
             defer_consistency_lemmas: true,
+            cnf_expansion_cutoff: DEFAULT_CNF_EXPANSION_CUTOFF,
         }
     }
 
@@ -62,23 +68,33 @@ impl InstantiatedLazyTrapSpaces {
     pub fn set_defer_consistency_lemmas(&mut self, defer: bool) {
         self.defer_consistency_lemmas = defer;
     }
+
+    /// A consistency lemma whose CNF has at most `cutoff` clauses is asserted as that CNF,
+    /// directly (one assertion per clause), otherwise as a single disjunction (see
+    /// [`crate::smt_solver::FnSpec::mk_consistency_assertions`]). The default is
+    /// [`DEFAULT_CNF_EXPANSION_CUTOFF`]. A change applies from the next post-check round.
+    pub fn set_cnf_expansion_cutoff(&mut self, cutoff: u64) {
+        self.cnf_expansion_cutoff = cutoff;
+    }
 }
 
 /// Lazily generate all specification and consistency lemmas of `function` violated in `model`
 /// (in this order), building the application and specification lookup tables only once. With
 /// `defer_consistency_lemmas`, the consistency lemmas are only generated if there are no
-/// specification lemmas in that round.
+/// specification lemmas in that round. Each consistency lemma is returned as a list of its
+/// assertions (see `cnf_expansion_cutoff` of [`FnSpec::mk_consistency_assertions`]).
 fn lazily_generate_lemmas(
     function: &FunctionData,
     applications: &LinkedHashSet<TypedAst>,
     model: &Model,
     defer_consistency_lemmas: bool,
-) -> (Vec<Bool>, Vec<Bool>) {
+    cnf_expansion_cutoff: u64,
+) -> (Vec<Bool>, Vec<Vec<Bool>>) {
     let app_table = build_app_table(applications, model);
     let spec_table = build_spec_table(function, model);
     let spec_lemmas = lazily_generate_specification_lemmas(&app_table, &spec_table);
     let consistency_lemmas = if spec_lemmas.is_empty() || !defer_consistency_lemmas {
-        lazily_generate_consistency_lemmas(&spec_table)
+        lazily_generate_consistency_lemmas(&spec_table, cnf_expansion_cutoff)
     } else {
         Vec::new()
     };
@@ -115,7 +131,13 @@ fn lazily_generate_specification_lemmas(
 }
 
 /// Generate the consistency lemmas violated by pairs of specifications in `spec_table`.
-fn lazily_generate_consistency_lemmas(spec_table: &EvaluatedSpecTable) -> Vec<Bool> {
+///
+/// Each lemma is returned as a list of its assertions. Lemmas that trivially hold (no assertions
+/// needed) are left out.
+fn lazily_generate_consistency_lemmas(
+    spec_table: &EvaluatedSpecTable,
+    cnf_expansion_cutoff: u64,
+) -> Vec<Vec<Bool>> {
     // Only compare variants with disjoint singleton outputs: (1,1) vs (0,0), i.e., an `up`
     // variant against a `down` variant. The specs with output [0,1] cannot conflict and are
     // ignored.
@@ -150,7 +172,11 @@ fn lazily_generate_consistency_lemmas(spec_table: &EvaluatedSpecTable) -> Vec<Bo
             // general anyway: for an empty box, the relaxed variants' boxes can still intersect.
             for one_spec in one_specs {
                 for zero_spec in zero_specs {
-                    lemmas.push(one_spec.mk_consistency_lemma(zero_spec));
+                    let lemma_assertions =
+                        one_spec.mk_consistency_assertions(zero_spec, cnf_expansion_cutoff);
+                    if !lemma_assertions.is_empty() {
+                        lemmas.push(lemma_assertions);
+                    }
                 }
             }
         }
@@ -249,7 +275,8 @@ impl SolverExtension for InstantiatedLazyTrapSpaces {
     fn post_check(&mut self, model: &Model) -> anyhow::Result<Vec<Bool>> {
         let empty = LinkedHashSet::new();
         let mut lemmas = Vec::new();
-        let (mut created_spec_lemmas, mut created_consistency_lemmas) = (0, 0);
+        let (mut new_spec_lemmas, mut new_consistency_lemmas) = (0, 0);
+        let mut consistency_assertions = 0;
         for function in self.function_data.functions() {
             // Skip functions without specifications, they do not need any lemmas.
             if !function.has_specifications() {
@@ -263,16 +290,23 @@ impl SolverExtension for InstantiatedLazyTrapSpaces {
                 applications,
                 model,
                 self.defer_consistency_lemmas,
+                self.cnf_expansion_cutoff,
             );
-            created_spec_lemmas += spec_lemmas.len();
-            created_consistency_lemmas += consistency_lemmas.len();
+            new_spec_lemmas += spec_lemmas.len();
+            new_consistency_lemmas += consistency_lemmas.len();
             lemmas.extend(spec_lemmas);
-            lemmas.extend(consistency_lemmas);
+            for lemma_assertions in consistency_lemmas {
+                consistency_assertions += lemma_assertions.len();
+                lemmas.extend(lemma_assertions);
+            }
         }
 
-        if !lemmas.is_empty() {
+        if new_spec_lemmas > 0 {
+            info!("Trap spaces: the model violates {new_spec_lemmas} specification lemma(s).");
+        }
+        if new_consistency_lemmas > 0 {
             info!(
-                "Trap spaces: generated {created_spec_lemmas} specification and {created_consistency_lemmas} consistency lemma(s) violated by the model."
+                "Trap spaces: the model violates {new_consistency_lemmas} consistency lemma(s), as {consistency_assertions} assertion(s)."
             );
         }
         Ok(lemmas)

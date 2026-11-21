@@ -10,7 +10,7 @@ mod solver_extension;
 
 // Re-export all relevant types out of the private implementation-specific modules.
 
-pub use fn_spec::{FnSpec, MonotoneFnSpec};
+pub use fn_spec::{DEFAULT_CNF_EXPANSION_CUTOFF, FnSpec, MonotoneFnSpec};
 pub use function_data_registry::{FunctionData, FunctionDataRegistry};
 pub use quiet_segment::QuietSegment;
 pub use soft_constraint_strategy::SoftConstraintStrategy;
