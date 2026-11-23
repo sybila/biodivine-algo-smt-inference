@@ -84,6 +84,13 @@ struct Arguments {
     #[clap(long, default_value = "true")]
     propagate_observations: Option<bool>,
 
+    /// A search heuristic that makes the solver prefer `*` for trap space variables that are not
+    /// directly specified. This can help reduce the number of added trap space lemmas (under
+    /// instantiated strategies). It changes only which solution is found first, not which
+    /// solutions exist.
+    #[clap(long, default_value = "true")]
+    bias_subspaces_to_any: Option<bool>,
+
     /// When solving a problem involving trap space constraints with the `instantiated-lazy`
     /// strategy, only add the consistency lemmas between the trap spaces of an update function
     /// once its other trap-space lemmas hold. Currently enabled by default.
@@ -607,6 +614,10 @@ fn main() -> Result<(), anyhow::Error> {
         trap_spaces
             .set_defer_consistency_lemmas(args.defer_lazy_consistency_lemmas.unwrap_or(true));
         trap_spaces.set_cnf_expansion_cutoff(args.cnf_expansion_cutoff);
+    }
+
+    if args.bias_subspaces_to_any.unwrap_or(true) {
+        encoder.bias_subspaces_to_any(&mut solver);
     }
 
     let encoder = Rc::new(encoder);

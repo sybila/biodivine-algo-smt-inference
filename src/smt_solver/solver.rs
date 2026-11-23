@@ -88,6 +88,35 @@ impl Solver {
         })
     }
 
+    /// Bias the solver towards the given value of each atom. A heuristic only: it changes which
+    /// model a check returns, never whether it is SAT.
+    ///
+    /// Uses Z3's initial values and, on the [`z3::Solver`] backend, a phase-bias user propagator.
+    /// [`z3::Optimize`] has no user propagators, so the bias is weaker under
+    /// [`SoftConstraintStrategy::ENFORCED`].
+    ///
+    /// Note that internally, the propagator switches Z3 to its incremental solver already for the
+    /// first check (instead of the non-incremental, tactic-based one), which can change the solving
+    /// time and the model found.
+    ///
+    /// # Panics
+    ///
+    /// If called more than once on the [`z3::Solver`] backend.
+    pub fn bias_atoms(&mut self, atoms: &[(Bool, bool)]) {
+        for (atom, value) in atoms {
+            let value = Bool::from_bool(*value);
+            match &self.inner {
+                Either::Left(solver) => solver.set_initial_value(atom, &value),
+                Either::Right(optimize) => optimize.set_initial_value(atom, &value),
+            }
+        }
+        // The propagator also makes Z3 use initial values in the first check.
+        if let Either::Left(solver) = &self.inner {
+            solver.set_phase_bias(atoms);
+        }
+        debug!("Biased {} atom(s).", atoms.len());
+    }
+
     /// Attach an [`EnumerationExtension`] to this solver. Once attached, every model returned
     /// by [`Solver::check`] is blocked for all subsequent checks (see [`Solver::check`] and
     /// [`Solver::check_enumerate`]).

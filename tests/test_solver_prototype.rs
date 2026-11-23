@@ -402,3 +402,19 @@ fn run_trap_space_example_forced_network() {
             .stdout(rule("z", "y"))
     });
 }
+
+#[test]
+/// With the (default) bias towards `*`, the first solution of this example has `*` for every
+/// space variable that allows it. The bias is a heuristic, so a change in Z3 or in the encoding
+/// can potentially break this test without a bug.
+fn run_trap_space_example_bias_to_any() {
+    assert_trap_space_example(
+        "two-trap-monotone",
+        &["--print-state-valuations"],
+        |assert| {
+            assert
+                .stdout(contains("ts1: a = 0, b = *, c = *\n"))
+                .stdout(contains("ts2: a = 1, b = *, c = *\n"))
+        },
+    );
+}

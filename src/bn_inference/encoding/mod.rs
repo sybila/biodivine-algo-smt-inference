@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use z3::ast::Bool;
 
+/// Implementation of [`ProblemEncoder`] responsible for biasing the solver towards `*` in spaces.
+mod bias_subspaces_to_any;
 /// Implementation of [`FreshStatesEncoder`].
 mod fresh_states_encoder;
 /// Implementation of [`ProblemEncoder`] responsible for inlining values fixed by observations.
