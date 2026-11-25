@@ -1,7 +1,7 @@
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::{InferenceProblem, PerturbationEntry, PerturbedElement};
 use crate::smt_solver::utils::TypedAst;
-use crate::smt_solver::{DynSolverExtension, FunctionDataRegistry};
+use crate::smt_solver::{DynSolverExtension, FnSpec, FunctionDataRegistry};
 use biodivine_lib_param_bn::VariableId;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -48,6 +48,34 @@ pub trait Encoder {
     /// This follows that variable's update, and an implementor may replace it. A
     /// [`PerturbationEncoder`] returns a constant for each perturbed variable.
     fn mk_update_function_call(&self, variable: VariableId, args: &[TypedAst]) -> TypedAst;
+
+    /// How the specification `spec` of the update function of `variable` applies in this
+    /// encoding (the counterpart of [`Self::mk_update_function_call`]). Assumes a non-empty
+    /// specification subspace.
+    ///
+    /// [`ProblemEncoder`]: unchanged for an uninterpreted function, a formula for a fully
+    /// specified one. [`PerturbationEncoder`]: a formula if the output of `variable` is
+    /// perturbed, otherwise the perturbed regulators are pinned to their values.
+    ///
+    /// # Panics
+    ///
+    /// Bounds must be `Bool`. A [`PerturbationEncoder`] panics on a candidate (`may`) output
+    /// perturbation.
+    fn encode_update_function_spec(&self, variable: VariableId, spec: FnSpec)
+    -> UpdateFunctionSpec;
+}
+
+/// How a specification of an update function applies in an encoding (see
+/// [`Encoder::encode_update_function_spec`]). Some specifications are directly transformed
+/// into formulas (when no function symbols are needed), others are left as `FnSpec` to
+/// be enforced by a solver extension.
+#[derive(Clone, Debug)]
+pub enum UpdateFunctionSpec {
+    /// A specification of the uninterpreted update function, to be enforced by a solver
+    /// extension.
+    Function(FnSpec),
+    /// A formula without function symbols that holds exactly if the specification holds.
+    Formula(Bool),
 }
 
 /// Result of [`ProblemEncoder::check_sidecars`].

@@ -39,6 +39,10 @@ impl ProblemEncoder {
     /// Extract the literal of each variable in the given space: `0`, `1`, or `*`, and `None`
     /// for a variable that is empty in `model` (`low > high`). This is *Boolean only* for now.
     ///
+    /// Perturbations never change the space atoms, so under a perturbation the result is a trap
+    /// space of the decoded update functions with the decoded perturbation applied
+    /// ([`Self::decode_perturbation`]), not necessarily of the unperturbed network.
+    ///
     /// # Panics
     ///
     /// The space must exist in this [`ProblemEncoder`].

@@ -1,6 +1,6 @@
-use super::{Encoder, FreshStatesEncoder};
+use super::{Encoder, FreshStatesEncoder, UpdateFunctionSpec};
 use crate::bn_inference::{InferenceProblem, UpdateFunctionDefinition};
-use crate::smt_solver::TypedAst;
+use crate::smt_solver::{FnSpec, TypedAst};
 use biodivine_lib_param_bn::VariableId;
 use std::collections::BTreeMap;
 
@@ -53,5 +53,13 @@ impl Encoder for FreshStatesEncoder<'_> {
 
     fn mk_update_function_call(&self, variable: VariableId, args: &[TypedAst]) -> TypedAst {
         self.inner.mk_update_function_call(variable, args)
+    }
+
+    fn encode_update_function_spec(
+        &self,
+        variable: VariableId,
+        spec: FnSpec,
+    ) -> UpdateFunctionSpec {
+        self.inner.encode_update_function_spec(variable, spec)
     }
 }

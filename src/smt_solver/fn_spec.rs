@@ -3,6 +3,10 @@ use std::collections::BTreeMap;
 use z3::ast::{Ast, Bool, forall_const};
 use z3::{FuncDecl, Model};
 
+/// The name prefix of the fresh atoms over which [`FnSpec::mk_quantified_with`] quantifies the
+/// arguments of a specified function.
+const SPEC_INPUT_PREFIX: &str = "__spec_input";
+
 /// The default cutoff of [`FnSpec::mk_consistency_assertions`]: the largest number of clauses for
 /// which a consistency lemma is expanded to CNF.
 pub const DEFAULT_CNF_EXPANSION_CUTOFF: u64 = 32;
@@ -36,6 +40,16 @@ impl FnSpec {
     /// The number of arguments of the specified function.
     pub fn arity(&self) -> usize {
         self.args.len()
+    }
+
+    /// The `(low, high)` bounds of each argument.
+    pub fn arguments(&self) -> &[(Bool, Bool)] {
+        &self.args
+    }
+
+    /// The `(low, high)` bounds of the output.
+    pub fn output(&self) -> &(Bool, Bool) {
+        &self.out
     }
 
     /// The `up` variant of this specification (see [`MonotoneFnSpec`]).
@@ -304,29 +318,39 @@ impl FnSpec {
     }
 
     /// The whole specification as one formula about `function`:
-    /// `forall x: x in in_box -> function(x) in out_interval`. For a function without arguments,
-    /// there is no quantifier, only the output condition.
+    /// `forall x: x in in_box -> function(x) in out_interval` (see [`Self::mk_quantified_with`]).
     ///
     /// # Panics
     ///
     /// `function` must be a Boolean function with [`Self::arity`] arguments.
     pub fn mk_quantified(&self, function: &FuncDecl) -> Bool {
+        self.mk_quantified_with(|arguments| {
+            function
+                .apply(&arguments.iter().dyn_vec())
+                .as_bool()
+                .expect("Precondition violation: Function output is not a `Bool`.")
+        })
+    }
+
+    /// The whole specification as one formula, with the output given as an expression of the
+    /// arguments: `forall x: x in in_box -> output(x) in out_interval`, where `x` are fresh
+    /// atoms bound by the quantifier. For example, `output` can apply an uninterpreted function
+    /// ([`Self::mk_quantified`]) or inline the expression of a known one. For a function without
+    /// arguments, there is no quantifier, only the output condition.
+    pub fn mk_quantified_with(&self, output: impl FnOnce(&[Bool]) -> Bool) -> Bool {
         // Fresh constants cannot clash with the symbols in the bounds.
         let arguments = (0..self.arity())
-            .map(|_| Bool::fresh_const("arg"))
+            .map(|_| Bool::fresh_const(SPEC_INPUT_PREFIX))
             .collect::<Vec<_>>();
-        let application = function
-            .apply(&arguments.iter().dyn_vec())
-            .as_bool()
-            .expect("Precondition violation: Function output is not a `Bool`.");
-        let lemma = self.mk_application_lemma(&application);
+        let output = output(&arguments);
+        let condition = self.mk_condition(&arguments, &output);
 
         // If there are no arguments, the function is constant and the output must be in the
         // output interval regardless. Otherwise, quantify over the fresh arguments.
         if arguments.is_empty() {
-            lemma
+            condition
         } else {
-            forall_const(&arguments.iter().dyn_vec(), &[], &lemma)
+            forall_const(&arguments.iter().dyn_vec(), &[], &condition)
         }
     }
 

@@ -1,4 +1,7 @@
-use super::{Encoder, PerturbationEncoder, PerturbationSymbol, ProblemEncoder, SidecarChecks};
+use super::{
+    Encoder, PerturbationEncoder, PerturbationSymbol, ProblemEncoder, SidecarChecks,
+    UpdateFunctionSpec,
+};
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{
     AllFixedPoints, RegulatorIsEssential, RegulatorIsMonotone, SpaceIsTrapSpace,
@@ -15,10 +18,13 @@ use crate::smt_solver::extensions::monotonicity::{
 };
 use crate::smt_solver::extensions::trap_spaces::build_trap_space_extension;
 use crate::smt_solver::utils::{MapDynAst, TypedAst};
-use crate::smt_solver::{FunctionData, FunctionDataRegistry, SoftConstraintStrategy, Solver};
+use crate::smt_solver::{
+    FnSpec, FunctionData, FunctionDataRegistry, SoftConstraintStrategy, Solver,
+};
 
 use anyhow::bail;
 use biodivine_lib_param_bn::VariableId;
+use log::info;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use z3::ast::{Bool, Int};
@@ -85,6 +91,40 @@ impl Encoder for ProblemEncoder {
                     })
                     .collect::<HashMap<_, _>>();
                 TypedAst::from_fn_update(expression, &substitutions)
+            }
+        }
+    }
+
+    fn encode_update_function_spec(
+        &self,
+        variable: VariableId,
+        spec: FnSpec,
+    ) -> UpdateFunctionSpec {
+        match self.update_function(variable) {
+            // A wild-type uninterpreted function keeps its specification as it is.
+            UpdateFunctionDefinition::Uninterpreted(_) => UpdateFunctionSpec::Function(spec),
+            // A fully specified function has no symbol to attach the specification to, so it
+            // becomes `forall x: x in box -> f_v(x) in out`, with the update expression inlined
+            // (`mk_update_function_call`). It has no function symbols: only the bounds of `spec`
+            // remain free.
+            // TODO: Under the instantiated encodings, this quantified formula is asserted next to
+            //       the instantiation lemmas of the monotonicity and trap-space extensions (which
+            //       only see applications of uninterpreted functions). We should formally prove
+            //       that this combination is correct (this should hold because the quantified
+            //       formula has no function symbols, but the shared atoms may require some
+            //       reasoning).
+            UpdateFunctionDefinition::FullySpecified(_) => {
+                UpdateFunctionSpec::Formula(spec.mk_quantified_with(|inputs| {
+                    let inputs = inputs
+                        .iter()
+                        .cloned()
+                        .map(TypedAst::Bool)
+                        .collect::<Vec<_>>();
+                    self.mk_update_function_call(variable, &inputs)
+                        .as_bool()
+                        .expect("Precondition violation: Specifications are Boolean only.")
+                        .clone()
+                }))
             }
         }
     }
@@ -254,11 +294,32 @@ impl ProblemEncoder {
             }
         }
 
-        // Subspace specifications of trap spaces. Their variants need all monotone arguments,
-        // which the loop above registers, so they come in a second pass.
-        for (constraint, _) in encoder.problem.constraints() {
+        // Subspace specifications of trap spaces (through the encoder of their perturbation).
+        // Their variants need to already have monotonicity information, which the loop above
+        // registers, so they need to come in a second pass.
+        for (constraint, perturbation) in encoder.problem.constraints() {
             if let Some(c) = constraint.downcast_ref::<SpaceIsTrapSpace>() {
-                c.register_specifications(&encoder, &mut function_data)?;
+                match perturbation {
+                    Some(name) => {
+                        info!(
+                            "Configuring: space `{}` is a trap space under perturbation `{name}`.",
+                            c.space()
+                        );
+                        let perturbation_encoder = perturbation_encoders
+                            .entry(name.as_str())
+                            .or_insert_with(|| encoder.perturbation_encoder(name));
+
+                        c.register_specifications(
+                            &encoder,
+                            &*perturbation_encoder,
+                            &mut function_data,
+                        )?;
+                    }
+                    None => {
+                        info!("Configuring: space `{}` is a trap space.", c.space());
+                        c.register_specifications(&encoder, &encoder, &mut function_data)?;
+                    }
+                }
             }
         }
 

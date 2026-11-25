@@ -1,7 +1,8 @@
-//! Spaces and trap spaces. The main check is exhaustive, on the decoded network: for every space
-//! and variable, every input in the space (projected to the regulators) gives an output in the
-//! space. The other tests cover variable bindings, projections, and rejected inputs. The legacy
-//! JSON annotations (`#! trap`, `#! fix`) are tested in `legacy_annotations.rs`.
+//! Spaces and trap spaces. The main check is exhaustive, on the decoded network (perturbed, for a
+//! trap space of a perturbed network): for every space and variable, every input in the space
+//! (projected to the regulators) gives an output in the space. The other tests cover variable
+//! bindings, projections, and rejected inputs. The legacy JSON annotations (`#! trap`, `#! fix`)
+//! are tested in `legacy_annotations.rs`.
 
 use crate::bn_inference::constraints::{SpaceIsTrapSpace, SpaceVariablesBinding};
 use crate::bn_inference::integration_tests::{
@@ -38,10 +39,12 @@ fn values(literal: SpaceLiteral) -> Vec<u32> {
 }
 
 /// Check that the network decoded from `model` (as the CLI reports it) has every space as a
-/// non-empty trap space.
+/// non-empty trap space, of the perturbed network for a space asserted under a perturbation.
 ///
 /// Exhaustive: for every variable `v`, `f_v` is evaluated on every input in the space projected
 /// to its regulators, which covers every state of the space. Exponential, so for small models.
+/// Under a perturbation, a perturbed regulator reads its decoded value, and a perturbed variable
+/// has its decoded value instead of `f_v`.
 fn check_trap_spaces(
     encoder: &ProblemEncoder,
     solver: &Solver,
@@ -50,7 +53,21 @@ fn check_trap_spaces(
     let problem = &encoder.problem;
     let variables = problem.variables().collect::<Vec<_>>();
     let functions = encoder.decode_update_functions(&variables, solver, model)?;
+    // The perturbation of each trap space, if any.
+    let perturbations = problem
+        .constraints()
+        .filter_map(|(constraint, perturbation)| {
+            let constraint = constraint.downcast_ref::<SpaceIsTrapSpace>()?;
+            Some((constraint.space().to_string(), perturbation.clone()))
+        })
+        .collect::<BTreeMap<_, _>>();
     for space in problem.spaces() {
+        // The decoded value of `element` under the perturbation of `space`, if it is perturbed.
+        let decoded = match perturbations.get(&space).cloned().flatten() {
+            Some(name) => encoder.decode_perturbation(&name, model),
+            None => BTreeMap::new(),
+        };
+        let perturbed = |element| decoded.get(&element).copied().flatten();
         let literals = encoder.decode_space(&space, model);
         anyhow::ensure!(
             literals.values().all(Option::is_some),
@@ -58,12 +75,30 @@ fn check_trap_spaces(
         );
         let allowed = |var| values(literals[&var].expect("Checked above."));
         for var in problem.variables() {
-            // All inputs in the space, projected to the regulators of `var`.
+            if let Some(value) = perturbed(PerturbedElement::Variable(var)) {
+                anyhow::ensure!(
+                    allowed(var).contains(&value),
+                    "space `{space}` is not a trap space: the perturbed value {value} of `{}` is not in it",
+                    problem[var].name
+                );
+                continue;
+            }
+
+            // All inputs in the space, projected to the regulators of `var` (a perturbed regulator
+            // reads its value).
             let mut inputs = vec![Vec::new()];
             for regulator in problem[var].regulators_iter() {
+                let element = PerturbedElement::Regulation {
+                    regulator,
+                    target: var,
+                };
+                let values = match perturbed(element) {
+                    Some(value) => vec![value],
+                    None => allowed(regulator),
+                };
                 let mut extended = Vec::new();
                 for input in &inputs {
-                    for value in allowed(regulator) {
+                    for value in values.iter().copied() {
                         let mut input: Vec<u32> = input.clone();
                         input.push(value);
                         extended.push(input);
@@ -112,7 +147,8 @@ fn solve_checked(
 
 /// Test that satisfiable example models in `data/example_trap_space/` pass [`check_trap_spaces`] under
 /// every encoding. These cover a variable without regulators and functions without monotone arguments
-/// (`simple-trap`), monotone and essential regulations (`two-trap-monotone`), and fully specified functions.
+/// (`simple-trap`), monotone and essential regulations (`two-trap-monotone`), fully specified functions,
+/// and trap spaces of perturbed networks (`perturbed-trap`).
 #[test]
 fn example_models_have_their_trap_spaces() -> Result<(), anyhow::Error> {
     let models = [
@@ -122,6 +158,7 @@ fn example_models_have_their_trap_spaces() -> Result<(), anyhow::Error> {
         "4v-trap-hierarchy",
         "fully-spec-fp",
         "fully-spec-constraint-combination",
+        "perturbed-trap",
     ];
     for name in models {
         let path = format!("data/example_trap_space/{name}.aeon");
@@ -172,6 +209,34 @@ fn trap_space_with_all_fixed_points() -> Result<(), anyhow::Error> {
         anyhow::ensure!(functions[&b].evaluate(&[0]) == 1 && functions[&b].evaluate(&[1]) == 0);
 
         let problem = problem_from_aeon(&mk_model(r#"{"a": 1, "b": 1}"#))?;
+        let (_, mut solver) = prepare_solver_for_exact(problem, true, encoding)?;
+        anyhow::ensure!(
+            solver.check()?.is_none(),
+            "the problem must be unsatisfiable"
+        );
+        Ok(())
+    })
+}
+
+/// Test a trap space of a perturbed network with a fully specified function: `f_a = !a`, and the
+/// perturbation fixes the regulation `a -| a`. `a = 0` is a trap space only if `f_a` reads `1`.
+#[test]
+fn trap_space_of_perturbed_fully_specified_function() -> Result<(), anyhow::Error> {
+    let mk_model = |value: u32| {
+        format!(
+            "a -| a\n$a: !a\n\
+            #! perturbation : declare : fix\n\
+            #! perturbation : fix : must : regulation : a : a : {value}\n\
+            #! perturbed : fix : trap : ts : {{\"a\": 0}}\n"
+        )
+    };
+    for_each_monotonicity_encoding(|encoding| {
+        let problem = problem_from_aeon(&mk_model(1))?;
+        let (encoder, mut solver) = prepare_solver_for_exact(problem, true, encoding)?;
+        let model = solver.check()?.expect("The problem must be satisfiable.");
+        check_trap_spaces(&encoder, &solver, &model)?;
+
+        let problem = problem_from_aeon(&mk_model(0))?;
         let (_, mut solver) = prepare_solver_for_exact(problem, true, encoding)?;
         anyhow::ensure!(
             solver.check()?.is_none(),
@@ -287,19 +352,20 @@ fn space_projections_block_the_literals() -> Result<(), anyhow::Error> {
     Ok(())
 }
 
-/// Test for rejected inputs: a trap space under a perturbation, and a space in a multivalued model.
+/// Test for rejected inputs: a trap space under a candidate perturbation, and a space in a
+/// multivalued model.
 #[test]
 fn invalid_inputs_are_rejected() -> Result<(), anyhow::Error> {
-    // A trap space of a perturbed network.
+    // A trap space of a network with a candidate perturbation.
     let mut problem = mk_problem_with_space("a -?? a\n")?;
     let a = problem.find_variable("a").expect("`a` exists");
     let entry = PerturbationEntry {
         value: PerturbationValue::Fixed(0),
-        mode: PerturbationMode::Must,
+        mode: PerturbationMode::May,
     };
-    let knockout = BTreeMap::from([(PerturbedElement::Variable(a), entry)]);
-    problem.declare_perturbation("ko", knockout)?;
-    let perturbed = problem.assert_perturbed_constraint("ko", SpaceIsTrapSpace::new("ts"));
+    let candidate = BTreeMap::from([(PerturbedElement::Variable(a), entry)]);
+    problem.declare_perturbation("cand", candidate)?;
+    let perturbed = problem.assert_perturbed_constraint("cand", SpaceIsTrapSpace::new("ts"));
     assert!(perturbed.is_err());
 
     // A space in a multivalued model.

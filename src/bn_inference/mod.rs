@@ -14,6 +14,7 @@ pub use encoding::Encoder;
 pub use encoding::FreshStatesEncoder;
 pub use encoding::PerturbationEncoder;
 pub use encoding::ProblemEncoder;
+pub use encoding::UpdateFunctionSpec;
 
 mod inference_constraint;
 pub use inference_constraint::DynInferenceConstraint;

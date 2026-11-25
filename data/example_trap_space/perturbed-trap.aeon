@@ -1,0 +1,23 @@
+# Trap spaces of perturbed networks on a 3-variable PSBN. `ts_ko` and `ts_fix` are trap spaces only
+# of the perturbed networks: with `a` knocked out (`ko`), `a` stays off in `ts_ko`, while in the wild
+# type `b = 1` turns `a` on. Under `fix`, `c` reads `b = 1`, so `c` stays off in `ts_fix`, while in
+# the wild type `b = 0` would have to keep `c` off too, and `b` could not be essential for `c`. Under
+# `inferred`, the value of `a` is inferred (it must be 1 for `ts_inferred`). `ts_wt` is a trap space
+# of the wild type.
+
+a -> b
+b -> a
+b -| c
+a -?? c
+
+#! perturbation : declare : ko
+#! perturbation : declare : fix
+#! perturbation : declare : inferred
+#! perturbation : ko : must : variable : a : 0
+#! perturbation : fix : must : regulation : b : c : 1
+#! perturbation : inferred : must : variable : a : ?
+
+#! perturbed : ko : trap : ts_ko : {"a": 0, "b": "*"}
+#! perturbed : fix : trap : ts_fix : {"a": "*", "b": "*", "c": 0}
+#! perturbed : inferred : trap : ts_inferred : {"a": 1, "b": 1}
+#! trap : ts_wt : {"a": 1, "b": 1}

@@ -19,6 +19,8 @@ Satisfiable:
     - Simple 4-variable PSBN with a with an essential trap space hierarchy (6 trap spaces).
 - `fully-spec-constraint-combination.aeon`
     - Simple 3-variable PSBN with a with a trap space specification and additional fixed-point contraints declared using value comparisons.
+- `perturbed-trap.aeon`
+    - 3-variable PSBN with trap spaces of perturbed networks (a knockout, a fixed regulation, and an inferred value) and of the wild type.
 
 Unsatisfiable:
 - `fully-spec-fp-unsat.aeon`
@@ -33,3 +35,5 @@ Unsatisfiable:
     - 3-variable PSBN with with two trap spaces that are directly conflicting (when projected on regulators of variable c, the spaces intersect, but output value for c is different).
 - `conflicting-traps-mono-unsat.aeon`
     - 3-variable PSBN with with two trap spaces that are conflicting when accounting for monotonicity - when projected on regulators of variable c, one space is "greater" than the other (in terms of monotonicity), but its value for c is "smaller" than the other.
+- `perturbed-trap-unsat.aeon`
+    - 2-variable PSBN with a trap space of a perturbed network (a fixed regulation) that is not compatible with the regulation properties.

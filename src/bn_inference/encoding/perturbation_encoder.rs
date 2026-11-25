@@ -1,8 +1,9 @@
-use super::{Encoder, PerturbationEncoder};
+use super::{Encoder, PerturbationEncoder, UpdateFunctionSpec};
 use crate::bn_inference::{
     InferenceProblem, PerturbationEntry, PerturbationMode, PerturbationValue, PerturbedElement,
     UpdateFunctionDefinition,
 };
+use crate::smt_solver::FnSpec;
 use crate::smt_solver::utils::TypedAst;
 use biodivine_lib_param_bn::VariableId;
 use std::borrow::Cow;
@@ -34,6 +35,60 @@ impl Encoder for PerturbationEncoder<'_> {
         };
         let wild_type = || self.wild_type.mk_update_function_call(variable, &args);
         self.apply(element, entry, wild_type)
+    }
+
+    /// Transforms the specification `spec` of the update function of `variable` either 1) into a
+    /// formula (with no function symbols) if the output of `variable` is perturbed, or 2) pins
+    /// the perturbed regulators to their perturbed values and continues as the wild type (which
+    /// keeps the specification of an uninterpreted function and turns that of a fully specified
+    /// one into a formula).
+    fn encode_update_function_spec(
+        &self,
+        variable: VariableId,
+        spec: FnSpec,
+    ) -> UpdateFunctionSpec {
+        let as_bool = |ast: &TypedAst| {
+            ast.as_bool()
+                .expect("Precondition violation: Specifications are Boolean only.")
+                .clone()
+        };
+
+        // If the output of `variable` is perturbed, it does not depend on the inputs, so the
+        // specification only requires the value to lie in the output interval. This works
+        // because the input intervals are guaranteed to be *non-empty*.
+        let element = PerturbedElement::Variable(variable);
+        if let Some(entry) = self.entries.get(&element) {
+            // TODO: Update once we allow candidate perturbations.
+            assert_eq!(
+                entry.mode,
+                PerturbationMode::Must,
+                "Precondition violation: A candidate perturbation of `{}` has no single output value.",
+                self.problem()[variable].name
+            );
+            let value = self.apply(element, entry, || {
+                unreachable!("A `must` perturbation does not use the original value.")
+            });
+            let output = FnSpec::new(Vec::new(), spec.output().clone());
+            return UpdateFunctionSpec::Formula(output.mk_condition(&[], &as_bool(&value)));
+        }
+
+        // Otherwise, pin each perturbed regulator's interval to its perturbed value (the update
+        // function reads that value whatever the input) and continue as the wild type. For a fully
+        // specified function, the resulting formula then reads the pinned values.
+        let (lows, highs): (Vec<_>, Vec<_>) = spec
+            .arguments()
+            .iter()
+            .map(|(low, high)| (TypedAst::Bool(low.clone()), TypedAst::Bool(high.clone())))
+            .unzip();
+        let lows = self.perturb_arguments(variable, &lows);
+        let highs = self.perturb_arguments(variable, &highs);
+        let args = lows
+            .iter()
+            .zip(highs.iter())
+            .map(|(low, high)| (as_bool(low), as_bool(high)))
+            .collect();
+        let pinned = FnSpec::new(args, spec.output().clone());
+        self.wild_type.encode_update_function_spec(variable, pinned)
     }
 }
 
