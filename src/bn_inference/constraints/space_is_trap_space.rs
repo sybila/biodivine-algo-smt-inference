@@ -17,11 +17,12 @@ use z3::ast::Bool;
 /// - uninterpreted `f_v`: a specification, for a trap-space extension (`register_specifications`);
 /// - fully specified `f_v` or perturbed `v`: a formula, asserted directly (`assert_self`).
 ///
-/// Under a perturbation, perturbed regulators are pinned to their values in the specification.
+/// Under a perturbation, the interval of each perturbed regulator in the specification is
+/// replaced by its value, `[value, value]`. For a candidate perturbation with selector `s`, each
+/// bound `b` becomes `ite(s, value, b)`: the value if selected, the original interval otherwise.
 ///
-// TODO: Candidate (`may`) perturbations are rejected (`assert_perturbed_dyn_constraint`). A
-//       candidate regulation already works in the encoder; a candidate output needs the
-//       specification of `f_v` to hold only when its selector is off.
+// TODO: Candidate (`may`) output perturbations are rejected (`assert_perturbed_dyn_constraint`):
+//       they need the specification of `f_v` to hold only when the selector is off.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SpaceIsTrapSpace {
     space: String,

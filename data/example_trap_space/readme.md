@@ -21,6 +21,8 @@ Satisfiable:
     - Simple 3-variable PSBN with a with a trap space specification and additional fixed-point contraints declared using value comparisons.
 - `perturbed-trap.aeon`
     - 3-variable PSBN with trap spaces of perturbed networks (a knockout, a fixed regulation, and an inferred value) and of the wild type.
+- `perturbed-trap-candidate.aeon`
+    - 2-variable PSBN with trap spaces under candidate (`may`) regulation perturbations: one that must be selected and one that must not be.
 
 Unsatisfiable:
 - `fully-spec-fp-unsat.aeon`

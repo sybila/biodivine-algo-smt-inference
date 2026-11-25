@@ -72,9 +72,10 @@ impl Encoder for PerturbationEncoder<'_> {
             return UpdateFunctionSpec::Formula(output.mk_condition(&[], &as_bool(&value)));
         }
 
-        // Otherwise, pin each perturbed regulator's interval to its perturbed value (the update
-        // function reads that value whatever the input) and continue as the wild type. For a fully
-        // specified function, the resulting formula then reads the pinned values.
+        // Otherwise, replace each perturbed regulator's interval by its perturbed value (the
+        // update function reads that value whatever the input): both bounds become the value, or,
+        // for a candidate perturbation with selector `s`, `ite(s, value, bound)`. Then continue as the wild type.
+        // For a fully specified function, the resulting formula then reads the replaced values.
         let (lows, highs): (Vec<_>, Vec<_>) = spec
             .arguments()
             .iter()
@@ -87,8 +88,9 @@ impl Encoder for PerturbationEncoder<'_> {
             .zip(highs.iter())
             .map(|(low, high)| (as_bool(low), as_bool(high)))
             .collect();
-        let pinned = FnSpec::new(args, spec.output().clone());
-        self.wild_type.encode_update_function_spec(variable, pinned)
+        let perturbed = FnSpec::new(args, spec.output().clone());
+        self.wild_type
+            .encode_update_function_spec(variable, perturbed)
     }
 }
 

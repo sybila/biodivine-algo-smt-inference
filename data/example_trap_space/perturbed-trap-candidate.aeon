@@ -1,0 +1,18 @@
+# Trap spaces under candidate (`may`) regulation perturbations. `a -> b` and `b -> a` are monotone
+# and essential with one regulator each, so `f_a = b` and `f_b = a`. Each trap space forces its
+# candidate perturbation one way:
+# - `ts_on` (`a = 1`, `b = *`) needs the candidate perturbation of `b -> a` to 1: otherwise
+#   `b = 0` turns `a` off.
+# - `ts_off` (`a = 1`, `b = 1`) is a trap space of the wild type, but not with `b -> a` fixed to 0,
+#   so that candidate perturbation must stay off.
+
+a -> b
+b -> a
+
+#! perturbation : declare : on
+#! perturbation : declare : off
+#! perturbation : on : may : regulation : b : a : 1
+#! perturbation : off : may : regulation : b : a : 0
+
+#! perturbed : on : trap : ts_on : {"a": 1, "b": "*"}
+#! perturbed : off : trap : ts_off : {"a": 1, "b": 1}

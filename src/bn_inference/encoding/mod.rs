@@ -55,7 +55,8 @@ pub trait Encoder {
     ///
     /// [`ProblemEncoder`]: unchanged for an uninterpreted function, a formula for a fully
     /// specified one. [`PerturbationEncoder`]: a formula if the output of `variable` is
-    /// perturbed, otherwise the perturbed regulators are pinned to their values.
+    /// perturbed, otherwise the interval of each perturbed regulator is replaced by its value
+    /// (each bound `b` by `ite(s, value, b)` for a candidate perturbation with selector `s`).
     ///
     /// # Panics
     ///

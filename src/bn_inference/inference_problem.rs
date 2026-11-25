@@ -470,7 +470,7 @@ impl InferenceProblem {
     ///
     /// Currently, regulation constraints ([`RegulatorIsEssential`], [`RegulatorIsMonotone`]) can
     /// only be asserted on the unperturbed network, and [`SpaceIsTrapSpace`] only under a
-    /// perturbation without candidate (`may`) entries, so the others are rejected.
+    /// perturbation without a candidate (`may`) output entry, so the others are rejected.
     pub fn assert_perturbed_dyn_constraint(
         &mut self,
         perturbation: &str,
@@ -489,14 +489,17 @@ impl InferenceProblem {
                 "`{kind}` cannot be asserted under perturbation `{perturbation}`; it applies to the unperturbed network"
             );
         }
-        // TODO: Allow trap spaces under candidate perturbations (see `SpaceIsTrapSpace`).
+        // TODO: Allow trap spaces under candidate output perturbations (see `SpaceIsTrapSpace`).
         if constraint.downcast_ref::<SpaceIsTrapSpace>().is_some()
-            && self
-                .get_perturbation(perturbation)
-                .is_some_and(|it| it.values().any(|entry| entry.mode == PerturbationMode::May))
+            && self.get_perturbation(perturbation).is_some_and(|it| {
+                it.iter().any(|(element, entry)| {
+                    matches!(element, PerturbedElement::Variable(_))
+                        && entry.mode == PerturbationMode::May
+                })
+            })
         {
             anyhow::bail!(
-                "A trap space cannot be asserted under perturbation `{perturbation}`, which has candidate (`may`) entries; this is not supported yet"
+                "A trap space cannot be asserted under perturbation `{perturbation}`, which has a candidate (`may`) variable entry; this is not supported yet"
             );
         }
         constraint.validate(self)?;

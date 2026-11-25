@@ -377,6 +377,7 @@ fn run_trap_space_examples() {
         ("monotone-unsat", "0\n"),
         ("monotone-unsat2", "0\n"),
         ("perturbed-trap", "1\n"),
+        ("perturbed-trap-candidate", "1\n"),
         ("perturbed-trap-unsat", "0\n"),
         ("conflicting-traps-unsat", "0\n"),
         ("conflicting-traps-mono-unsat", "0\n"),
