@@ -1,7 +1,5 @@
 use crate::bn_inference::constraints::check_space_exists;
-use crate::bn_inference::{
-    Encoder, InferenceConstraint, InferenceProblem, ProblemEncoder, UpdateFunctionSpec,
-};
+use crate::bn_inference::{Encoder, InferenceConstraint, InferenceProblem, ProblemEncoder};
 use crate::smt_solver::{FnSpec, FunctionDataRegistry, Solver};
 use biodivine_lib_param_bn::VariableId;
 use log::info;
@@ -15,14 +13,14 @@ use z3::ast::Bool;
 /// Each `f_v` gets the specification "inputs in the space give an output in the space"
 /// ([`FnSpec`]), and the encoder decides how it applies ([`Encoder::encode_update_function_spec`]):
 /// - uninterpreted `f_v`: a specification, for a trap-space extension (`register_specifications`);
-/// - fully specified `f_v` or perturbed `v`: a formula, asserted directly (`assert_self`).
+/// - fully specified `f_v`, or a `must` output perturbation of `v`: a formula, asserted directly
+///   (`assert_self`);
+/// - candidate output perturbation of `v`: additionally a formula for the replacement value, and
+///   the output interval of the specification becomes trivial when the perturbation is selected.
 ///
 /// Under a perturbation, the interval of each perturbed regulator in the specification is
 /// replaced by its value, `[value, value]`. For a candidate perturbation with selector `s`, each
 /// bound `b` becomes `ite(s, value, b)`: the value if selected, the original interval otherwise.
-///
-// TODO: Candidate (`may`) output perturbations are rejected (`assert_perturbed_dyn_constraint`):
-//       they need the specification of `f_v` to hold only when the selector is off.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SpaceIsTrapSpace {
     space: String,
@@ -88,8 +86,9 @@ impl SpaceIsTrapSpace {
             let spec = self.mk_specification(encoder, variable);
             // Only add the specification if it stays a specification (i.e., is not simplified to
             // a formula).
-            if let UpdateFunctionSpec::Function(spec) =
-                encoder.encode_update_function_spec(variable, spec)
+            if let Some(spec) = encoder
+                .encode_update_function_spec(variable, spec)
+                .specification
             {
                 function_data
                     .get_mut(&declaration.name())
@@ -109,9 +108,12 @@ impl InferenceConstraint for SpaceIsTrapSpace {
     }
 
     /// Only assert `low <= high` for every variable (so that the space is never empty), and the
-    /// specifications that can be encoded directly as formulas ([`UpdateFunctionSpec::Formula`]:
-    /// fully specified functions or perturbed variables). The specifications of uninterpreted
-    /// update functions **get nothing here**: a trap-space extension enforces them later.
+    /// formula part of each encoded specification (`UpdateFunctionSpec::formula`), if it has one:
+    /// - the whole condition of a fully specified function, or of a `must` output perturbation;
+    /// - the replacement-value part of a candidate output perturbation.
+    ///
+    /// The processed specification part (of uninterpreted update functions) **gets nothing here**:
+    /// a trap-space extension enforces it later.
     fn assert_self(&self, encoder: &dyn Encoder, solver: &mut Solver) -> Result<(), anyhow::Error> {
         info!(
             "Asserting: space `{}` is not empty (the trap-space specification itself will be enforced by the solver extensions).",
@@ -125,9 +127,7 @@ impl InferenceConstraint for SpaceIsTrapSpace {
             conjuncts.push(low.implies(&high));
 
             let spec = self.mk_specification(encoder, variable);
-            if let UpdateFunctionSpec::Formula(formula) =
-                encoder.encode_update_function_spec(variable, spec)
-            {
+            if let Some(formula) = encoder.encode_update_function_spec(variable, spec).formula {
                 info!(
                     "Asserting: the update of `{}` is trapped in space `{}` (as a formula without function symbols).",
                     encoder.problem()[variable].name,

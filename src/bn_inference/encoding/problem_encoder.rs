@@ -51,6 +51,8 @@ impl Encoder for ProblemEncoder {
             .unwrap_or_else(|| panic!("Variable `{variable:?}` not found."))
     }
 
+    /// An application of the wild-type uninterpreted update function to `args`, or, for a fully
+    /// specified one, its update expression with the regulators replaced by `args`.
     fn mk_update_function_call(&self, variable: VariableId, args: &[TypedAst]) -> TypedAst {
         let function = self.update_function(variable);
 
@@ -95,26 +97,31 @@ impl Encoder for ProblemEncoder {
         }
     }
 
+    /// The wild-type encoding of `spec`:
+    /// - An uninterpreted update function keeps `spec` as it is;
+    /// - A fully specified one has no symbol to attach `spec` to, so it becomes the formula
+    ///   `forall x: x in box -> f_v(x) in out`, with the update expression inlined
+    ///   ([`Encoder::mk_update_function_call`]). That formula has no function symbols: only the
+    ///   bound atoms of `spec` can remain free.
     fn encode_update_function_spec(
         &self,
         variable: VariableId,
         spec: FnSpec,
     ) -> UpdateFunctionSpec {
         match self.update_function(variable) {
-            // A wild-type uninterpreted function keeps its specification as it is.
-            UpdateFunctionDefinition::Uninterpreted(_) => UpdateFunctionSpec::Function(spec),
-            // A fully specified function has no symbol to attach the specification to, so it
-            // becomes `forall x: x in box -> f_v(x) in out`, with the update expression inlined
-            // (`mk_update_function_call`). It has no function symbols: only the bounds of `spec`
-            // remain free.
+            UpdateFunctionDefinition::Uninterpreted(_) => UpdateFunctionSpec {
+                specification: Some(spec),
+                formula: None,
+            },
             // TODO: Under the instantiated encodings, this quantified formula is asserted next to
             //       the instantiation lemmas of the monotonicity and trap-space extensions (which
             //       only see applications of uninterpreted functions). We should formally prove
             //       that this combination is correct (this should hold because the quantified
             //       formula has no function symbols, but the shared atoms may require some
             //       reasoning).
-            UpdateFunctionDefinition::FullySpecified(_) => {
-                UpdateFunctionSpec::Formula(spec.mk_quantified_with(|inputs| {
+            UpdateFunctionDefinition::FullySpecified(_) => UpdateFunctionSpec {
+                specification: None,
+                formula: Some(spec.mk_quantified_with(|inputs| {
                     let inputs = inputs
                         .iter()
                         .cloned()
@@ -124,8 +131,8 @@ impl Encoder for ProblemEncoder {
                         .as_bool()
                         .expect("Precondition violation: Specifications are Boolean only.")
                         .clone()
-                }))
-            }
+                })),
+            },
         }
     }
 }

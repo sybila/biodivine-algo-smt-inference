@@ -28,9 +28,9 @@ pub(crate) use sidecar::SidecarQuery;
 /// Encoding methods constraints use while building assertions.
 ///
 /// [`ProblemEncoder`] implements the unperturbed ("wild type") encoding. A proxy implementor
-/// can change the encoding. For example, [`PerturbationEncoder`] does this for a permanent
-/// perturbation: perturbed variables evaluate to a constant. [`FreshStatesEncoder`] adds
-/// symbolic states over fresh atoms on top of any encoder.
+/// can change the encoding. For example, [`PerturbationEncoder`] applies a perturbation to the
+/// update function calls and specifications. [`FreshStatesEncoder`] adds symbolic states over
+/// fresh atoms on top of any encoder.
 pub trait Encoder {
     /// The [`InferenceProblem`] being encoded.
     fn problem(&self) -> &InferenceProblem;
@@ -43,40 +43,40 @@ pub trait Encoder {
     /// Metadata for the update function of `variable`.
     fn update_function(&self, variable: VariableId) -> &UpdateFunctionDefinition;
 
-    /// Expression for the update function of `variable` applied to `args`.
-    ///
-    /// This follows that variable's update, and an implementor may replace it. A
-    /// [`PerturbationEncoder`] returns a constant for each perturbed variable.
+    /// Expression for the update function of `variable` applied to `args`, in this encoding:
+    /// for example, an application of the uninterpreted function or the inlined update
+    /// expression, possibly with perturbed arguments or a replaced output (see the implementors).
     fn mk_update_function_call(&self, variable: VariableId, args: &[TypedAst]) -> TypedAst;
 
     /// How the specification `spec` of the update function of `variable` applies in this
-    /// encoding (the counterpart of [`Self::mk_update_function_call`]). Assumes a non-empty
-    /// specification subspace.
+    /// encoding (the counterpart of [`Self::mk_update_function_call`]): a specification for a
+    /// solver extension and / or a formula without function symbols, which together hold
+    /// exactly if `spec` holds in this encoding. Assumes a non-empty specification subspace.
     ///
-    /// [`ProblemEncoder`]: unchanged for an uninterpreted function, a formula for a fully
-    /// specified one. [`PerturbationEncoder`]: a formula if the output of `variable` is
-    /// perturbed, otherwise the interval of each perturbed regulator is replaced by its value
-    /// (each bound `b` by `ite(s, value, b)` for a candidate perturbation with selector `s`).
+    /// For example:
+    /// - a specification of a wild-type uninterpreted function stays as is;
+    /// - a fully specified wild-type function gives a formula;
+    /// - a perturbation can change the bounds or replace the specification (see the
+    ///   implementors).
     ///
     /// # Panics
     ///
-    /// Bounds must be `Bool`. A [`PerturbationEncoder`] panics on a candidate (`may`) output
-    /// perturbation.
+    /// Bounds must be `Bool`.
     fn encode_update_function_spec(&self, variable: VariableId, spec: FnSpec)
     -> UpdateFunctionSpec;
 }
 
 /// How a specification of an update function applies in an encoding (see
-/// [`Encoder::encode_update_function_spec`]). Some specifications are directly transformed
-/// into formulas (when no function symbols are needed), others are left as `FnSpec` to
-/// be enforced by a solver extension.
+/// [`Encoder::encode_update_function_spec`]): a specification left for a solver extension, a
+/// formula without function symbols asserted directly, or both (e.g., used for a candidate
+/// output perturbation). Together, they hold exactly if the original specification holds.
 #[derive(Clone, Debug)]
-pub enum UpdateFunctionSpec {
+pub struct UpdateFunctionSpec {
     /// A specification of the uninterpreted update function, to be enforced by a solver
     /// extension.
-    Function(FnSpec),
-    /// A formula without function symbols that holds exactly if the specification holds.
-    Formula(Bool),
+    pub specification: Option<FnSpec>,
+    /// A formula without function symbols, asserted directly to the solver.
+    pub formula: Option<Bool>,
 }
 
 /// Result of [`ProblemEncoder::check_sidecars`].

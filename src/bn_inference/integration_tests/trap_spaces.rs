@@ -10,8 +10,7 @@ use crate::bn_inference::integration_tests::{
     problem_from_aeon,
 };
 use crate::bn_inference::{
-    BlockingAtom, Encoder, InferenceProblem, PerturbationEntry, PerturbationMode,
-    PerturbationValue, PerturbedElement, ProblemEncoder, SpaceLiteral,
+    BlockingAtom, Encoder, InferenceProblem, PerturbedElement, ProblemEncoder, SpaceLiteral,
 };
 use crate::smt_solver::Solver;
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
@@ -247,44 +246,55 @@ fn trap_space_of_perturbed_fully_specified_function() -> Result<(), anyhow::Erro
     })
 }
 
-/// Test that the trap spaces of `perturbed-trap-candidate.aeon` force their candidate regulation perturbations:
-/// `on` must be selected, `off` must not be (decoded as unperturbed, and unsatisfiable once its
-/// selector is asserted).
+/// Test that the trap spaces of `perturbed-trap-candidate.aeon` force their candidate
+/// perturbations: `on` and `ko` must be selected, `off` and `oe` must not be (decoded as
+/// unperturbed, and unsatisfiable once their selector is asserted).
 #[test]
-fn trap_spaces_force_candidate_regulation_perturbations() -> Result<(), anyhow::Error> {
-    let model = std::fs::read_to_string("data/example_trap_space/perturbed-trap-candidate.aeon")?;
+fn trap_spaces_force_candidate_perturbations() -> Result<(), anyhow::Error> {
+    let aeon = std::fs::read_to_string("data/example_trap_space/perturbed-trap-candidate.aeon")?;
     for_each_monotonicity_encoding(|encoding| {
-        let problem = problem_from_aeon(&model)?;
+        let problem = problem_from_aeon(&aeon)?;
         let a = problem.find_variable("a").expect("`a` exists");
         let b = problem.find_variable("b").expect("`b` exists");
-
-        let (encoder, mut solver) = prepare_solver_for_exact(problem, true, encoding)?;
-        let model = solver.check()?.expect("The problem must be satisfiable.");
-        check_trap_spaces(&encoder, &solver, &model)?;
-
         let edge = PerturbedElement::Regulation {
             regulator: b,
             target: a,
         };
+        let output = PerturbedElement::Variable(a);
+
+        let (encoder, mut solver) = prepare_solver_for_exact(problem, true, encoding)?;
+        let model = solver.check()?.expect("The problem must be satisfiable.");
+        check_trap_spaces(&encoder, &solver, &model)?;
         anyhow::ensure!(encoder.decode_perturbed_element("on", edge, &model) == Some(1));
+        anyhow::ensure!(encoder.decode_perturbed_element("ko", output, &model) == Some(0));
         anyhow::ensure!(
             encoder
                 .decode_perturbed_element("off", edge, &model)
                 .is_none()
         );
-
-        // The decoded `None` above may only be Z3's default (`false`) for the selector, so also
-        // check that selecting `off` is impossible: with `b -> a` fixed to 0, `f_a` reads 0 and
-        // leaves `a = 1` in `ts_off`.
-        let selector = encoder
-            .perturbation_selector_symbol("off", edge)
-            .expect("`off` is a candidate perturbation")
-            .clone();
-        solver.assert(&selector)?;
         anyhow::ensure!(
-            solver.check()?.is_none(),
-            "the candidate perturbation `off` must not be selectable"
+            encoder
+                .decode_perturbed_element("oe", output, &model)
+                .is_none()
         );
+
+        // The decoded `None`s above may only be Z3's default (`false`) for the selectors, so also
+        // check that selecting `off` or `oe` is impossible:
+        // - `off`: with `b -> a` fixed to 0, `f_a` reads 0 and leaves `a = 1` in `ts_off`;
+        // - `oe`: with `a` over-expressed, the update of `a` is 1 and leaves `a = 0` in `ts_oe`.
+        for (name, element) in [("off", edge), ("oe", output)] {
+            let problem = problem_from_aeon(&aeon)?;
+            let (encoder, mut solver) = prepare_solver_for_exact(problem, true, encoding)?;
+            let selector = encoder
+                .perturbation_selector_symbol(name, element)
+                .expect("a candidate perturbation")
+                .clone();
+            solver.assert(&selector)?;
+            anyhow::ensure!(
+                solver.check()?.is_none(),
+                "the candidate perturbation `{name}` must not be selectable"
+            );
+        }
         Ok(())
     })
 }
@@ -395,23 +405,9 @@ fn space_projections_block_the_literals() -> Result<(), anyhow::Error> {
     Ok(())
 }
 
-/// Test for rejected inputs: a trap space under a candidate output perturbation, and a space in a
-/// multivalued model.
+/// Test for rejected inputs: a space in a multivalued model.
 #[test]
 fn invalid_inputs_are_rejected() -> Result<(), anyhow::Error> {
-    // A trap space of a network with a candidate output perturbation.
-    let mut problem = mk_problem_with_space("a -?? a\n")?;
-    let a = problem.find_variable("a").expect("`a` exists");
-    let entry = PerturbationEntry {
-        value: PerturbationValue::Fixed(0),
-        mode: PerturbationMode::May,
-    };
-    let candidate = BTreeMap::from([(PerturbedElement::Variable(a), entry)]);
-    problem.declare_perturbation("cand", candidate)?;
-    let perturbed = problem.assert_perturbed_constraint("cand", SpaceIsTrapSpace::new("ts"));
-    assert!(perturbed.is_err());
-
-    // A space in a multivalued model.
     let mut problem = InferenceProblem::new();
     problem.declare_variable("x", (0, 2));
     problem.declare_space("ts")?;

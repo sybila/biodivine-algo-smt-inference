@@ -1,4 +1,4 @@
-use crate::smt_solver::utils::{MapDynAst, Monotonicity, model_eval_bool};
+use crate::smt_solver::utils::{MapDynAst, Monotonicity, fold_not, model_eval_bool};
 use std::collections::BTreeMap;
 use z3::ast::{Ast, Bool, forall_const};
 use z3::{FuncDecl, Model};
@@ -253,7 +253,7 @@ impl FnSpec {
         //   `(low_i & !other_high_i) | (other_low_i & !high_i)`.
 
         // The output part `C`.
-        let Some(output) = mk_clause([negate(&self.out.0), other.out.1.clone()]) else {
+        let Some(output) = mk_clause([fold_not(&self.out.0), other.out.1.clone()]) else {
             return Vec::new();
         };
 
@@ -263,7 +263,7 @@ impl FnSpec {
         for ((low, high), (other_low, other_high)) in self.args.iter().zip(&other.args) {
             let argument_branches = [
                 mk_clause([low.clone(), other_low.clone()]),
-                mk_clause([negate(high), negate(other_high)]),
+                mk_clause([fold_not(high), fold_not(other_high)]),
             ]
             .into_iter()
             .flatten()
@@ -306,7 +306,7 @@ impl FnSpec {
             let mut disjuncts = output;
             for ((low, high), (other_low, other_high)) in self.args.iter().zip(&other.args) {
                 for (lower, upper) in [(low, other_high), (other_low, high)] {
-                    match mk_conjunction([lower.clone(), negate(upper)]) {
+                    match mk_conjunction([lower.clone(), fold_not(upper)]) {
                         Conjunction::False => {}
                         Conjunction::True => return Vec::new(),
                         Conjunction::Formula(formula) => disjuncts.push(formula),
@@ -416,15 +416,6 @@ impl MonotoneFnSpec {
 
     pub fn down(&self) -> &FnSpec {
         &self.down
-    }
-}
-
-/// The negation of `literal`, folded to a constant if `literal` is one (Z3 does not fold
-/// `not true` by itself, so `as_bool` would not recognize it).
-fn negate(literal: &Bool) -> Bool {
-    match literal.as_bool() {
-        Some(value) => Bool::from_bool(!value),
-        None => literal.not(),
     }
 }
 

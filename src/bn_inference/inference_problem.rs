@@ -1,7 +1,7 @@
 use crate::bn_inference::constraints::{
     AllFixedPoints, ConstraintStrings, RawConstraint, RegulatorIsEssential, RegulatorIsMonotone,
-    SoftConstraint, SpaceIsTrapSpace, StateComparison, StateIsFixedPoint, ValueComparison,
-    check_perturbation_exists, sorted_map,
+    SoftConstraint, StateComparison, StateIsFixedPoint, ValueComparison, check_perturbation_exists,
+    sorted_map,
 };
 use crate::bn_inference::{
     DynInferenceConstraint, InferenceConstraint, PerturbationEntry, PerturbationMode,
@@ -469,8 +469,7 @@ impl InferenceProblem {
     /// Same as [`Self::assert_dyn_constraint`], but also applies `perturbation` to that constraint.
     ///
     /// Currently, regulation constraints ([`RegulatorIsEssential`], [`RegulatorIsMonotone`]) can
-    /// only be asserted on the unperturbed network, and [`SpaceIsTrapSpace`] only under a
-    /// perturbation without a candidate (`may`) output entry, so the others are rejected.
+    /// only be asserted on the unperturbed network, so they are rejected here.
     pub fn assert_perturbed_dyn_constraint(
         &mut self,
         perturbation: &str,
@@ -487,19 +486,6 @@ impl InferenceProblem {
         if let Some(kind) = wild_type_constraint {
             anyhow::bail!(
                 "`{kind}` cannot be asserted under perturbation `{perturbation}`; it applies to the unperturbed network"
-            );
-        }
-        // TODO: Allow trap spaces under candidate output perturbations (see `SpaceIsTrapSpace`).
-        if constraint.downcast_ref::<SpaceIsTrapSpace>().is_some()
-            && self.get_perturbation(perturbation).is_some_and(|it| {
-                it.iter().any(|(element, entry)| {
-                    matches!(element, PerturbedElement::Variable(_))
-                        && entry.mode == PerturbationMode::May
-                })
-            })
-        {
-            anyhow::bail!(
-                "A trap space cannot be asserted under perturbation `{perturbation}`, which has a candidate (`may`) variable entry; this is not supported yet"
             );
         }
         constraint.validate(self)?;
