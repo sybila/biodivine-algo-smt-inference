@@ -5,7 +5,7 @@ mod perturbation;
 pub use perturbation::{PerturbationEntry, PerturbationMode, PerturbationValue, PerturbedElement};
 
 mod space;
-pub use space::{Space, SpaceLiteral};
+pub use space::{Space, SpaceValue};
 
 mod legacy_annotations;
 

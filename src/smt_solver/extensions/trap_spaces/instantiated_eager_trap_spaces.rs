@@ -88,8 +88,8 @@ impl InstantiatedEagerTrapSpaces {
         for (i, first) in specifications.iter().enumerate() {
             for (j, second) in specifications.iter().enumerate() {
                 // A specification is consistent with itself if its output interval is not empty,
-                // which `SpaceIsTrapSpace` ensures (`low <= high`). Asserting it would not even be
-                // valid in general: for an empty box, the variants' boxes can still intersect.
+                // which holds since no space is empty (`low <= high`). Asserting it would not even
+                // be valid in general: for an empty box, the variants' boxes can still intersect.
                 if i != j {
                     let lemma_assertions =
                         Self::mk_consistency_lemma(first, second, cnf_expansion_cutoff);

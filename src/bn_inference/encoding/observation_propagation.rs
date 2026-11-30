@@ -1,5 +1,5 @@
 use super::ProblemEncoder;
-use crate::bn_inference::SpaceLiteral;
+use crate::bn_inference::SpaceValue;
 use crate::bn_inference::constraints::{SpaceVariablesBinding, ValueComparison};
 use crate::smt_solver::utils::TypedAst;
 use biodivine_lib_param_bn::VariableId;
@@ -16,6 +16,10 @@ impl ProblemEncoder {
     /// kept: a conflicting value makes the problem unsatisfiable through the asserted
     /// constraints. **Equivalences are not propagated transitively**.
     ///
+    /// Only hard constraints are propagated: a soft one (wrapped in a `SoftConstraint`) must stay
+    /// violable. This holds under every soft constraint strategy (also `HARD`, so that it behaves
+    /// exactly like `ENFORCED` apart from the optimization backend).
+    ///
     /// Value propagation fixes shared state atoms, so the perturbation of a constraint is
     /// ignored.
     pub(super) fn propagate_observations(&mut self) {
@@ -29,7 +33,8 @@ impl ProblemEncoder {
             {
                 values.push((state, var, value));
             }
-            // Space variable bindings `space/var in {0, 1, *}`
+            // Bindings of variables in spaces, `#<space>/<variable> in {0, 1, *}` (`[0, 0]`,
+            // `[1, 1]`, `[0, 1]`)
             if let Some(binding) = constraint.downcast_ref::<SpaceVariablesBinding>() {
                 self.collect_space_variable_bindings(binding, &mut values, &mut equivalences);
             }
@@ -51,9 +56,10 @@ impl ProblemEncoder {
         }
     }
 
-    /// The bounds that `binding` fixes: constant values, and `low = high` equivalences for
-    /// literal options `{0, 1}`. This mirrors the closed forms of [`SpaceVariablesBinding`]'s
-    /// assertion.
+    /// The bounds that `binding` fixes: constant values where fully determined, and `low = high`
+    /// equivalences for the allowed values set `{0, 1}` (e.g., both bounds are symbolic but equal).
+    ///
+    /// This mirrors the closed forms of [`SpaceVariablesBinding`]'s assertion.
     ///
     /// **Boolean only:** the values are `0` / `1` of `Bool` bound atoms.
     fn collect_space_variable_bindings(
@@ -68,10 +74,11 @@ impl ProblemEncoder {
             .expect("Correctness violation: Space does not exist.");
         let (low, high) = (space.low().to_string(), space.high().to_string());
 
-        for (&var, literals) in binding.allowed_values() {
-            // Triplet of indicators for the possible space literals `{0, 1, *}`
-            let allowed = [SpaceLiteral::Zero, SpaceLiteral::One, SpaceLiteral::Any]
-                .map(|literal| literals.contains(&literal));
+        for (&var, space_values) in binding.allowed_values() {
+            // Triplet of indicators for the possible values `0` (`[0, 0]`), `1`
+            // (`[1, 1]`), and `*` (`[0, 1]`)
+            let allowed = [SpaceValue::Zero, SpaceValue::One, SpaceValue::Any]
+                .map(|space_value| space_values.contains(&space_value));
 
             let (low_value, high_value) = match allowed {
                 // [low, high] = [0, 0]

@@ -366,6 +366,7 @@ fn run_trap_space_examples() {
     let models = [
         ("simple-trap", "1\n"),
         ("two-trap-monotone", "1\n"),
+        ("two-trap-monotone-native", "1\n"),
         ("fully-spec-fp", "1\n"),
         ("4v-trap-hierarchy", "1\n"),
         ("3v-trap-hierarchy", "1\n"),

@@ -17,8 +17,8 @@ fn json_fixed_points_are_read() -> Result<(), anyhow::Error> {
     Ok(())
 }
 
-/// Test that malformed annotations are rejected: `#! trap` with a wrong literal or without a space
-/// name, and `#! fix` with an unknown variable.
+/// Test that malformed annotations are rejected: `#! trap` with a wrong space value or without a
+/// space name, and `#! fix` with an unknown variable.
 #[test]
 fn malformed_json_annotations_are_rejected() {
     for annotation in [

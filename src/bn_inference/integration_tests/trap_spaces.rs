@@ -1,20 +1,21 @@
 //! Spaces and trap spaces. The main check is exhaustive, on the decoded network (perturbed, for a
 //! trap space of a perturbed network): for every space and variable, every input in the space
 //! (projected to the regulators) gives an output in the space. The other tests cover variable
-//! bindings, projections, and rejected inputs. The legacy JSON annotations (`#! trap`, `#! fix`)
-//! are tested in `legacy_annotations.rs`.
+//! bindings, the native syntax (`#! space : ...`, space comparisons), projections, and rejected
+//! inputs. The legacy JSON annotations (`#! trap`, `#! fix`) are tested in
+//! `legacy_annotations.rs`.
 
 use crate::bn_inference::constraints::{SpaceIsTrapSpace, SpaceVariablesBinding};
 use crate::bn_inference::integration_tests::{
     for_each_monotonicity_encoding, prepare_solver_for_enumeration, prepare_solver_for_exact,
-    problem_from_aeon,
+    problem_from_aeon, problem_from_aeon_with,
 };
 use crate::bn_inference::{
-    BlockingAtom, Encoder, InferenceProblem, PerturbedElement, ProblemEncoder, SpaceLiteral,
+    BlockingAtom, Encoder, InferenceProblem, PerturbedElement, ProblemEncoder, SpaceValue,
 };
 use crate::smt_solver::Solver;
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
-use SpaceLiteral::{Any, One, Zero};
+use SpaceValue::{Any, One, Zero};
 use biodivine_lib_param_bn::RegulatoryGraph;
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
@@ -28,12 +29,12 @@ fn mk_problem_with_space(graph: &str) -> Result<InferenceProblem, anyhow::Error>
     Ok(problem)
 }
 
-/// The values a literal allows.
-fn values(literal: SpaceLiteral) -> Vec<u32> {
-    match literal {
-        SpaceLiteral::Zero => vec![0],
-        SpaceLiteral::One => vec![1],
-        SpaceLiteral::Any => vec![0, 1],
+/// The Boolean values that a value in a space (`0`, `1`, `*`) allows.
+fn values(space_value: SpaceValue) -> Vec<u32> {
+    match space_value {
+        SpaceValue::Zero => vec![0],
+        SpaceValue::One => vec![1],
+        SpaceValue::Any => vec![0, 1],
     }
 }
 
@@ -67,12 +68,12 @@ fn check_trap_spaces(
             None => BTreeMap::new(),
         };
         let perturbed = |element| decoded.get(&element).copied().flatten();
-        let literals = encoder.decode_space(&space, model);
+        let space_values = encoder.decode_space(&space, model);
         anyhow::ensure!(
-            literals.values().all(Option::is_some),
-            "space `{space}` is empty: {literals:?}"
+            space_values.values().all(Option::is_some),
+            "space `{space}` is empty: {space_values:?}"
         );
-        let allowed = |var| values(literals[&var].expect("Checked above."));
+        let allowed = |var| values(space_values[&var].expect("Checked above."));
         for var in problem.variables() {
             if let Some(value) = perturbed(PerturbedElement::Variable(var)) {
                 anyhow::ensure!(
@@ -153,6 +154,7 @@ fn example_models_have_their_trap_spaces() -> Result<(), anyhow::Error> {
     let models = [
         "simple-trap",
         "two-trap-monotone",
+        "two-trap-monotone-native",
         "3v-trap-hierarchy",
         "4v-trap-hierarchy",
         "fully-spec-fp",
@@ -299,29 +301,6 @@ fn trap_spaces_force_candidate_perturbations() -> Result<(), anyhow::Error> {
     })
 }
 
-/// Test that each bound variable gets one of its allowed values: a single literal (`a`, `b`)
-/// or one of two allowed values (`c`).
-#[test]
-fn space_variables_binding_restricts_the_allowed_values() -> Result<(), anyhow::Error> {
-    let mut problem = mk_problem_with_space("a -?? a\nb -?? b\nc -?? c\n")?;
-    let [a, b, c] = ["a", "b", "c"].map(|name| problem.find_variable(name).expect("exists"));
-    let allowed_values = BTreeMap::from([
-        (a, BTreeSet::from([One])),
-        (b, BTreeSet::from([Any])),
-        (c, BTreeSet::from([Zero, One])),
-    ]);
-    problem.assert_constraint(SpaceVariablesBinding::new("ts", allowed_values))?;
-
-    let (encoder, mut solver) =
-        prepare_solver_for_exact(problem, true, MonotonicityEncoding::InstantiatedEager)?;
-    let model = solver.check()?.expect("The problem must be satisfiable.");
-    let literals = encoder.decode_space("ts", &model);
-    assert_eq!(literals[&a], Some(One));
-    assert_eq!(literals[&b], Some(Any));
-    assert!(matches!(literals[&c], Some(Zero | One)));
-    Ok(())
-}
-
 /// Test that value propagation turns the atoms a binding fixes into constants: `a` in `{1}`
 /// fixes both bounds, `b` in `{0, *}` fixes `low`, and `c` in `{0, 1}` makes both bounds one atom.
 /// Without propagation, all bounds stay symbolic.
@@ -385,7 +364,7 @@ fn state_projections_skip_space_bounds() -> Result<(), anyhow::Error> {
 /// space `ts` of `a` can be `a = 0`, `a = 1`, or `a = *`, which are three solutions with each
 /// `#` atom, but one with `*/*`. Projecting an unknown space or variable is an error.
 #[test]
-fn space_projections_block_the_literals() -> Result<(), anyhow::Error> {
+fn space_projections_block_the_values() -> Result<(), anyhow::Error> {
     let encoding = MonotonicityEncoding::InstantiatedEager;
 
     let count = |projection: &str| -> Result<usize, anyhow::Error> {
@@ -403,6 +382,125 @@ fn space_projections_block_the_literals() -> Result<(), anyhow::Error> {
     assert!(count("#nope/*").is_err());
     assert!(count("#ts/b").is_err());
     Ok(())
+}
+
+/// Test a native trap space of a perturbed network: with `a` knocked out, `ts` (`a = 0`,
+/// `b = *`) is a trap space ([`check_trap_spaces`]), but not of the wild type (`f_a = b`).
+#[test]
+fn native_trap_space_under_perturbation() -> Result<(), anyhow::Error> {
+    let model = |trap_space: &str| {
+        format!(
+            "a -> b\nb -> a\n\
+            #! perturbation : declare : ko\n\
+            #! perturbation : ko : must : variable : a : 0\n\
+            #! space : declare : ts\n\
+            #! comparison : equal : `#ts/a` : 0 :\n\
+            #! comparison : equal : `#ts/b` : `*` :\n\
+            #! {trap_space} : trap_space : ts :\n"
+        )
+    };
+    for_each_monotonicity_encoding(|encoding| {
+        let problem = problem_from_aeon(&model("perturbed : ko : space"))?;
+        let perturbation = problem
+            .constraints()
+            .find_map(|(constraint, perturbation)| {
+                constraint.downcast_ref::<SpaceIsTrapSpace>()?;
+                perturbation.clone()
+            });
+        anyhow::ensure!(perturbation.as_deref() == Some("ko"));
+        let count = solve_checked(problem, encoding, 5)?;
+        anyhow::ensure!(count > 0, "the perturbed problem must be satisfiable");
+
+        let count = solve_checked(problem_from_aeon(&model("space"))?, encoding, 5)?;
+        anyhow::ensure!(count == 0, "the wild-type problem must be unsatisfiable");
+        Ok(())
+    })
+}
+
+/// Test that a space is never empty, even if it is not a trap space: the space `s` of the only
+/// variable `a` is `0`, `1`, or `*` (three solutions), never empty.
+#[test]
+fn spaces_are_never_empty() -> Result<(), anyhow::Error> {
+    let problem = problem_from_aeon("a -?? a\n#! space : declare : s\n")?;
+    let encoding = MonotonicityEncoding::InstantiatedEager;
+    let projection = [BlockingAtom::from_str("#s/*")?];
+    let (encoder, mut solver) =
+        prepare_solver_for_enumeration(problem, true, encoding, &projection)?;
+    let count = solver.check_enumerate(|_, model, _| {
+        assert!(
+            encoder
+                .decode_space("s", model)
+                .values()
+                .all(Option::is_some)
+        );
+        Ok(())
+    })?;
+    assert_eq!(count, 3);
+    Ok(())
+}
+
+/// Test the space comparisons: `in` (two lines for one variable must both hold), `equal`, and
+/// `not_equal`, which can be soft (read with weights) and can appear under a perturbation (where
+/// the perturbation plays no role). Together, they cover every closed form of a binding: `a` in
+/// `{0, *}` and in `{1, *}`, `b` in `{0}`, `c` in `{0, 1}` (`not_equal *`) and `{1}`, `d` in `{*}`.
+#[test]
+fn space_comparisons_bind_variables() -> Result<(), anyhow::Error> {
+    let model = "a -?? a\nb -?? b\nc -?? c\nd -?? d\n\
+        #! perturbation : declare : p\n\
+        #! space : declare : ts\n\
+        #! comparison : in : `#ts/a` : `{0, *}` :\n\
+        #! comparison : in : `#ts/a` : `{1, *}` :\n\
+        #! comparison : equal : `#ts/b` : 0 :\n\
+        #! comparison : not_equal : `#ts/c` : `*` : weight : 1\n\
+        #! perturbed : p : comparison : equal : `#ts/c` : 1 :\n\
+        #! comparison : equal : `#ts/d` : `*` :\n";
+
+    let hard_bindings = |problem: &InferenceProblem| {
+        let bindings = problem
+            .constraints()
+            .filter(|(c, _)| c.downcast_ref::<SpaceVariablesBinding>().is_some());
+        bindings.count()
+    };
+    // Read with weights, the `not_equal` binding is soft.
+    assert_eq!(hard_bindings(&problem_from_aeon_with(model, true)?), 5);
+
+    let problem = problem_from_aeon(model)?;
+    assert_eq!(hard_bindings(&problem), 6);
+    let [a, b, c, d] =
+        ["a", "b", "c", "d"].map(|name| problem.find_variable(name).expect("exists"));
+    let (encoder, mut solver) =
+        prepare_solver_for_exact(problem, true, MonotonicityEncoding::InstantiatedEager)?;
+    let model = solver.check()?.expect("The problem must be satisfiable.");
+    let space_values = encoder.decode_space("ts", &model);
+    assert_eq!(space_values[&a], Some(Any));
+    assert_eq!(space_values[&b], Some(Zero));
+    assert_eq!(space_values[&c], Some(One));
+    assert_eq!(space_values[&d], Some(Any));
+    Ok(())
+}
+
+/// Test that malformed native space annotations are rejected, one case per rule.
+#[test]
+fn malformed_native_annotations_are_rejected() {
+    for annotations in [
+        // An incomplete line, an unknown operand, and an unknown variable.
+        "#! space : declare : ts\n#! comparison : in : `#ts/a`",
+        "#! comparison : equal : `x` : 0 :",
+        "#! space : declare : ts\n#! comparison : in : `#ts/x` : 0 :",
+        // An invalid space value, and an unsupported combination (a variable in a space on the
+        // right).
+        "#! space : declare : ts\n#! comparison : in : `#ts/a` : `{0, 2}` :",
+        "#! space : declare : ts\n#! comparison : equal : 0 : `#ts/a` :",
+        // The old binding syntax, and a `weight` on a trap space (always hard).
+        "#! space : declare : ts\n#! space : ts : a : 0",
+        "#! space : declare : ts\n#! space : trap_space : ts : weight : 1",
+    ] {
+        let model = format!("a -?? a\n{annotations}\n");
+        assert!(
+            problem_from_aeon(&model).is_err(),
+            "`{annotations}` must be rejected"
+        );
+    }
 }
 
 /// Test for rejected inputs: a space in a multivalued model.

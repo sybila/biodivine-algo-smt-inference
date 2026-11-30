@@ -4,6 +4,9 @@ pub use all_fixed_points::{AFP_COUNTEREXAMPLE_STATE, AllFixedPoints};
 mod state_is_fixed_point;
 pub use state_is_fixed_point::StateIsFixedPoint;
 
+mod comparison;
+pub use comparison::{ParsedComparison, read_comparisons};
+
 mod value_comparison;
 pub use value_comparison::CmpOp;
 pub use value_comparison::ComparedValue;

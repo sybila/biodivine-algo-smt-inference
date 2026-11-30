@@ -84,7 +84,7 @@ struct Arguments {
     #[clap(long, default_value = "true")]
     propagate_observations: Option<bool>,
 
-    /// A search heuristic that makes the solver prefer `*` for trap space variables that are not
+    /// A search heuristic that makes the solver prefer `*` for space values that are not
     /// directly specified. This can help reduce the number of added trap space lemmas (under
     /// instantiated strategies). It changes only which solution is found first, not which
     /// solutions exist.
@@ -135,7 +135,14 @@ struct Arguments {
 
     /// Log level verbosity. Flag `-v` sets log level to 'info'. Manually, you can specify: 'trace', 'debug', 'info', 'warn', or 'error'.
     /// Settings 'info', 'debug' and 'trace' also enable verbose logging within Z3.
-    #[arg(long, short, num_args = 0..=1, default_missing_value = "info", require_equals = true)]
+    #[arg(
+        long,
+        short,
+        num_args = 0..=1,
+        default_missing_value = "info",
+        require_equals = true,
+        value_parser = ["trace", "debug", "info", "warn", "error"]
+    )]
     verbose: Option<String>,
 
     /// The number of solutions to enumerate (at least 1). May not include all unique solutions
@@ -148,7 +155,8 @@ struct Arguments {
     ///   - states: `*/*` all, `state/*` one state, `*/var` one variable in all states,
     ///     `state/var` one variable in one state
     ///   - spaces: `#*/*` all, `#space/*` one space, `#*/var` one variable in all spaces,
-    ///     `#space/var` one variable in one space (its literal `0`, `1`, or `*`)
+    ///     `#space/var` one variable in one space (its value: `0` = [0, 0], `1` = [1, 1],
+    ///     or `*` = [0, 1])
     ///   - functions: `$*` all, `$var` the update function of `var`
     ///   - perturbations: `@*/*` all, `@p/*` all of perturbation `p`, `@p/var` variable `var`
     ///     in `p`, `@p/r->t` regulation `r -> t` in `p`
@@ -348,14 +356,15 @@ fn print_details(
             println!("{state}: {}", values.join(", "));
         }
 
-        // A space is one line of literals (`0`, `1`, `*`) instead of its two bound states.
+        // A space is one line with the value of each variable (`0` = `[0, 0]`, `1` = `[1, 1]`,
+        // `*` = `[0, 1]`) instead of its two bound states.
         for space in encoder.problem.spaces() {
             let values = encoder
                 .decode_space(&space, model)
                 .into_iter()
-                .map(|(var, literal)| {
-                    let literal = literal.map_or("empty".to_string(), |it| it.to_string());
-                    format!("{} = {literal}", psbn.get_variable_name(var))
+                .map(|(var, space_value)| {
+                    let space_value = space_value.map_or("empty".to_string(), |it| it.to_string());
+                    format!("{} = {space_value}", psbn.get_variable_name(var))
                 })
                 .collect::<Vec<_>>();
             println!("{space}: {}", values.join(", "));
@@ -534,7 +543,7 @@ fn main() -> Result<(), anyhow::Error> {
             "info" => log::LevelFilter::Info,
             "warn" => log::LevelFilter::Warn,
             "error" => log::LevelFilter::Error,
-            _ => log::LevelFilter::Info,
+            _ => unreachable!("`verbose` only accepts the levels above"),
         };
 
         env_logger::Builder::from_default_env()

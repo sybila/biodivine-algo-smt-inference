@@ -1,7 +1,7 @@
 use crate::bn_inference::constraints::{
-    AllFixedPoints, ConstraintStrings, RawConstraint, RegulatorIsEssential, RegulatorIsMonotone,
-    SoftConstraint, StateComparison, StateIsFixedPoint, ValueComparison, check_perturbation_exists,
-    sorted_map,
+    AllFixedPoints, ComparedValue, ConstraintStrings, ParsedComparison, RawConstraint,
+    RegulatorIsEssential, RegulatorIsMonotone, SoftConstraint, SpaceIsTrapSpace, StateComparison,
+    StateIsFixedPoint, check_perturbation_exists, read_comparisons, sorted_map,
 };
 use crate::bn_inference::{
     DynInferenceConstraint, InferenceConstraint, PerturbationEntry, PerturbationMode,
@@ -11,6 +11,7 @@ use crate::smt_solver::{AstType, TypedAst};
 use biodivine_lib_param_bn::{
     BooleanNetwork, FnUpdate, ModelAnnotation, RegulatoryGraph, VariableId,
 };
+use log::warn;
 use num_rational::BigRational;
 use num_traits::Zero;
 use std::collections::{BTreeMap, BTreeSet};
@@ -655,10 +656,13 @@ impl InferenceProblem {
         psbn: &BooleanNetwork,
         annotation: &ModelAnnotation,
     ) -> Result<(), anyhow::Error> {
-        // Legacy `#! fix` first, then the state and perturbation declarations, then legacy `#! trap` (after
-        // the states, so that `declare_space` reports a clash with a declared state).
+        // Legacy `#! fix` annotations first, then the state, space, and perturbation declarations,
+        // then legacy `#! trap` annotations.
+        // Spaces follow after the states, so that `declare_space` reports a clash with declared
+        // states.
         self.initialize_json_fixed_points(annotation)?;
         self.initialize_state_declarations(annotation)?;
+        self.initialize_space_declarations(annotation)?;
         self.initialize_perturbation_declarations(annotation)?;
         self.initialize_json_trap_spaces(annotation)?;
 
@@ -673,7 +677,11 @@ impl InferenceProblem {
             self.assert_constraint(c)?;
         }
 
-        for (c, _meta) in ValueComparison::read_from(psbn, annotation)? {
+        for (c, meta) in read_comparisons(psbn, annotation)? {
+            self.assert_dyn_constraint(c.into_constraint(meta, false)?)?;
+        }
+
+        for c in SpaceIsTrapSpace::read_from(annotation)? {
             self.assert_constraint(c)?;
         }
 
@@ -697,6 +705,47 @@ impl InferenceProblem {
                 if !self.declare_state(name) {
                     anyhow::bail!("State `{name}` is declared more than once.");
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Read the native space declarations `space : declare : <name>` ([`Self::declare_space`]).
+    /// The other keys of `space` are only `trap_space` (read with the other constraints, see
+    /// [`SpaceIsTrapSpace::read_from`]); variables are bound by space comparisons
+    /// ([`read_comparisons`]).
+    fn initialize_space_declarations(
+        &mut self,
+        annotation: &ModelAnnotation,
+    ) -> Result<(), anyhow::Error> {
+        let Some(root) = annotation.get_child(&[ConstraintStrings::SPACE]) else {
+            return Ok(());
+        };
+
+        // `space` can currently only contain keys `declare` and `trap_space`, nothing else.
+        if let Some(value) = root.value() {
+            anyhow::bail!(
+                "Unexpected value `{value}` in `space`; expected `space : declare : <name>` or `space : trap_space : <name> :`"
+            );
+        }
+        if let Some(key) = sorted_map(root.children())
+            .into_keys()
+            .find(|key| *key != ConstraintStrings::DECLARE && *key != ConstraintStrings::TRAP_SPACE)
+        {
+            anyhow::bail!(
+                "Unexpected `{key}` in `space`; expected `declare` or `trap_space` (bind variables with `comparison : in : #<space>/<variable> : <values>`)"
+            );
+        }
+
+        if let Some(declare) = root.get_child(&[ConstraintStrings::DECLARE]) {
+            // There are no entries in `space : declare : {name}`, so we can bail if there is one.
+            if let Some(name) = sorted_map(declare.children()).into_keys().next() {
+                anyhow::bail!(
+                    "`space : declare : {name}` takes no entries; bind variables with `comparison : in : #{name}/<variable> : <values>`"
+                );
+            }
+            for name in declare.value().map(|it| it.lines()).into_iter().flatten() {
+                self.declare_space(name)?;
             }
         }
         Ok(())
@@ -853,8 +902,13 @@ impl InferenceProblem {
         Ok(result)
     }
 
-    /// Read `state` comparison, fixed-point, value-comparison, and `all_fixed_points` constraints under each
-    /// `perturbed / <name>` child and assert them in that perturbation context.
+    /// Assert all constraints that appear under some perturbation (prefixed by
+    /// `perturbed / <name>`) in that perturbation's context.
+    ///
+    /// A perturbation only changes update functions, so it plays no role in a constraint that
+    /// involves none: a state comparison, a value comparison without `$<variable>/<state>`, or a
+    /// space comparison. Such a constraint is the same as for the wild type; it is allowed, with a
+    /// warning.
     fn assert_perturbed_annotations(
         &mut self,
         psbn: &BooleanNetwork,
@@ -870,19 +924,74 @@ impl InferenceProblem {
             };
 
             for (c, meta) in StateComparison::read_from(annotation)? {
+                Self::warn_perturbation_plays_no_role(&perturbation, &format!("`{c}`"));
                 self.assert_parsed_constraint(perturbation.as_str(), c, meta, with_weights)?;
             }
             for (c, meta) in StateIsFixedPoint::read_from(annotation)? {
                 self.assert_parsed_constraint(perturbation.as_str(), c, meta, with_weights)?;
             }
-            for (c, meta) in ValueComparison::read_from(psbn, annotation)? {
-                self.assert_parsed_constraint(perturbation.as_str(), c, meta, with_weights)?;
+            for (c, meta) in read_comparisons(psbn, annotation)? {
+                if let Some(description) = self.describe_without_update(&c) {
+                    Self::warn_perturbation_plays_no_role(&perturbation, &description);
+                }
+                let c = c.into_constraint(meta, with_weights)?;
+                self.assert_perturbed_dyn_constraint(perturbation.as_str(), c)?;
             }
             for c in AllFixedPoints::read_from(psbn, annotation, with_weights)? {
                 self.assert_perturbed_constraint(perturbation.as_str(), c)?;
             }
+
+            let trap_spaces = SpaceIsTrapSpace::read_from(annotation)
+                .map_err(|err| anyhow::anyhow!("`perturbed : {perturbation}`: {err}"))?;
+            for c in trap_spaces {
+                self.assert_perturbed_constraint(perturbation.as_str(), c)?;
+            }
         }
         Ok(())
+    }
+
+    /// Warn that this `constraint` under `perturbed : <perturbation>` reads no update function,
+    /// so the `perturbation` plays no role in it.
+    fn warn_perturbation_plays_no_role(perturbation: &str, constraint: &str) {
+        warn!(
+            "`perturbed : {perturbation}`: {constraint} reads no update function, so the perturbation plays no role in it."
+        );
+    }
+
+    /// A description of `comparison` for the warning [`Self::warn_perturbation_plays_no_role`],
+    /// which is needed if the perturbed constraint reads no update function, i.e., the perturbation
+    /// is irrelevant. Returns `None` if the constraint reads an update function, and
+    /// `Some(description)` otherwise.
+    fn describe_without_update(&self, comparison: &ParsedComparison) -> Option<String> {
+        match comparison {
+            ParsedComparison::Value(c) if c.reads_update_function() => None,
+            ParsedComparison::Value(c) => {
+                let left = self.compared_value_name(&c.left);
+                let right = self.compared_value_name(&c.right);
+                Some(format!("`{left} {} {right}`", c.op))
+            }
+            ParsedComparison::SpaceBinding(c) => {
+                let bindings = c.allowed_values().iter().map(|(variable, space_values)| {
+                    let space_values = Vec::from_iter(space_values.iter().map(ToString::to_string));
+                    let name = &self[*variable].name;
+                    format!("`#{}/{name} in {{{}}}`", c.space(), space_values.join(", "))
+                });
+                Some(Vec::from_iter(bindings).join(", "))
+            }
+        }
+    }
+
+    /// The name of a compared value for messages: variable names instead of ids.
+    fn compared_value_name(&self, value: &ComparedValue) -> String {
+        match value {
+            ComparedValue::Constant(constant) => constant.to_string(),
+            ComparedValue::VariableInState(state, variable) => {
+                format!("{state}/{}", self[*variable].name)
+            }
+            ComparedValue::UpdateFunctionOutputInState(state, variable) => {
+                format!("${}/{state}", self[*variable].name)
+            }
+        }
     }
 
     /// Check that every `perturbed : <name>` block names a declared perturbation, so that a
@@ -936,10 +1045,13 @@ impl InferenceProblem {
         psbn: &BooleanNetwork,
         annotation: &ModelAnnotation,
     ) -> Result<(), anyhow::Error> {
-        // Legacy `#! fix` first, then the state and perturbation declarations, then legacy `#! trap` (after
-        // the states, so that `declare_space` reports a clash with a declared state).
+        // Legacy `#! fix` annotations first, then the state, space, and perturbation declarations,
+        // then legacy `#! trap` annotations.
+        // Spaces follow after the states, so that `declare_space` reports a clash with declared
+        // states.
         self.initialize_json_fixed_points(annotation)?;
         self.initialize_state_declarations(annotation)?;
+        self.initialize_space_declarations(annotation)?;
         self.initialize_perturbation_declarations(annotation)?;
         self.initialize_json_trap_spaces(annotation)?;
 
@@ -953,8 +1065,12 @@ impl InferenceProblem {
             self.assert_dyn_constraint(SoftConstraint::wrap_if_soft(c, meta)?)?;
         }
 
-        for (c, meta) in ValueComparison::read_from(psbn, annotation)? {
-            self.assert_dyn_constraint(SoftConstraint::wrap_if_soft(c, meta)?)?;
+        for (c, meta) in read_comparisons(psbn, annotation)? {
+            self.assert_dyn_constraint(c.into_constraint(meta, true)?)?;
+        }
+
+        for c in SpaceIsTrapSpace::read_from(annotation)? {
+            self.assert_constraint(c)?;
         }
 
         for c in AllFixedPoints::read_from(psbn, annotation, true)? {

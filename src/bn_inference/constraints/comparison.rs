@@ -1,0 +1,320 @@
+//! The comparison annotations `comparison : <op> : <left> : <right> :`, read in one place.
+//!
+//! Each operand is parsed on its own ([`Operand`]): a *constant* (a number, `*`, or a set `{...}`)
+//! has no meaning by itself, a *symbolic* operand refers to some component of the problem. The
+//! operator and the operand kinds decide the constraint:
+//!
+//! | operator | left | right | constraint |
+//! |---|---|---|---|
+//! | `equal`, `not_equal`, `less`, `less_equal`, `greater`, `greater_equal` | a value | a value | [`ValueComparison`] |
+//! | `in`, `equal`, `not_equal` | a variable in a space | space values | [`SpaceVariablesBinding`] |
+//!
+//! Two kinds of values appear:
+//! - A *value* is one number: a number constant, a variable's value in a state (`s/x`), or an
+//!   update function output (`$x/s`).
+//! - A *space value* is what a variable in a space (`#ts/x`) has: `0`, `1`, or `*`, the intervals
+//!   `[0, 0]`, `[1, 1]`, and `[0, 1]` of its Boolean values.
+//!
+//! A constant is read through the symbolic operand: as a value, or as space values next to a
+//! variable in a space. There, `in` takes one or a non-empty set (`{0, *}`), `equal` one, and
+//! `not_equal` one (allowing the other two). Every other combination is rejected. Lines that bind
+//! the same variable must all hold.
+
+use crate::bn_inference::constraints::{
+    CmpOp, ComparedValue, ConstraintStrings, SoftConstraint, SpaceVariablesBinding,
+    ValueComparison, sorted_map,
+};
+use crate::bn_inference::{DynInferenceConstraint, SpaceValue};
+use anyhow::{Error, anyhow, bail};
+use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation, VariableId};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The operator of a comparison.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Operator {
+    /// `in`: membership in a set.
+    In,
+    /// `equal`, `not_equal`, `less`, `less_equal`, `greater`, or `greater_equal`.
+    Cmp(CmpOp),
+}
+
+/// An operand without a meaning of its own, read through the other (symbolic) operand.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ConstantOperand {
+    /// A value, or a space value shorthand (`0`, `1`).
+    Number(u32),
+    /// The space value shorthand `*`.
+    Star,
+    /// A set `{...}` of space value shorthands, unparsed.
+    Set(Vec<String>),
+}
+
+/// An operand that refers to a variable in a state or in a space.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SymbolicOperand {
+    /// `<state>/<variable>`: a value.
+    VariableInState(String, VariableId),
+    /// `$<variable>/<state>`: a value.
+    UpdateFunctionOutputInState(String, VariableId),
+    /// `#<space>/<variable>`: a space value.
+    VariableInSpace(String, VariableId),
+}
+
+/// One operand of a comparison.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Operand {
+    Constant(ConstantOperand),
+    Symbolic(SymbolicOperand),
+}
+
+/// A comparison read from the annotations - either a simple value comparison,
+/// or a space binding of a variable in a space.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ParsedComparison {
+    /// A comparison of two values.
+    Value(ValueComparison),
+    /// A binding of a variable in a space to space values.
+    SpaceBinding(SpaceVariablesBinding),
+}
+
+/// Read all comparisons, each with its metadata (e.g., a `weight`, nested under the right operand).
+///
+/// Rejected, with the line in the message: an incomplete line, an unknown operator, operand, or
+/// variable, an invalid space value, and any combination outside the module's table. Undeclared
+/// states and spaces fail later, in validation.
+pub fn read_comparisons<'a>(
+    psbn: &BooleanNetwork,
+    annotation: &'a ModelAnnotation,
+) -> Result<Vec<(ParsedComparison, &'a ModelAnnotation)>, Error> {
+    let mut result = Vec::new();
+    let Some(comparisons) = annotation.get_child(&[ConstraintStrings::COMPARISON]) else {
+        return Ok(result);
+    };
+    // A line that stops early leaves its last part as the value of a node.
+    let incomplete = |line: &str| {
+        anyhow!("`{line}` is incomplete; expected `comparison : <op> : <left> : <right> :`")
+    };
+
+    let first_line = |value: &str| {
+        let line = value.lines().next().unwrap_or_default().trim();
+        line.trim_matches('`').to_string()
+    };
+    if let Some(value) = comparisons.value() {
+        return Err(incomplete(&format!("comparison : {}", first_line(value))));
+    }
+
+    for (op_key, lefts) in sorted_map(comparisons.children()) {
+        let op = Operator::read(op_key)?;
+        if let Some(value) = lefts.value() {
+            return Err(incomplete(&format!(
+                "comparison : {op_key} : {}",
+                first_line(value)
+            )));
+        }
+        for (left_key, rights) in sorted_map(lefts.children()) {
+            if rights.value().is_some() || rights.children().is_empty() {
+                return Err(incomplete(&format!("comparison : {op_key} : {left_key}")));
+            }
+            for (right_key, metadata) in sorted_map(rights.children()) {
+                let comparison = Operand::read(left_key, psbn)
+                    .and_then(|left| {
+                        let right = Operand::read(right_key, psbn)?;
+                        ParsedComparison::new(op, op_key, left, right)
+                    })
+                    .map_err(|err| {
+                        anyhow!("`comparison : {op_key} : {left_key} : {right_key}`: {err}")
+                    })?;
+                result.push((comparison, metadata));
+            }
+        }
+    }
+    Ok(result)
+}
+
+impl ParsedComparison {
+    /// The constraint of `op` (written `op_key`) on `left` and `right`, by the module's table.
+    fn new(op: Operator, op_key: &str, left: Operand, right: Operand) -> Result<Self, Error> {
+        use Operand::{Constant, Symbolic};
+        match (op, left, right) {
+            (Operator::Cmp(op), left, right) if left.is_value() && right.is_value() => {
+                let (left, right) = (left.into_compared_value(), right.into_compared_value());
+                Ok(Self::Value(ValueComparison::new(left, op, right)))
+            }
+            (op, Symbolic(SymbolicOperand::VariableInSpace(space, variable)), Constant(right))
+                if matches!(
+                    op,
+                    Operator::In | Operator::Cmp(CmpOp::Equal | CmpOp::NotEqual)
+                ) =>
+            {
+                let space_values = match op {
+                    Operator::In => right.as_space_values()?,
+                    Operator::Cmp(CmpOp::Equal) => BTreeSet::from([right.as_space_value()?]),
+                    _ => {
+                        let excluded = right.as_space_value()?;
+                        [SpaceValue::Zero, SpaceValue::One, SpaceValue::Any]
+                            .into_iter()
+                            .filter(|it| *it != excluded)
+                            .collect()
+                    }
+                };
+                let allowed_values = BTreeMap::from([(variable, space_values)]);
+                Ok(Self::SpaceBinding(SpaceVariablesBinding::new(
+                    &space,
+                    allowed_values,
+                )))
+            }
+            (_, left, right) => {
+                let in_space =
+                    |it: &Operand| matches!(it, Symbolic(SymbolicOperand::VariableInSpace(..)));
+                let hint = if in_space(&right) && !in_space(&left) {
+                    "; a variable in a space must be the left operand"
+                } else {
+                    ""
+                };
+                bail!(
+                    "cannot compare {} with {} using `{op_key}`{hint}",
+                    left.kind(),
+                    right.kind()
+                )
+            }
+        }
+    }
+
+    /// The constraint, soft if `with_weights` and `metadata` has a `weight` or `priority_class`.
+    pub fn into_constraint(
+        self,
+        metadata: &ModelAnnotation,
+        with_weights: bool,
+    ) -> Result<DynInferenceConstraint, Error> {
+        Ok(match (self, with_weights) {
+            (Self::Value(c), true) => SoftConstraint::wrap_if_soft(c, metadata)?,
+            (Self::Value(c), false) => Box::new(c),
+            (Self::SpaceBinding(c), true) => SoftConstraint::wrap_if_soft(c, metadata)?,
+            (Self::SpaceBinding(c), false) => Box::new(c),
+        })
+    }
+}
+
+impl Operator {
+    fn read(key: &str) -> Result<Self, Error> {
+        if key == ConstraintStrings::IN {
+            return Ok(Operator::In);
+        }
+        CmpOp::read_from_key(key).map(Operator::Cmp).map_err(|_| {
+            anyhow!(
+                "`comparison : {key}` has an unknown operator; expected `in`, `equal`, `not_equal`, `less`, `less_equal`, `greater`, or `greater_equal`"
+            )
+        })
+    }
+}
+
+impl Operand {
+    /// Parse an operand (see [`ConstantOperand`] and [`SymbolicOperand`]).
+    fn read(key: &str, psbn: &BooleanNetwork) -> Result<Self, Error> {
+        let key = key.trim();
+        let variable = |name: &str| {
+            psbn.as_graph()
+                .find_variable(name)
+                .ok_or_else(|| anyhow!("unknown variable `{name}` in `{key}`"))
+        };
+        if let Some(set) = key.strip_prefix('{').and_then(|it| it.strip_suffix('}')) {
+            let elements = if set.trim().is_empty() {
+                Vec::new()
+            } else {
+                set.split(',').map(|it| it.trim().to_string()).collect()
+            };
+            return Ok(Self::Constant(ConstantOperand::Set(elements)));
+        }
+        if key == "*" {
+            return Ok(Self::Constant(ConstantOperand::Star));
+        }
+        if let Ok(number) = key.parse::<u32>() {
+            return Ok(Self::Constant(ConstantOperand::Number(number)));
+        }
+        let symbolic = if let Some(rest) = key.strip_prefix('#') {
+            let Some((space, name)) = rest.split_once('/') else {
+                bail!("`{key}` is not a variable in a space `#<space>/<variable>`");
+            };
+            SymbolicOperand::VariableInSpace(space.to_string(), variable(name)?)
+        } else if let Some(rest) = key.strip_prefix('$') {
+            let Some((name, state)) = rest.split_once('/') else {
+                bail!("`{key}` is not an update function output `$<variable>/<state>`");
+            };
+            SymbolicOperand::UpdateFunctionOutputInState(state.to_string(), variable(name)?)
+        } else if let Some((state, name)) = key.split_once('/') {
+            SymbolicOperand::VariableInState(state.to_string(), variable(name)?)
+        } else {
+            bail!(
+                "`{key}` is not an operand; expected a number, `*`, a set `{{...}}`, `<state>/<variable>`, `$<variable>/<state>`, or `#<space>/<variable>`"
+            );
+        };
+        Ok(Self::Symbolic(symbolic))
+    }
+
+    /// Whether this is a value: a number, `<state>/<variable>`, or `$<variable>/<state>`.
+    fn is_value(&self) -> bool {
+        matches!(
+            self,
+            Self::Constant(ConstantOperand::Number(_))
+                | Self::Symbolic(
+                    SymbolicOperand::VariableInState(..)
+                        | SymbolicOperand::UpdateFunctionOutputInState(..)
+                )
+        )
+    }
+
+    /// This value as a [`ComparedValue`]; panics if it is not one ([`Self::is_value`]).
+    fn into_compared_value(self) -> ComparedValue {
+        match self {
+            Self::Constant(ConstantOperand::Number(number)) => ComparedValue::Constant(number),
+            Self::Symbolic(SymbolicOperand::VariableInState(state, variable)) => {
+                ComparedValue::VariableInState(state, variable)
+            }
+            Self::Symbolic(SymbolicOperand::UpdateFunctionOutputInState(state, variable)) => {
+                ComparedValue::UpdateFunctionOutputInState(state, variable)
+            }
+            _ => unreachable!("Correctness violation: The operand is not a value."),
+        }
+    }
+
+    /// The kind of this operand, for messages.
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Constant(ConstantOperand::Number(_)) => "a number",
+            Self::Constant(ConstantOperand::Star) => "`*`",
+            Self::Constant(ConstantOperand::Set(_)) => "a set",
+            Self::Symbolic(SymbolicOperand::VariableInState(..)) => "a variable in a state",
+            Self::Symbolic(SymbolicOperand::UpdateFunctionOutputInState(..)) => {
+                "an update function output"
+            }
+            Self::Symbolic(SymbolicOperand::VariableInSpace(..)) => "a variable in a space",
+        }
+    }
+}
+
+impl ConstantOperand {
+    /// This constant as one space value: `0` (`[0, 0]`), `1` (`[1, 1]`), or `*` (`[0, 1]`).
+    /// **Boolean only.**
+    fn as_space_value(&self) -> Result<SpaceValue, Error> {
+        match self {
+            Self::Number(0) => Ok(SpaceValue::Zero),
+            Self::Number(1) => Ok(SpaceValue::One),
+            Self::Star => Ok(SpaceValue::Any),
+            Self::Number(number) => {
+                bail!("`{number}` is not a space value (`0`, `1`, or `*`)")
+            }
+            Self::Set(_) => bail!("expected one space value, not a set"),
+        }
+    }
+
+    /// This constant as space values: one, or a non-empty set.
+    fn as_space_values(&self) -> Result<BTreeSet<SpaceValue>, Error> {
+        match self {
+            Self::Set(elements) if elements.is_empty() => {
+                bail!("an empty set of space values is not allowed")
+            }
+            Self::Set(elements) => elements.iter().map(|it| it.parse()).collect(),
+            single => Ok(BTreeSet::from([single.as_space_value()?])),
+        }
+    }
+}

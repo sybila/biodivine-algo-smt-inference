@@ -21,8 +21,8 @@ pub const DEFAULT_CNF_EXPANSION_CUTOFF: u64 = 32;
 /// interval is empty and the box is not, no function satisfies the specification.
 ///
 /// **Boolean only:** the function, its arguments, and all bounds are `Bool`, so an interval is
-/// `0`, `1`, `*` (`[0, 1]`), or empty in a given model (a non-empty box is then a cube of the
-/// input space). Functions with `Int` arguments or output are not supported (see
+/// `0` (`[0, 0]`), `1` (`[1, 1]`), `*` (`[0, 1]`), or empty in a given model (a non-empty box is
+/// then a cube of the input space). Functions with `Int` arguments or output are not supported (see
 /// `FunctionData::add_specification`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FnSpec {

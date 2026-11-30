@@ -1,7 +1,7 @@
 //! Readers of the legacy JSON annotations (deprecated, but supported):
 //!
 //! - `fix : <state> : {"<variable>": <value>, ...}`: a fixed point with listed values;
-//! - `trap : <space> : {"<variable>": <literals>, ...}`: a space with allowed literals, also as
+//! - `trap : <space> : {"<variable>": <values>, ...}`: a space with allowed values, also as
 //!   `perturbed : <perturbation> : trap : ...` (a trap space of the perturbed network).
 //!
 //! Both JSON forms parse, plain and escaped as #`{...}`#. A repeated JSON key takes the last
@@ -11,7 +11,7 @@ use crate::bn_inference::constraints::{
     ConstraintStrings, SpaceIsTrapSpace, SpaceVariablesBinding, StateIsFixedPoint, ValueComparison,
     sorted_map,
 };
-use crate::bn_inference::{InferenceProblem, SpaceLiteral};
+use crate::bn_inference::{InferenceProblem, SpaceValue};
 use anyhow::bail;
 use biodivine_lib_param_bn::ModelAnnotation;
 use std::collections::{BTreeMap, BTreeSet};
@@ -73,19 +73,20 @@ impl InferenceProblem {
         Ok(())
     }
 
-    /// Read legacy JSON trap-space annotations `trap : <space> : {"<variable>": <literals>, ...}`,
-    /// where `<literals>` is `0`, `1`, `"*"`, or a non-empty array of these (the allowed literals
+    /// Read legacy JSON trap-space annotations `trap : <space> : {"<variable>": <values>, ...}`,
+    /// where `<values>` is `0` (`[0, 0]`), `1` (`[1, 1]`), `"*"` (`[0, 1]`), or a non-empty
+    /// array of these (the allowed values
     /// of the variable). Each one declares its space, requires it to be a trap space
     /// ([`SpaceIsTrapSpace`], under `perturbation` if given), and binds the listed variables to
-    /// their allowed literals ([`SpaceVariablesBinding`]; a state constraint, so it is not
+    /// their allowed values ([`SpaceVariablesBinding`]; a state constraint, so it is not
     /// perturbed). All of these are hard constraints.
     ///
     /// Under a perturbation, `annotation` is the `perturbed : <perturbation>` node.
     ///
     /// # Errors
     ///
-    /// Fails on invalid JSON or literals, an unknown variable, a repeated space, a missing space
-    /// name, or any annotation nested under the space (e.g., `weight`).
+    /// Fails on invalid JSON or space values, an unknown variable, a repeated space, a missing
+    /// space name, or any annotation nested under the space (e.g., `weight`).
     fn initialize_json_trap_spaces_of(
         &mut self,
         annotation: &ModelAnnotation,
@@ -121,14 +122,14 @@ impl InferenceProblem {
                 let Some(variable) = self.find_variable(&variable_name) else {
                     anyhow::bail!("Unknown variable `{variable_name}` in `{trap} : {space}`");
                 };
-                let literals = literals_from_json(&value).map_err(|err| {
+                let space_values = space_values_from_json(&value).map_err(|err| {
                     anyhow::anyhow!("Variable `{variable_name}` in `{trap} : {space}`: {err}")
                 })?;
 
-                // Dont add the case where everything is allowed. If all three literals are possible, it only excludes
-                // the "empty" value, which `SpaceIsTrapSpace` already excludes (always enforces `low <= high`).
-                if literals.len() < 3 {
-                    allowed_values.insert(variable, literals);
+                // If all three values are possible, it only excludes the "empty" case, which
+                // no space has since `low <= high` is asserted for every variable.
+                if space_values.len() < 3 {
+                    allowed_values.insert(variable, space_values);
                 }
             }
 
@@ -147,38 +148,40 @@ impl InferenceProblem {
     }
 }
 
-/// Read one subspace value from JSON: the numbers `0` / `1`, or the strings `"0"` / `"1"` / `"*"`.
+/// Read the value of a variable in a space from JSON: the numbers `0` / `1`, or the strings `"0"` / `"1"` / `"*"`.
 /// This is *Boolean only* for now.
-fn literal_from_json(value: &serde_json::Value) -> Result<SpaceLiteral, anyhow::Error> {
-    let literal = match value {
+fn space_value_from_json(value: &serde_json::Value) -> Result<SpaceValue, anyhow::Error> {
+    let space_value = match value {
         serde_json::Value::Number(number) => match number.as_u64() {
-            Some(0) => Some(SpaceLiteral::Zero),
-            Some(1) => Some(SpaceLiteral::One),
+            Some(0) => Some(SpaceValue::Zero),
+            Some(1) => Some(SpaceValue::One),
             _ => None,
         },
         serde_json::Value::String(string) => match string.as_str() {
-            "0" => Some(SpaceLiteral::Zero),
-            "1" => Some(SpaceLiteral::One),
-            "*" => Some(SpaceLiteral::Any),
+            "0" => Some(SpaceValue::Zero),
+            "1" => Some(SpaceValue::One),
+            "*" => Some(SpaceValue::Any),
             _ => None,
         },
         _ => None,
     };
-    match literal {
-        Some(literal) => Ok(literal),
-        None => bail!("`{value}` is not a space literal (`0`, `1`, or `\"*\"`)"),
+    match space_value {
+        Some(space_value) => Ok(space_value),
+        None => bail!("`{value}` is not a space value (`0`, `1`, or `\"*\"`)"),
     }
 }
 
-/// Read the list of allowed literals of one variable from JSON (e.g. `[1, "*"]` or `0`).
-/// A single literal is allowed without the brackets and is read as a singleton set; a list
+/// Read the list of allowed values of one variable from JSON (e.g. `[1, "*"]` or `0`).
+/// A single value is allowed without the brackets and is read as a singleton set; a list
 /// must be non-empty. This is *Boolean only* for now.
-fn literals_from_json(value: &serde_json::Value) -> Result<BTreeSet<SpaceLiteral>, anyhow::Error> {
+fn space_values_from_json(
+    value: &serde_json::Value,
+) -> Result<BTreeSet<SpaceValue>, anyhow::Error> {
     match value {
         serde_json::Value::Array(values) if values.is_empty() => {
-            bail!("An empty set of space literals is not allowed")
+            bail!("An empty set of space values is not allowed")
         }
-        serde_json::Value::Array(values) => values.iter().map(literal_from_json).collect(),
-        other => Ok(BTreeSet::from([literal_from_json(other)?])),
+        serde_json::Value::Array(values) => values.iter().map(space_value_from_json).collect(),
+        other => Ok(BTreeSet::from([space_value_from_json(other)?])),
     }
 }

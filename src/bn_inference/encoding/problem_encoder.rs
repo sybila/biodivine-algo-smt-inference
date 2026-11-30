@@ -142,8 +142,8 @@ impl ProblemEncoder {
     /// monotonicity extensions. Does not construct a [`Solver`].
     ///
     /// If `propagate_observations` is set to `true`, the encoder will try to inline known
-    /// values of atoms that are fully determined by observations and space variable bindings
-    /// (see `propagate_observations`).
+    /// values of atoms that are fully determined by observations and bindings of variables in
+    /// spaces (see `propagate_observations`).
     ///
     /// The monotonicity extension is built from `monotonicity` via [`build_monotonicity_extension`].
     /// `optimize_boolean_quantifiers` is forwarded there and is only used by
@@ -520,11 +520,14 @@ impl ProblemEncoder {
         Ok(solver)
     }
 
-    /// Assert every constraint into an already constructed [`Solver`].
+    /// Assert that every declared space is non-empty, then assert every constraint into an already
+    /// constructed [`Solver`].
     ///
     /// A constraint with a perturbation name is asserted through the [`PerturbationEncoder`]
     /// for that name, built once per perturbation. Other constraints use this wild-type encoder.
     pub(crate) fn assert_into(&self, solver: &mut Solver) -> Result<(), anyhow::Error> {
+        self.assert_spaces_not_empty(solver)?;
+
         let encoders = self
             .problem
             .perturbations()
@@ -541,6 +544,35 @@ impl ProblemEncoder {
                 None => self,
             };
             constraint.assert_self(encoder, solver)?;
+        }
+        Ok(())
+    }
+
+    /// Assert `low <= high` for every variable of every space: spaces cannot be empty (to
+    /// allow for optional spaces, we can use a selector variable).
+    ///
+    /// **Boolean only**, like spaces.
+    fn assert_spaces_not_empty(&self, solver: &mut Solver) -> Result<(), anyhow::Error> {
+        for name in self.problem.spaces() {
+            let space = self
+                .problem
+                .get_space(&name)
+                .expect("Correctness violation: Space does not exist.");
+            let bound = |state: &str, variable: VariableId| {
+                self.state_atom(state, variable)
+                    .as_bool()
+                    .expect("Correctness violation: Space atoms must be `Bool`.")
+                    .clone()
+            };
+
+            let conjuncts = self
+                .problem
+                .variables()
+                .map(|v| bound(space.low(), v).implies(bound(space.high(), v)))
+                .collect::<Vec<_>>();
+
+            info!("Asserting: space `{name}` is not empty.");
+            solver.assert(&Bool::and(&conjuncts))?;
         }
         Ok(())
     }

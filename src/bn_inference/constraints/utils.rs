@@ -22,6 +22,9 @@ impl ConstraintStrings {
     pub const ALL_FIXED_POINTS: &str = "all_fixed_points";
     pub const FIX: &str = "fix";
     pub const TRAP: &str = "trap";
+    pub const SPACE: &str = "space";
+    pub const TRAP_SPACE: &str = "trap_space";
+    pub const IN: &str = "in";
     pub const WHEN: &str = "when";
     pub const THEN: &str = "then";
 

@@ -114,8 +114,9 @@ impl ProblemEncoder {
         }
     }
 
-    /// The literal (`0`, `1`, `*`) of the given variable in the given space: the values of both
-    /// bounds (a trap space is never empty, so the bounds determine the literal uniquely).
+    /// The value (`0` = `[0, 0]`, `1` = `[1, 1]`, `*` = `[0, 1]`) of the given variable in
+    /// the given space: the values of both bounds (a space is never empty, so the bounds determine
+    /// the value uniquely).
     fn push_space_terms(&self, terms: &mut Vec<ProjectionTerm>, space: &str, variable: VariableId) {
         let space = self
             .problem

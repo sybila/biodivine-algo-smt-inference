@@ -2,6 +2,7 @@ use crate::bn_inference::constraints::{ConstraintStrings, check_state_exists, so
 use crate::bn_inference::impl_simple_as_inference_constraint;
 use crate::bn_inference::{Encoder, InferenceProblem, SimpleInferenceConstraint};
 use biodivine_lib_param_bn::ModelAnnotation;
+use std::fmt::{Display, Formatter};
 use z3::ast::Bool;
 
 /// A simple constraint which enforces that two given states must be either equivalent or different.
@@ -12,6 +13,13 @@ pub struct StateComparison {
     is_equal: bool,
     left: String,
     right: String,
+}
+
+impl Display for StateComparison {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        let op = if self.is_equal { "==" } else { "!=" };
+        write!(f, "{} {op} {}", self.left, self.right)
+    }
 }
 
 impl StateComparison {

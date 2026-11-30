@@ -1,6 +1,6 @@
 use super::{Encoder, ProblemEncoder};
 use crate::bn_inference::{
-    PerturbationValue, PerturbedElement, SpaceLiteral, UpdateFunctionDefinition,
+    PerturbationValue, PerturbedElement, SpaceValue, UpdateFunctionDefinition,
 };
 use crate::smt_solver::Solver;
 use crate::smt_solver::utils::{
@@ -36,8 +36,11 @@ impl ProblemEncoder {
             .collect()
     }
 
-    /// Extract the literal of each variable in the given space: `0`, `1`, or `*`, and `None`
-    /// for a variable that is empty in `model` (`low > high`). This is *Boolean only* for now.
+    /// Extract the value of each variable in the given space: `0` (`[0, 0]`), `1` (`[1, 1]`),
+    /// or `*` (`[0, 1]`), and `None` for a variable that is empty in `model` (`low > high`; this
+    /// cannot happen in a model of the solver, which asserts that no space is empty).
+    ///
+    /// This is *Boolean only* for now.
     ///
     /// Perturbations never change the space atoms, so under a perturbation the result is a trap
     /// space of the decoded update functions with the decoded perturbation applied
@@ -50,7 +53,7 @@ impl ProblemEncoder {
         &self,
         space: &str,
         model: &Model,
-    ) -> BTreeMap<VariableId, Option<SpaceLiteral>> {
+    ) -> BTreeMap<VariableId, Option<SpaceValue>> {
         let space = self
             .problem
             .get_space(space)
@@ -60,13 +63,13 @@ impl ProblemEncoder {
 
         low.into_iter()
             .map(|(variable, low)| {
-                let literal = match (low, high[&variable]) {
-                    (0, 0) => Some(SpaceLiteral::Zero),
-                    (1, 1) => Some(SpaceLiteral::One),
-                    (0, 1) => Some(SpaceLiteral::Any),
+                let space_value = match (low, high[&variable]) {
+                    (0, 0) => Some(SpaceValue::Zero),
+                    (1, 1) => Some(SpaceValue::One),
+                    (0, 1) => Some(SpaceValue::Any),
                     _ => None,
                 };
-                (variable, literal)
+                (variable, space_value)
             })
             .collect()
     }

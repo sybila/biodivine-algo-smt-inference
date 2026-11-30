@@ -1,35 +1,39 @@
 use crate::bn_inference::constraints::{check_space_exists, check_variable_exists};
 use crate::bn_inference::impl_simple_as_inference_constraint;
-use crate::bn_inference::{Encoder, InferenceProblem, SimpleInferenceConstraint, SpaceLiteral};
+use crate::bn_inference::{Encoder, InferenceProblem, SimpleInferenceConstraint, SpaceValue};
 use anyhow::Error;
 use biodivine_lib_param_bn::VariableId;
 use std::collections::{BTreeMap, BTreeSet};
 use z3::ast::Bool;
 
 /// Constrains selected variables of a [`crate::bn_inference::Space`], each according to one or
-/// more allowed literals. Multiple literals of one variable are combined with disjunction. The
+/// more allowed values. Multiple values of one variable are combined with disjunction. The
 /// other variables of the space (not bound) are not constrained.
 ///
-/// Currently, only Boolean literals are supported:
+/// Currently, only Boolean values are supported:
 ///
-/// - `0` fixes both bounds to zero (`low = high = 0`).
-/// - `1` fixes both bounds to one (`low = high = 1`).
-/// - `*` fixes the bounds to span both values (`low = 0`, `high = 1`).
+/// - `0` is the interval `[0, 0]`: both bounds are zero (`low = high = 0`).
+/// - `1` is the interval `[1, 1]`: both bounds are one (`low = high = 1`).
+/// - `*` is the interval `[0, 1]`: the bounds span both values (`low = 0`, `high = 1`).
 ///
 /// This constraint also implicitly enforces that `low <= high` for every bound variable (no
-/// literal allows the "empty" value `low > high`).
+/// value allows the empty interval `low > high`).
+///
+/// Read from the space comparisons `comparison : <in|equal|not_equal> : #<space>/<variable> : ...`
+/// (one variable per line, see [`crate::bn_inference::constraints::read_comparisons`]) or from the
+/// legacy JSON `trap` annotation (all variables of one space).
 ///
 /// **Boolean only:** the bound atoms are `Bool` (`ProblemEncoder::prepare` rejects a problem
 /// with spaces and multivalued variables).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SpaceVariablesBinding {
     space: String,
-    /// The allowed literals of each bound variable.
-    allowed_values: BTreeMap<VariableId, BTreeSet<SpaceLiteral>>,
+    /// The allowed values of each bound variable.
+    allowed_values: BTreeMap<VariableId, BTreeSet<SpaceValue>>,
 }
 
 impl SpaceVariablesBinding {
-    pub fn new(space: &str, allowed_values: BTreeMap<VariableId, BTreeSet<SpaceLiteral>>) -> Self {
+    pub fn new(space: &str, allowed_values: BTreeMap<VariableId, BTreeSet<SpaceValue>>) -> Self {
         SpaceVariablesBinding {
             space: space.to_string(),
             allowed_values,
@@ -41,15 +45,15 @@ impl SpaceVariablesBinding {
         &self.space
     }
 
-    /// The allowed literals of each bound variable.
-    pub fn allowed_values(&self) -> &BTreeMap<VariableId, BTreeSet<SpaceLiteral>> {
+    /// The allowed values of each bound variable.
+    pub fn allowed_values(&self) -> &BTreeMap<VariableId, BTreeSet<SpaceValue>> {
         &self.allowed_values
     }
 }
 
 impl SimpleInferenceConstraint for SpaceVariablesBinding {
     /// Checks that the space and the variables exist, that at least one variable is bound, and
-    /// that every bound variable has at least one allowed literal.
+    /// that every bound variable has at least one allowed value.
     fn validate(&self, problem: &InferenceProblem) -> Result<(), Error> {
         check_space_exists(problem, &self.space)?;
         if self.allowed_values.is_empty() {
@@ -58,9 +62,9 @@ impl SimpleInferenceConstraint for SpaceVariablesBinding {
                 self.space
             );
         }
-        for (variable, literals) in &self.allowed_values {
+        for (variable, space_values) in &self.allowed_values {
             let data = check_variable_exists(problem, *variable)?;
-            if literals.is_empty() {
+            if space_values.is_empty() {
                 anyhow::bail!(
                     "Variable `{}` has no allowed values in the binding of space `{}`.",
                     data.name,
@@ -72,7 +76,7 @@ impl SimpleInferenceConstraint for SpaceVariablesBinding {
     }
 
     /// Create an assertion for all bound variables of the space: for each of them, the
-    /// disjunction of its allowed literals (in closed form).
+    /// disjunction of its allowed values (in closed form).
     fn mk_assertion(&self, encoder: &dyn Encoder) -> Result<Bool, Error> {
         let space = encoder
             .problem()
@@ -82,7 +86,7 @@ impl SimpleInferenceConstraint for SpaceVariablesBinding {
         let variable_assertions = self
             .allowed_values
             .iter()
-            .map(|(variable, literals)| {
+            .map(|(variable, space_values)| {
                 // We can use `Bool` atoms because spaces do not support `Int` variables.
                 let bound = |state: &str| {
                     encoder
@@ -92,8 +96,8 @@ impl SimpleInferenceConstraint for SpaceVariablesBinding {
                         .clone()
                 };
                 let (low, high) = (bound(space.low()), bound(space.high()));
-                let allowed = [SpaceLiteral::Zero, SpaceLiteral::One, SpaceLiteral::Any]
-                    .map(|literal| literals.contains(&literal));
+                let allowed = [SpaceValue::Zero, SpaceValue::One, SpaceValue::Any]
+                    .map(|space_value| space_values.contains(&space_value));
 
                 match allowed {
                     // [low, high] = [0, 0]

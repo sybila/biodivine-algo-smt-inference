@@ -60,24 +60,26 @@ pub enum BlockingAtom {
     State(String),
 
     /// Block the valuations of the given variable across all states (represented as `*/variable`).
-    /// This does not block the space literals of the variable, use [`BlockingAtom::SpaceVariable`]
-    /// for that.
+    /// This does not block the values of the variable in spaces, use
+    /// [`BlockingAtom::SpaceVariable`] for that.
     Variable(String),
 
     /// Block the valuation of a single variable in a given state (represented as `state/variable`).
     VariableInState(String, String),
 
-    /// Block the space literals (`0`, `1`, `*`) of all variables in all spaces (represented as `#*/*`).
-    /// A literal is blocked through both bounds of the space (a trap space is never empty).
+    /// Block the values (`0` = `[0, 0]`, `1` = `[1, 1]`, `*` = `[0, 1]`) of all
+    /// variables in all spaces (represented as `#*/*`).
+    /// A space value is blocked through both bounds of the space (a space is never empty).
     AllSpaces,
 
-    /// Block the space literals of all variables in the given space (represented as `#space/*`).
+    /// Block the values of all variables in the given space (represented as `#space/*`).
     Space(String),
 
-    /// Block the space literals of the given variable across all spaces (represented as `#*/var`).
+    /// Block the values of the given variable in all spaces (represented as `#*/var`).
     SpaceVariable(String),
 
-    /// Block the space literal of a single variable in a given space (represented as `#space/var`).
+    /// Block the value of a single variable in a given space (represented as
+    /// `#space/var`).
     VariableInSpace(String, String),
 
     /// Block the partial specifications of all update functions (represented as `$*`).

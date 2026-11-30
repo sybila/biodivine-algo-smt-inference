@@ -1,14 +1,14 @@
-use crate::bn_inference::constraints::check_space_exists;
+use crate::bn_inference::constraints::{ConstraintStrings, check_space_exists, sorted_map};
 use crate::bn_inference::{Encoder, InferenceConstraint, InferenceProblem, ProblemEncoder};
 use crate::smt_solver::{FnSpec, FunctionDataRegistry, Solver};
-use biodivine_lib_param_bn::VariableId;
+use biodivine_lib_param_bn::{ModelAnnotation, VariableId};
 use log::info;
 use z3::ast::Bool;
 
 /// Requires a space to be a trap space: every update function maps the space (projected to its
-/// regulators) into the space (at its variable). **Boolean** models only and always hard. The
-/// space is never empty (`low <= high` for every variable; an optional trap space would need a
-/// selector).
+/// regulators) into the space (at its variable). **Boolean** models only and always hard. Like
+/// every space, it is never empty (`ProblemEncoder` asserts `low <= high`; an optional trap space
+/// would need a selector).
 ///
 /// Each `f_v` gets the specification "inputs in the space give an output in the space"
 /// ([`FnSpec`]), and the encoder decides how it applies ([`Encoder::encode_update_function_spec`]):
@@ -35,6 +35,35 @@ impl SpaceIsTrapSpace {
 
     pub fn space(&self) -> &str {
         &self.space
+    }
+
+    /// Read the trap-space requirements `space : trap_space : <name> :`, one per line. A trap
+    /// space is always hard for now, so any annotation nested under the name (e.g., `weight`)
+    /// is rejected.
+    pub fn read_from(annotation: &ModelAnnotation) -> Result<Vec<Self>, anyhow::Error> {
+        let path = [ConstraintStrings::SPACE, ConstraintStrings::TRAP_SPACE];
+        let Some(root) = annotation.get_child(&path) else {
+            return Ok(Vec::new());
+        };
+        if let Some(value) = root.value() {
+            anyhow::bail!(
+                "Unexpected value `{value}` in `space : trap_space`; expected `space : trap_space : <name> :`"
+            );
+        }
+
+        let mut result = Vec::new();
+        for (space, node) in sorted_map(root.children()) {
+            if let Some(key) = sorted_map(node.children()).into_keys().next() {
+                anyhow::bail!("Unexpected `{key}` in `space : trap_space : {space}`.");
+            }
+            if let Some(value) = node.value().filter(|it| !it.trim().is_empty()) {
+                anyhow::bail!(
+                    "Unexpected value `{value}` in `space : trap_space : {space}`; expected `space : trap_space : {space} :`"
+                );
+            }
+            result.push(Self::new(space));
+        }
+        Ok(result)
     }
 
     /// The `(low, high)` bounds of `variable` in the space.
@@ -107,8 +136,8 @@ impl InferenceConstraint for SpaceIsTrapSpace {
         Ok(())
     }
 
-    /// Only assert `low <= high` for every variable (so that the space is never empty), and the
-    /// formula part of each encoded specification (`UpdateFunctionSpec::formula`), if it has one:
+    /// Only assert the formula part of each encoded specification
+    /// (`UpdateFunctionSpec::formula`), if it has one. That includes:
     /// - the whole condition of a fully specified function, or of a `must` output perturbation;
     /// - the replacement-value part of a candidate output perturbation.
     ///
@@ -116,16 +145,12 @@ impl InferenceConstraint for SpaceIsTrapSpace {
     /// a trap-space extension enforces it later.
     fn assert_self(&self, encoder: &dyn Encoder, solver: &mut Solver) -> Result<(), anyhow::Error> {
         info!(
-            "Asserting: space `{}` is not empty (the trap-space specification itself will be enforced by the solver extensions).",
+            "Asserting: space `{}` is a trap space (the specifications of uninterpreted functions are enforced by a trap-space extension).",
             self.space
         );
 
         let mut conjuncts = Vec::new();
         for variable in encoder.problem().variables() {
-            // The space is never empty at `variable`.
-            let (low, high) = self.bounds(encoder, variable);
-            conjuncts.push(low.implies(&high));
-
             let spec = self.mk_specification(encoder, variable);
             if let Some(formula) = encoder.encode_update_function_spec(variable, spec).formula {
                 info!(
@@ -136,7 +161,10 @@ impl InferenceConstraint for SpaceIsTrapSpace {
                 conjuncts.push(formula);
             }
         }
-        solver.assert(&Bool::and(&conjuncts))?;
+
+        if !conjuncts.is_empty() {
+            solver.assert(&Bool::and(&conjuncts))?;
+        }
         Ok(())
     }
 }

@@ -172,8 +172,8 @@ fn lazily_generate_consistency_lemmas(
             //
             // The `up` and `down` variants of one specification are never paired here: in a
             // model, that would require its output interval to be empty (`low = 1`, `high = 0`),
-            // which `SpaceIsTrapSpace` excludes (`low <= high`). Their lemma would not be valid in
-            // general anyway: for an empty box, the relaxed variants' boxes can still intersect.
+            // which no space has (`low <= high`). Their lemma would not be valid in general
+            // anyway: for an empty box, the relaxed variants' boxes can still intersect.
             for one_spec in one_specs {
                 for zero_spec in zero_specs {
                     let lemma_assertions =
