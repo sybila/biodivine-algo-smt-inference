@@ -1,8 +1,9 @@
 use crate::bn_inference::inference_problem::VariableData;
-use crate::bn_inference::{InferenceProblem, Space};
+use crate::bn_inference::{Encoder, InferenceProblem, Space};
 use anyhow::anyhow;
 use biodivine_lib_param_bn::{ModelAnnotation, VariableId};
 use std::collections::{BTreeMap, HashMap};
+use z3::ast::Bool;
 
 pub struct ConstraintStrings();
 
@@ -48,6 +49,31 @@ pub fn check_state_exists(problem: &InferenceProblem, state: &str) -> Result<(),
         anyhow::bail!("State `{state}` not found.");
     }
     Ok(())
+}
+
+/// The `(low, high)` bound atoms of `variable` in `space`. **Boolean only:** space atoms are
+/// `Bool`.
+///
+/// # Panics
+///
+/// The space must exist (checked by validation).
+pub(crate) fn space_bounds(
+    encoder: &dyn Encoder,
+    space: &str,
+    variable: VariableId,
+) -> (Bool, Bool) {
+    let space = encoder
+        .problem()
+        .get_space(space)
+        .expect("Correctness violation: Space does not exist.");
+    let bound = |state: &str| {
+        encoder
+            .state_atom(state, variable)
+            .as_bool()
+            .expect("Correctness violation: Space atoms must be `Bool`.")
+            .clone()
+    };
+    (bound(space.low()), bound(space.high()))
 }
 
 pub fn check_space_exists<'a>(

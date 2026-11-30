@@ -1,4 +1,4 @@
-use crate::bn_inference::constraints::{check_space_exists, check_variable_exists};
+use crate::bn_inference::constraints::{check_space_exists, check_variable_exists, space_bounds};
 use crate::bn_inference::impl_simple_as_inference_constraint;
 use crate::bn_inference::{Encoder, InferenceProblem, SimpleInferenceConstraint, SpaceValue};
 use anyhow::Error;
@@ -99,19 +99,7 @@ impl SimpleInferenceConstraint for VariableInSpaceBinding {
     /// The closed form of the allowed values (`fixed_bounds`) over the bounds of the
     /// variable in the space.
     fn mk_assertion(&self, encoder: &dyn Encoder) -> Result<Bool, Error> {
-        let space = encoder
-            .problem()
-            .get_space(&self.space)
-            .expect("Correctness violation: Space does not exist.");
-
-        let bound = |state: &str| {
-            encoder
-                .state_atom(state, self.variable)
-                .as_bool()
-                .expect("Correctness violation: Space atoms must be `Bool`.")
-                .clone()
-        };
-        let (low, high) = (bound(space.low()), bound(space.high()));
+        let (low, high) = space_bounds(encoder, &self.space, self.variable);
 
         // A formula for a Boolean bound fixed to `true` is the bound itself, one fixed to `false` is its negation.
         let fixed = |atom: &Bool, value: bool| if value { atom.clone() } else { atom.not() };

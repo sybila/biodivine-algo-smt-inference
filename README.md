@@ -150,6 +150,17 @@ Spaces are declared like states, and the values of their variables are bound by 
 
 A value that no constraint fixes is chosen by the solver, like an unconstrained state value; to require `*`, write it. `--print-state-valuations` prints each space as one line (`ts1: x = 1, y = *, z = 0`), instead of its two internal bound states (`ts1__low` and `ts1__high`). Examples are in `data/example_trap_space/` (`perturbed-trap.aeon` and `perturbed-trap-candidate.aeon` for perturbed networks).
 
+**Update functions on spaces** `$v/#space` is the update function of `v` on every state in a given space (projected to the regulators of `v`), as `$v/state` is the update function of `v` in single state. Compared with a constant, it requires one output on the whole cube: `equal` with `0` / `1`, or `not_equal` (the other output). The right side must be a constant, and the line is always hard (no `weight` or `priority_class` for now). Under `perturbed : <name>`, it constrains the update function of the perturbed network. If some variable is not specified in the space (not bound to `1`/`0`/`*`), solver chooses how what it evaluates to. Example: `data/example_trap_space/update-function-on-space.aeon`.
+
+```
+# f_v(1, *, *) = 0, for an update function f_v(x1, x2, x3).
+#! space : declare : c
+#! comparison : equal : `#c/x1` : 1 :
+#! comparison : equal : `#c/x2` : `*` :
+#! comparison : equal : `#c/x3` : `*` :
+#! comparison : equal : `$v/#c` : 0 :
+```
+
 **Legacy JSON trap spaces** For backwards compatibility, `trap : <name> : <json>` declares a space, requires it to be a trap space of the unperturbed network, and binds the listed variables: either one value (`0`, `1`, `"0"`, `"1"`, `"*"`) or a non-empty list of them. It is not supported under `perturbed`. Prefer the native annotations above; `python3 data/convert-json-trap-spaces.py <model.aeon>` prints the model with its JSON trap spaces converted (example: `data/example_trap_space/legacy-json-trap.aeon`).
 
 ```

@@ -8,6 +8,7 @@
 //! |---|---|---|---|
 //! | `equal`, `not_equal`, `less`, `less_equal`, `greater`, `greater_equal` | a value | a value | [`ValueComparison`] |
 //! | `in`, `equal`, `not_equal` | a variable in a space | space values | [`VariableInSpaceBinding`] |
+//! | `equal`, `not_equal` | an update function output on a space | `0` or `1` | [`UpdateFunctionOnSpace`] |
 //!
 //! Two kinds of values appear:
 //! - A *value* is one number: a number constant, a variable's value in a state (`s/x`), or an
@@ -19,10 +20,13 @@
 //! variable in a space. There, `in` takes one or a non-empty set (`{0, *}`), `equal` one, and
 //! `not_equal` one (allowing the other two). Every other combination is rejected. Lines that bind
 //! the same variable must all hold.
+//!
+//! An update function output on a space (`$v/#c`) is `f_v` on every input in `c`; it takes only a
+//! constant on the right and is always hard (a `weight` or `priority_class` is an error for now).
 
 use crate::bn_inference::constraints::{
-    CmpOp, ComparedValue, ConstraintStrings, SoftConstraint, ValueComparison,
-    VariableInSpaceBinding, sorted_map,
+    CmpOp, ComparedValue, ConstraintStrings, SoftConstraint, UpdateFunctionOnSpace,
+    ValueComparison, VariableInSpaceBinding, sorted_map,
 };
 use crate::bn_inference::{DynInferenceConstraint, InferenceProblem, SpaceValue};
 use anyhow::{Error, anyhow, bail};
@@ -58,6 +62,8 @@ enum SymbolicOperand {
     UpdateFunctionOutputInState(String, VariableId),
     /// `#<space>/<variable>`: a space value.
     VariableInSpace(String, VariableId),
+    /// `$<variable>/#<space>`: the update function on every input in the space.
+    UpdateFunctionOutputOnSpace(String, VariableId),
 }
 
 /// One operand of a comparison.
@@ -75,6 +81,8 @@ pub enum ParsedComparison {
     Value(ValueComparison),
     /// A binding of a variable in a space to space values.
     VariableInSpaceBinding(VariableInSpaceBinding),
+    /// A constant output of an update function on a whole space.
+    UpdateFunctionOnSpace(UpdateFunctionOnSpace),
 }
 
 /// Read all comparisons, each with its metadata (e.g., a `weight`, nested under the right operand).
@@ -118,11 +126,19 @@ pub fn read_comparisons<'a>(
             let left = Operand::read(left_key, psbn)
                 .map_err(|err| anyhow!("`comparison : {op_key} : {left_key}`: {err}"))?;
             for (right_key, metadata) in sorted_map(rights.children()) {
+                let line = || format!("comparison : {op_key} : {left_key} : {right_key}");
                 let comparison = Operand::read(right_key, psbn)
                     .and_then(|right| ParsedComparison::new(op, op_key, left.clone(), right))
-                    .map_err(|err| {
-                        anyhow!("`comparison : {op_key} : {left_key} : {right_key}`: {err}")
-                    })?;
+                    .map_err(|err| anyhow!("`{}`: {err}", line()))?;
+                // Always hard, so metadata would be silently dropped otherwise.
+                if matches!(comparison, ParsedComparison::UpdateFunctionOnSpace(_))
+                    && SoftConstraint::read_metadata(metadata)?.is_some()
+                {
+                    bail!(
+                        "`{}`: an update function on a space is always hard (no `weight` or `priority_class`)",
+                        line()
+                    );
+                }
                 result.push((comparison, metadata));
             }
         }
@@ -162,11 +178,33 @@ impl ParsedComparison {
                     space_values,
                 )))
             }
+            (
+                Operator::Cmp(op @ (CmpOp::Equal | CmpOp::NotEqual)),
+                Symbolic(SymbolicOperand::UpdateFunctionOutputOnSpace(space, variable)),
+                Constant(ConstantOperand::Number(number)),
+            ) => {
+                let output = match number {
+                    0 => false,
+                    1 => true,
+                    _ => bail!("`{number}` is not a Boolean output (`0` or `1`)"),
+                };
+                let output = if op == CmpOp::Equal { output } else { !output };
+                Ok(Self::UpdateFunctionOnSpace(UpdateFunctionOnSpace::new(
+                    &space, variable, output,
+                )))
+            }
             (_, left, right) => {
-                let in_space =
-                    |it: &Operand| matches!(it, Symbolic(SymbolicOperand::VariableInSpace(..)));
-                let hint = if in_space(&right) && !in_space(&left) {
-                    "; a variable in a space must be the left operand"
+                let left_only = |it: &Operand| {
+                    matches!(
+                        it,
+                        Symbolic(
+                            SymbolicOperand::VariableInSpace(..)
+                                | SymbolicOperand::UpdateFunctionOutputOnSpace(..)
+                        )
+                    )
+                };
+                let hint = if left_only(&right) && !left_only(&left) {
+                    "; a variable in a space or an update function output on a space must be the left operand"
                 } else {
                     ""
                 };
@@ -185,6 +223,7 @@ impl ParsedComparison {
         match self {
             Self::Value(c) => c.reads_update_function(),
             Self::VariableInSpaceBinding(_) => false,
+            Self::UpdateFunctionOnSpace(_) => true,
         }
     }
 
@@ -212,6 +251,10 @@ impl ParsedComparison {
                     values.join(", ")
                 )
             }
+            Self::UpdateFunctionOnSpace(c) => {
+                let output = u8::from(c.output());
+                format!("`${}/#{} == {output}`", name(c.variable()), c.space())
+            }
         }
     }
 
@@ -226,6 +269,8 @@ impl ParsedComparison {
             (Self::Value(c), false) => Box::new(c),
             (Self::VariableInSpaceBinding(c), true) => SoftConstraint::wrap_if_soft(c, metadata)?,
             (Self::VariableInSpaceBinding(c), false) => Box::new(c),
+            // Always hard (`read_comparisons` rejects metadata on it).
+            (Self::UpdateFunctionOnSpace(c), _) => Box::new(c),
         })
     }
 }
@@ -275,7 +320,14 @@ impl Operand {
             let Some((name, state)) = rest.split_once('/') else {
                 bail!("`{key}` is not an update function output `$<variable>/<state>`");
             };
-            SymbolicOperand::UpdateFunctionOutputInState(state.to_string(), variable(name)?)
+            match state.strip_prefix('#') {
+                Some(space) => {
+                    SymbolicOperand::UpdateFunctionOutputOnSpace(space.to_string(), variable(name)?)
+                }
+                None => {
+                    SymbolicOperand::UpdateFunctionOutputInState(state.to_string(), variable(name)?)
+                }
+            }
         } else if let Some((state, name)) = key.split_once('/') {
             SymbolicOperand::VariableInState(state.to_string(), variable(name)?)
         } else {
@@ -323,6 +375,9 @@ impl Operand {
                 "an update function output"
             }
             Self::Symbolic(SymbolicOperand::VariableInSpace(..)) => "a variable in a space",
+            Self::Symbolic(SymbolicOperand::UpdateFunctionOutputOnSpace(..)) => {
+                "an update function output on a space"
+            }
         }
     }
 }

@@ -1,6 +1,7 @@
 //! Solver extensions that enforce the subspace specifications ([`crate::smt_solver::FnSpec`]) of
-//! a [`FunctionDataRegistry`], which trap-space constraints register. One implementation per
-//! enforcement mode, built by [`build_trap_space_extension`].
+//! a [`FunctionDataRegistry`]. These specifications can be either generated from trap space
+//! constraints or directly declared as update function's output on declared cubes.
+//! One implementation per enforcement mode, built by [`build_trap_space_extension`].
 
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use crate::smt_solver::{FunctionDataRegistry, SolverExtension};

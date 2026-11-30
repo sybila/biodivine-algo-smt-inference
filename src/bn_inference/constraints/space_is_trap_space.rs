@@ -1,4 +1,6 @@
-use crate::bn_inference::constraints::{ConstraintStrings, check_space_exists, sorted_map};
+use crate::bn_inference::constraints::{
+    ConstraintStrings, check_space_exists, sorted_map, space_bounds,
+};
 use crate::bn_inference::{Encoder, InferenceConstraint, InferenceProblem, ProblemEncoder};
 use crate::smt_solver::{FnSpec, FunctionDataRegistry, Solver};
 use biodivine_lib_param_bn::{ModelAnnotation, VariableId};
@@ -66,36 +68,20 @@ impl SpaceIsTrapSpace {
         Ok(result)
     }
 
-    /// The `(low, high)` bounds of `variable` in the space.
-    fn bounds(&self, encoder: &dyn Encoder, variable: VariableId) -> (Bool, Bool) {
-        let space = encoder
-            .problem()
-            .get_space(&self.space)
-            .expect("Correctness violation: Space does not exist.");
-        let bound = |state: &str| {
-            encoder
-                .state_atom(state, variable)
-                .as_bool()
-                .expect("Correctness violation: Space atoms must be `Bool`.")
-                .clone()
-        };
-        (bound(space.low()), bound(space.high()))
-    }
-
     /// The subspace specification of the update function of `variable` given by the space:
     /// inputs in the space (projected to its regulators, in argument order) give an output in
     /// the space.
     fn mk_specification(&self, encoder: &dyn Encoder, variable: VariableId) -> FnSpec {
         let args = encoder.problem()[variable]
             .regulators_iter()
-            .map(|regulator| self.bounds(encoder, regulator))
+            .map(|regulator| space_bounds(encoder, &self.space, regulator))
             .collect();
-        FnSpec::new(args, self.bounds(encoder, variable))
+        FnSpec::new(args, space_bounds(encoder, &self.space, variable))
     }
 
-    /// Add the specification of every uninterpreted update function to `function_data`. Called
-    /// from [`ProblemEncoder::prepare`], after all monotone arguments are registered.
-    ///
+    /// Add the specification of every update function (derived from this trap space constraint) to
+    /// `function_data`. Called from [`ProblemEncoder::prepare`], once all monotone args are
+    /// registered.
     /// - `wild_type` gives the function declarations, which a perturbation never changes.
     /// - `encoder` (the constraint's: `wild_type` itself, or its perturbation encoder) decides
     ///   how each specification applies ([`Encoder::encode_update_function_spec`]). Only those
@@ -108,22 +94,8 @@ impl SpaceIsTrapSpace {
         function_data: &mut FunctionDataRegistry,
     ) -> Result<(), anyhow::Error> {
         for variable in wild_type.problem.variables() {
-            let Some(declaration) = wild_type.update_function(variable).as_uninterpreted() else {
-                continue;
-            };
-
             let spec = self.mk_specification(encoder, variable);
-            // Only add the specification if it stays a specification (i.e., is not simplified to
-            // a formula).
-            if let Some(spec) = encoder
-                .encode_update_function_spec(variable, spec)
-                .specification
-            {
-                function_data
-                    .get_mut(&declaration.name())
-                    .expect("Correctness violation: Uninterpreted function must be declared.")
-                    .add_specification(spec)?;
-            }
+            wild_type.register_specification(encoder, variable, spec, function_data)?;
         }
         Ok(())
     }

@@ -26,6 +26,9 @@ Satisfiable:
 - `perturbed-trap-candidate.aeon`
     - 2-variable PSBN with trap spaces under candidate (`may`) perturbations: a regulation perturbation and a knockout that must be selected, and a regulation perturbation and an over-expression that must not be.
 
+- `update-function-on-space.aeon`
+    - 2-variable PSBN where update functions on spaces (`$v/#c` compared with a constant) force `f_v = a`.
+
 Unsatisfiable:
 - `fully-spec-fp-unsat.aeon`
     - Simple 3-variable fully specified BN with two fixed points as trap spaces that are not compatible with the functions.

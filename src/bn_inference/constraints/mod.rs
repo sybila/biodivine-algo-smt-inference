@@ -21,6 +21,9 @@ pub use variable_in_space_binding::VariableInSpaceBinding;
 mod space_is_trap_space;
 pub use space_is_trap_space::SpaceIsTrapSpace;
 
+mod update_function_on_space;
+pub use update_function_on_space::UpdateFunctionOnSpace;
+
 mod regulator_is_monotone;
 pub use regulator_is_monotone::RegulatorIsMonotone;
 

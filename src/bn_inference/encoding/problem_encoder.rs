@@ -5,6 +5,7 @@ use super::{
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{
     AllFixedPoints, RegulatorIsEssential, RegulatorIsMonotone, SpaceIsTrapSpace,
+    UpdateFunctionOnSpace, space_bounds,
 };
 use crate::bn_inference::{
     BlockingAtom, EnumerationOptions, InferenceProblem, PerturbationMode, PerturbationValue,
@@ -301,32 +302,42 @@ impl ProblemEncoder {
             }
         }
 
-        // Subspace specifications of trap spaces (through the encoder of their perturbation).
-        // Their variants need to already have monotonicity information, which the loop above
-        // registers, so they need to come in a second pass.
+        // Subspace specifications of trap spaces and of direct cube-based specs (through the
+        // encoder of their perturbation). Their variants need to already have monotonicity
+        // information, which the loop above registers, so they need to come in a second pass.
         for (constraint, perturbation) in encoder.problem.constraints() {
-            if let Some(c) = constraint.downcast_ref::<SpaceIsTrapSpace>() {
-                match perturbation {
-                    Some(name) => {
-                        info!(
-                            "Configuring: space `{}` is a trap space under perturbation `{name}`.",
-                            c.space()
-                        );
-                        let perturbation_encoder = perturbation_encoders
-                            .entry(name.as_str())
-                            .or_insert_with(|| encoder.perturbation_encoder(name));
+            let trap_space = constraint.downcast_ref::<SpaceIsTrapSpace>();
+            let function_on_space = constraint.downcast_ref::<UpdateFunctionOnSpace>();
+            if trap_space.is_none() && function_on_space.is_none() {
+                continue;
+            }
+            let constraint_encoder: &dyn Encoder = match perturbation {
+                Some(name) => &*perturbation_encoders
+                    .entry(name.as_str())
+                    .or_insert_with(|| encoder.perturbation_encoder(name)),
+                None => &encoder,
+            };
+            let context = match perturbation {
+                Some(name) => format!(" under perturbation `{name}`"),
+                None => String::new(),
+            };
 
-                        c.register_specifications(
-                            &encoder,
-                            &*perturbation_encoder,
-                            &mut function_data,
-                        )?;
-                    }
-                    None => {
-                        info!("Configuring: space `{}` is a trap space.", c.space());
-                        c.register_specifications(&encoder, &encoder, &mut function_data)?;
-                    }
-                }
+            if let Some(c) = trap_space {
+                info!(
+                    "Configuring: space `{}` is a trap space{context}.",
+                    c.space()
+                );
+                c.register_specifications(&encoder, constraint_encoder, &mut function_data)?;
+            }
+
+            if let Some(c) = function_on_space {
+                info!(
+                    "Configuring: the update of `{}` is {} on space `{}`{context}.",
+                    encoder.problem[c.variable()].name,
+                    u8::from(c.output()),
+                    c.space()
+                );
+                c.register_specification(&encoder, constraint_encoder, &mut function_data)?;
             }
         }
 
@@ -548,27 +559,53 @@ impl ProblemEncoder {
         Ok(())
     }
 
+    /// Add `spec` of the update function of `variable` to `function_data`, if:
+    /// - the function is uninterpreted, and
+    /// - `spec` stays a specification under `encoder` ([`Encoder::encode_update_function_spec`]),
+    ///   i.e., it is not turned entirely into a formula.
+    ///
+    /// The formula part, if any, is not added here: the constraint asserts it itself.
+    ///
+    /// Arguments:
+    /// - `self` (the wild type) gives the declaration.
+    /// - `encoder` is the constraint's: `self`, or its perturbation encoder.
+    ///
+    /// Used by [`Self::prepare`], after all monotone arguments are registered.
+    pub(crate) fn register_specification(
+        &self,
+        encoder: &dyn Encoder,
+        variable: VariableId,
+        spec: FnSpec,
+        function_data: &mut FunctionDataRegistry,
+    ) -> Result<(), anyhow::Error> {
+        let Some(declaration) = self.update_function(variable).as_uninterpreted() else {
+            return Ok(());
+        };
+        if let Some(spec) = encoder
+            .encode_update_function_spec(variable, spec)
+            .specification
+        {
+            function_data
+                .get_mut(&declaration.name())
+                .expect("Correctness violation: Uninterpreted function must be declared.")
+                .add_specification(spec)?;
+        }
+        Ok(())
+    }
+
     /// Assert `low <= high` for every variable of every space: spaces cannot be empty (to
     /// allow for optional spaces, we can use a selector variable).
     ///
     /// **Boolean only**, like spaces.
     fn assert_spaces_not_empty(&self, solver: &mut Solver) -> Result<(), anyhow::Error> {
         for name in self.problem.spaces() {
-            let space = self
-                .problem
-                .get_space(&name)
-                .expect("Correctness violation: Space does not exist.");
-            let bound = |state: &str, variable: VariableId| {
-                self.state_atom(state, variable)
-                    .as_bool()
-                    .expect("Correctness violation: Space atoms must be `Bool`.")
-                    .clone()
-            };
-
             let conjuncts = self
                 .problem
                 .variables()
-                .map(|v| bound(space.low(), v).implies(bound(space.high(), v)))
+                .map(|variable| {
+                    let (low, high) = space_bounds(self, &name, variable);
+                    low.implies(high)
+                })
                 .collect::<Vec<_>>();
 
             info!("Asserting: space `{name}` is not empty.");

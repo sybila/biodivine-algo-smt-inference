@@ -35,9 +35,10 @@ use z3::ast::{Ast, Bool};
 /// monotonicity extension only ensures monotonicity between applications, and the decoding relies
 /// on the variants.
 ///
-// TODO: The trap-space conditions of fully specified update functions are currently asserted separately
-//       as quantified formulas (in `SpaceIsTrapSpace`). We should formally prove that combining them
-//       with the instantiation lemmas asserted by this extension is correct.
+// TODO: The specifications of fully specified update functions are currently asserted separately as
+//       quantified formulas (in `SpaceIsTrapSpace` and `UpdateFunctionOnSpace`). We should formally
+//       prove that combining them with the instantiation lemmas asserted by this extension is
+//       correct.
 pub struct InstantiatedEagerTrapSpaces {
     function_data: Rc<FunctionDataRegistry>,
     /// Applications whose specification lemmas were already asserted, per function.

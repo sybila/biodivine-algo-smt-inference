@@ -367,6 +367,7 @@ fn run_trap_space_examples() {
         ("simple-trap", "1\n"),
         ("two-trap-monotone", "1\n"),
         ("legacy-json-trap", "1\n"),
+        ("update-function-on-space", "1\n"),
         ("fully-spec-fp", "1\n"),
         ("4v-trap-hierarchy", "1\n"),
         ("3v-trap-hierarchy", "1\n"),
@@ -405,6 +406,21 @@ fn run_trap_space_example_forced_network() {
             .stdout(rule("y", "x"))
             .stdout(rule("z", "y"))
     });
+}
+
+/// Test that the update function forced by `update-function-on-space` is printed: `v = a`.
+#[test]
+fn run_trap_space_example_update_function_on_space() {
+    assert_trap_space_example(
+        "update-function-on-space",
+        &["--print-update-rules"],
+        |assert| {
+            let header = "v(a):\n    1 <- ";
+            assert.stdout(ends_with("1\n")).stdout(
+                contains(format!("{header}(a >= 1)\n")).or(contains(format!("{header}(a == 1)\n"))),
+            )
+        },
+    );
 }
 
 #[test]

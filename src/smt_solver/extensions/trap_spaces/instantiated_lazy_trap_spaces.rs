@@ -38,9 +38,10 @@ use z3::ast::{Ast, Bool};
 /// A violated consistency lemma is asserted as either a list of CNF clauses (one assertion per
 /// clause) or a single disjunction, based on the cutoff set by [`Self::set_cnf_expansion_cutoff`].
 ///
-// TODO: The trap-space conditions of fully specified update functions are currently asserted separately
-//       as quantified formulas (in `SpaceIsTrapSpace`). We should formally prove that combining them
-//       with the instantiation lemmas asserted by this extension is correct.
+// TODO: The specifications of fully specified update functions are currently asserted separately as
+//       quantified formulas (in `SpaceIsTrapSpace` and `UpdateFunctionOnSpace`). We should formally
+//       prove that combining them with the instantiation lemmas asserted by this extension is
+//       correct.
 pub struct InstantiatedLazyTrapSpaces {
     function_data: Rc<FunctionDataRegistry>,
     /// The applications of functions with specifications, per function.

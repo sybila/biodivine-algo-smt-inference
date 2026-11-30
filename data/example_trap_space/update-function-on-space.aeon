@@ -1,0 +1,12 @@
+# Update functions on spaces (`$v/#c`): `f_v` is 1 on the cube `a = 1` and not 1 on the cube
+# `a = 0`, which forces `f_v = a`.
+
+a -?? v
+
+#! space : declare : on
+#! comparison : equal : `#on/a` : 1 :
+#! comparison : equal : `$v/#on` : 1 :
+
+#! space : declare : off
+#! comparison : equal : `#off/a` : 0 :
+#! comparison : not_equal : `$v/#off` : 1 :

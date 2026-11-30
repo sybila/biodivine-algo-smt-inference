@@ -38,8 +38,10 @@ fn values(space_value: SpaceValue) -> Vec<u32> {
     }
 }
 
-/// Check that the network decoded from `model` (as the CLI reports it) has every space as a
-/// non-empty trap space, of the perturbed network for a space asserted under a perturbation.
+/// Check that every space is non-empty in `model`, and that the network decoded from it (as the
+/// CLI reports it) has every declared trap space as a trap space, of the perturbed network for a
+/// trap space asserted under a perturbation. Spaces that are not trap spaces (e.g., the cubes
+/// declared for cube-based constraints involving `$v/#c`) are only checked for non-emptiness.
 ///
 /// Exhaustive: for every variable `v`, `f_v` is evaluated on every input in the space projected
 /// to its regulators, which covers every state of the space. Exponential, so for small models.
@@ -73,6 +75,9 @@ fn check_trap_spaces(
             space_values.values().all(Option::is_some),
             "space `{space}` is empty: {space_values:?}"
         );
+        if !perturbations.contains_key(&space) {
+            continue;
+        }
         let allowed = |var| values(space_values[&var].expect("Checked above."));
         for var in problem.variables() {
             if let Some(value) = perturbed(PerturbedElement::Variable(var)) {
@@ -155,6 +160,7 @@ fn example_models_have_their_trap_spaces() -> Result<(), anyhow::Error> {
         "simple-trap",
         "two-trap-monotone",
         "legacy-json-trap",
+        "update-function-on-space",
         "3v-trap-hierarchy",
         "4v-trap-hierarchy",
         "fully-spec-fp",
@@ -448,6 +454,83 @@ fn space_comparisons_bind_variables() -> Result<(), anyhow::Error> {
     Ok(())
 }
 
+/// Test that `$v/#c` forces `f_v` on the whole cube `c` (`equal`), and its complement
+/// (`not_equal`): `f_v(1, *) = 0` and `f_v(0, 0) = 1`, checked on the decoded function.
+#[test]
+fn update_function_on_space_forces_outputs() -> Result<(), anyhow::Error> {
+    let model = "a -?? v\nb -?? v\n\
+        #! space : declare : c\n\
+        #! comparison : equal : `#c/a` : 1 :\n\
+        #! comparison : equal : `#c/b` : `*` :\n\
+        #! comparison : equal : `$v/#c` : 0 :\n\
+        #! space : declare : d\n\
+        #! comparison : equal : `#d/a` : 0 :\n\
+        #! comparison : equal : `#d/b` : 0 :\n\
+        #! comparison : not_equal : `$v/#d` : 0 :\n";
+    for_each_monotonicity_encoding(|encoding| {
+        let problem = problem_from_aeon(model)?;
+        let v = problem.find_variable("v").expect("`v` exists");
+        let (encoder, mut solver) = prepare_solver_for_exact(problem, true, encoding)?;
+        let model = solver.check()?.expect("The problem must be satisfiable.");
+        let f_v = &encoder.decode_update_functions(&[v], &solver, &model)?[&v];
+        for (input, output) in [([1, 0], 0), ([1, 1], 0), ([0, 0], 1)] {
+            anyhow::ensure!(
+                f_v.evaluate(&input) == output,
+                "f_v{input:?} must be {output}"
+            );
+        }
+        Ok(())
+    })
+}
+
+/// Test `$v/#c` with a fully specified `f_v = a & b` (a formula, not a specification):
+/// `f_v(1, 1) = 1` holds, `f_v(1, *) = 1` does not.
+#[test]
+fn update_function_on_space_of_fully_specified_function() -> Result<(), anyhow::Error> {
+    let mk_model = |b: &str| {
+        format!(
+            "a -> v\nb -> v\n$v: a & b\n\
+            #! space : declare : c\n\
+            #! comparison : equal : `#c/a` : 1 :\n\
+            #! comparison : equal : `#c/b` : `{b}` :\n\
+            #! comparison : equal : `$v/#c` : 1 :\n"
+        )
+    };
+    for_each_monotonicity_encoding(|encoding| {
+        let (_, mut solver) =
+            prepare_solver_for_exact(problem_from_aeon(&mk_model("1"))?, true, encoding)?;
+        anyhow::ensure!(solver.check()?.is_some(), "`f_v(1, 1) = 1` must hold");
+        let (_, mut solver) =
+            prepare_solver_for_exact(problem_from_aeon(&mk_model("*"))?, true, encoding)?;
+        anyhow::ensure!(solver.check()?.is_none(), "`f_v(1, *) = 1` must not hold");
+        Ok(())
+    })
+}
+
+/// Test `$v/#c` under a perturbation that fixes the regulation `b -> v` to 1: on the cube
+/// `a = 1, b = 0`, the perturbed `f_v` reads `f_v(1, 1)`, which the perturbed line sets to 1,
+/// while the wild-type line sets `f_v(1, 0)` to 0.
+#[test]
+fn update_function_on_space_under_perturbation() -> Result<(), anyhow::Error> {
+    let model = "a -?? v\nb -?? v\n\
+        #! perturbation : declare : p\n\
+        #! perturbation : p : must : regulation : b : v : 1\n\
+        #! space : declare : c\n\
+        #! comparison : equal : `#c/a` : 1 :\n\
+        #! comparison : equal : `#c/b` : 0 :\n\
+        #! comparison : equal : `$v/#c` : 0 :\n\
+        #! perturbed : p : comparison : equal : `$v/#c` : 1 :\n";
+    for_each_monotonicity_encoding(|encoding| {
+        let problem = problem_from_aeon(model)?;
+        let v = problem.find_variable("v").expect("`v` exists");
+        let (encoder, mut solver) = prepare_solver_for_exact(problem, true, encoding)?;
+        let model = solver.check()?.expect("The problem must be satisfiable.");
+        let f_v = &encoder.decode_update_functions(&[v], &solver, &model)?[&v];
+        anyhow::ensure!(f_v.evaluate(&[1, 0]) == 0 && f_v.evaluate(&[1, 1]) == 1);
+        Ok(())
+    })
+}
+
 /// Test that malformed native space annotations are rejected, one case per rule.
 #[test]
 fn malformed_native_annotations_are_rejected() {
@@ -463,6 +546,11 @@ fn malformed_native_annotations_are_rejected() {
         // The old binding syntax, and a `weight` on a trap space (always hard).
         "#! space : declare : ts\n#! space : ts : a : 0",
         "#! space : declare : ts\n#! space : trap_space : ts : weight : 1",
+        // An update function on a space with a symbolic output, a non-Boolean output, and a
+        // `weight` (always hard).
+        "#! space : declare : ts\n#! comparison : equal : `$a/#ts` : `#ts/a` :",
+        "#! space : declare : ts\n#! comparison : equal : `$a/#ts` : 2 :",
+        "#! space : declare : ts\n#! comparison : equal : `$a/#ts` : 0 : weight : 1",
     ] {
         let model = format!("a -?? a\n{annotations}\n");
         assert!(
