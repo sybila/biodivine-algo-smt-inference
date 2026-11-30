@@ -1,7 +1,7 @@
 use crate::bn_inference::constraints::{
-    AllFixedPoints, ComparedValue, ConstraintStrings, ParsedComparison, RawConstraint,
-    RegulatorIsEssential, RegulatorIsMonotone, SoftConstraint, SpaceIsTrapSpace, StateComparison,
-    StateIsFixedPoint, check_perturbation_exists, read_comparisons, sorted_map,
+    AllFixedPoints, ConstraintStrings, RawConstraint, RegulatorIsEssential, RegulatorIsMonotone,
+    SoftConstraint, SpaceIsTrapSpace, StateComparison, StateIsFixedPoint,
+    check_perturbation_exists, read_comparisons, sorted_map,
 };
 use crate::bn_inference::{
     DynInferenceConstraint, InferenceConstraint, PerturbationEntry, PerturbationMode,
@@ -931,8 +931,8 @@ impl InferenceProblem {
                 self.assert_parsed_constraint(perturbation.as_str(), c, meta, with_weights)?;
             }
             for (c, meta) in read_comparisons(psbn, annotation)? {
-                if let Some(description) = self.describe_without_update(&c) {
-                    Self::warn_perturbation_plays_no_role(&perturbation, &description);
+                if !c.reads_update_function() {
+                    Self::warn_perturbation_plays_no_role(&perturbation, &c.describe(self));
                 }
                 let c = c.into_constraint(meta, with_weights)?;
                 self.assert_perturbed_dyn_constraint(perturbation.as_str(), c)?;
@@ -956,42 +956,6 @@ impl InferenceProblem {
         warn!(
             "`perturbed : {perturbation}`: {constraint} reads no update function, so the perturbation plays no role in it."
         );
-    }
-
-    /// A description of `comparison` for the warning [`Self::warn_perturbation_plays_no_role`],
-    /// which is needed if the perturbed constraint reads no update function, i.e., the perturbation
-    /// is irrelevant. Returns `None` if the constraint reads an update function, and
-    /// `Some(description)` otherwise.
-    fn describe_without_update(&self, comparison: &ParsedComparison) -> Option<String> {
-        match comparison {
-            ParsedComparison::Value(c) if c.reads_update_function() => None,
-            ParsedComparison::Value(c) => {
-                let left = self.compared_value_name(&c.left);
-                let right = self.compared_value_name(&c.right);
-                Some(format!("`{left} {} {right}`", c.op))
-            }
-            ParsedComparison::SpaceBinding(c) => {
-                let bindings = c.allowed_values().iter().map(|(variable, space_values)| {
-                    let space_values = Vec::from_iter(space_values.iter().map(ToString::to_string));
-                    let name = &self[*variable].name;
-                    format!("`#{}/{name} in {{{}}}`", c.space(), space_values.join(", "))
-                });
-                Some(Vec::from_iter(bindings).join(", "))
-            }
-        }
-    }
-
-    /// The name of a compared value for messages: variable names instead of ids.
-    fn compared_value_name(&self, value: &ComparedValue) -> String {
-        match value {
-            ComparedValue::Constant(constant) => constant.to_string(),
-            ComparedValue::VariableInState(state, variable) => {
-                format!("{state}/{}", self[*variable].name)
-            }
-            ComparedValue::UpdateFunctionOutputInState(state, variable) => {
-                format!("${}/{state}", self[*variable].name)
-            }
-        }
     }
 
     /// Check that every `perturbed : <name>` block names a declared perturbation, so that a

@@ -7,8 +7,8 @@
 //! value (the `serde_json` default).
 
 use crate::bn_inference::constraints::{
-    ConstraintStrings, SpaceIsTrapSpace, SpaceVariablesBinding, StateIsFixedPoint, ValueComparison,
-    sorted_map,
+    ConstraintStrings, SpaceIsTrapSpace, StateIsFixedPoint, ValueComparison,
+    VariableInSpaceBinding, sorted_map,
 };
 use crate::bn_inference::{InferenceProblem, SpaceValue};
 use anyhow::bail;
@@ -59,7 +59,7 @@ impl InferenceProblem {
     /// where `<values>` is `0` (`[0, 0]`), `1` (`[1, 1]`), `"*"` (`[0, 1]`), or a non-empty
     /// array of these (the allowed values of the variable). Each one declares its space, requires
     /// it to be a trap space of the wild type ([`SpaceIsTrapSpace`]), and binds the listed
-    /// variables to their allowed values ([`SpaceVariablesBinding`]). All of these are hard
+    /// variables to their allowed values ([`VariableInSpaceBinding`]). All of these are hard
     /// constraints.
     ///
     /// # Errors
@@ -101,7 +101,7 @@ impl InferenceProblem {
             let values: BTreeMap<String, serde_json::Value> = serde_json::from_str(json)
                 .map_err(|err| anyhow::anyhow!("Invalid JSON in `{trap} : {space}`: {err}"))?;
 
-            let mut allowed_values = BTreeMap::new();
+            let mut bindings = Vec::new();
             for (variable_name, value) in values {
                 let Some(variable) = self.find_variable(&variable_name) else {
                     anyhow::bail!("Unknown variable `{variable_name}` in `{trap} : {space}`");
@@ -113,14 +113,14 @@ impl InferenceProblem {
                 // If all three values are possible, it only excludes the "empty" case, which
                 // no space has since `low <= high` is asserted for every variable.
                 if space_values.len() < 3 {
-                    allowed_values.insert(variable, space_values);
+                    bindings.push(VariableInSpaceBinding::new(space, variable, space_values));
                 }
             }
 
             self.declare_space(space)?;
             self.assert_constraint(SpaceIsTrapSpace::new(space))?;
-            if !allowed_values.is_empty() {
-                self.assert_constraint(SpaceVariablesBinding::new(space, allowed_values))?;
+            for binding in bindings {
+                self.assert_constraint(binding)?;
             }
         }
         Ok(())

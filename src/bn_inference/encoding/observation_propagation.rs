@@ -1,6 +1,5 @@
 use super::ProblemEncoder;
-use crate::bn_inference::SpaceValue;
-use crate::bn_inference::constraints::{SpaceVariablesBinding, ValueComparison};
+use crate::bn_inference::constraints::{ValueComparison, VariableInSpaceBinding};
 use crate::smt_solver::utils::TypedAst;
 use biodivine_lib_param_bn::VariableId;
 use log::{debug, info};
@@ -12,7 +11,7 @@ impl ProblemEncoder {
     /// result, it only removes redundant atoms.
     ///
     /// Propagated are `state/var = constant` comparisons ([`ValueComparison::as_assignment`]) and
-    /// the bounds that a [`SpaceVariablesBinding`] fixes. An atom that is already a constant is
+    /// the bounds that a [`VariableInSpaceBinding`] fixes. An atom that is already a constant is
     /// kept: a conflicting value makes the problem unsatisfiable through the asserted
     /// constraints. **Equivalences are not propagated transitively**.
     ///
@@ -35,8 +34,8 @@ impl ProblemEncoder {
             }
             // Bindings of variables in spaces, `#<space>/<variable> in {0, 1, *}` (`[0, 0]`,
             // `[1, 1]`, `[0, 1]`)
-            if let Some(binding) = constraint.downcast_ref::<SpaceVariablesBinding>() {
-                self.collect_space_variable_bindings(binding, &mut values, &mut equivalences);
+            if let Some(binding) = constraint.downcast_ref::<VariableInSpaceBinding>() {
+                self.collect_variable_in_space_binding(binding, &mut values, &mut equivalences);
             }
         }
 
@@ -56,15 +55,13 @@ impl ProblemEncoder {
         }
     }
 
-    /// The bounds that `binding` fixes: constant values where fully determined, and `low = high`
-    /// equivalences for the allowed values set `{0, 1}` (e.g., both bounds are symbolic but equal).
-    ///
-    /// This mirrors the closed forms of [`SpaceVariablesBinding`]'s assertion.
+    /// The bounds that `binding` fixes ([`VariableInSpaceBinding::fixed_bounds`], the same closed
+    /// form as its assertion): constant values, and a `low = high` equivalence for `{0, 1}`.
     ///
     /// **Boolean only:** the values are `0` / `1` of `Bool` bound atoms.
-    fn collect_space_variable_bindings(
+    fn collect_variable_in_space_binding(
         &self,
-        binding: &SpaceVariablesBinding,
+        binding: &VariableInSpaceBinding,
         values: &mut Vec<(String, VariableId, u32)>,
         equivalences: &mut Vec<(String, String, VariableId)>,
     ) {
@@ -73,38 +70,16 @@ impl ProblemEncoder {
             .get_space(binding.space())
             .expect("Correctness violation: Space does not exist.");
         let (low, high) = (space.low().to_string(), space.high().to_string());
-
-        for (&var, space_values) in binding.allowed_values() {
-            // Triplet of indicators for the possible values `0` (`[0, 0]`), `1`
-            // (`[1, 1]`), and `*` (`[0, 1]`)
-            let allowed = [SpaceValue::Zero, SpaceValue::One, SpaceValue::Any]
-                .map(|space_value| space_values.contains(&space_value));
-
-            let (low_value, high_value) = match allowed {
-                // [low, high] = [0, 0]
-                [true, false, false] => (Some(0), Some(0)),
-                // [low, high] = [1, 1]
-                [false, true, false] => (Some(1), Some(1)),
-                // [low, high] = [0, 1]
-                [false, false, true] => (Some(0), Some(1)),
-                // [low, high] = [0, ?]
-                [true, false, true] => (Some(0), None),
-                // [low, high] = [?, 1]
-                [false, true, true] => (None, Some(1)),
-                // [low, high] = [0, 0] | [1, 1]: no constant, but `low = high`.
-                [true, true, false] => {
-                    equivalences.push((low.clone(), high.clone(), var));
-                    (None, None)
-                }
-                // unconstrained (only low <= high): nothing to propagate.
-                [true, true, true] | [false, false, false] => (None, None),
-            };
-            if let Some(value) = low_value {
-                values.push((low.clone(), var, value));
-            }
-            if let Some(value) = high_value {
-                values.push((high.clone(), var, value));
-            }
+        let variable = binding.variable();
+        let (fixed_low, fixed_high, equal) = binding.fixed_bounds();
+        if let Some(value) = fixed_low {
+            values.push((low.clone(), variable, u32::from(value)));
+        }
+        if let Some(value) = fixed_high {
+            values.push((high.clone(), variable, u32::from(value)));
+        }
+        if equal {
+            equivalences.push((low, high, variable));
         }
     }
 

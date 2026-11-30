@@ -7,7 +7,7 @@
 //! | operator | left | right | constraint |
 //! |---|---|---|---|
 //! | `equal`, `not_equal`, `less`, `less_equal`, `greater`, `greater_equal` | a value | a value | [`ValueComparison`] |
-//! | `in`, `equal`, `not_equal` | a variable in a space | space values | [`SpaceVariablesBinding`] |
+//! | `in`, `equal`, `not_equal` | a variable in a space | space values | [`VariableInSpaceBinding`] |
 //!
 //! Two kinds of values appear:
 //! - A *value* is one number: a number constant, a variable's value in a state (`s/x`), or an
@@ -21,13 +21,13 @@
 //! the same variable must all hold.
 
 use crate::bn_inference::constraints::{
-    CmpOp, ComparedValue, ConstraintStrings, SoftConstraint, SpaceVariablesBinding,
-    ValueComparison, sorted_map,
+    CmpOp, ComparedValue, ConstraintStrings, SoftConstraint, ValueComparison,
+    VariableInSpaceBinding, sorted_map,
 };
-use crate::bn_inference::{DynInferenceConstraint, SpaceValue};
+use crate::bn_inference::{DynInferenceConstraint, InferenceProblem, SpaceValue};
 use anyhow::{Error, anyhow, bail};
 use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation, VariableId};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// The operator of a comparison.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,7 +74,7 @@ pub enum ParsedComparison {
     /// A comparison of two values.
     Value(ValueComparison),
     /// A binding of a variable in a space to space values.
-    SpaceBinding(SpaceVariablesBinding),
+    VariableInSpaceBinding(VariableInSpaceBinding),
 }
 
 /// Read all comparisons, each with its metadata (e.g., a `weight`, nested under the right operand).
@@ -115,12 +115,11 @@ pub fn read_comparisons<'a>(
             if rights.value().is_some() || rights.children().is_empty() {
                 return Err(incomplete(&format!("comparison : {op_key} : {left_key}")));
             }
+            let left = Operand::read(left_key, psbn)
+                .map_err(|err| anyhow!("`comparison : {op_key} : {left_key}`: {err}"))?;
             for (right_key, metadata) in sorted_map(rights.children()) {
-                let comparison = Operand::read(left_key, psbn)
-                    .and_then(|left| {
-                        let right = Operand::read(right_key, psbn)?;
-                        ParsedComparison::new(op, op_key, left, right)
-                    })
+                let comparison = Operand::read(right_key, psbn)
+                    .and_then(|right| ParsedComparison::new(op, op_key, left.clone(), right))
                     .map_err(|err| {
                         anyhow!("`comparison : {op_key} : {left_key} : {right_key}`: {err}")
                     })?;
@@ -157,10 +156,10 @@ impl ParsedComparison {
                             .collect()
                     }
                 };
-                let allowed_values = BTreeMap::from([(variable, space_values)]);
-                Ok(Self::SpaceBinding(SpaceVariablesBinding::new(
+                Ok(Self::VariableInSpaceBinding(VariableInSpaceBinding::new(
                     &space,
-                    allowed_values,
+                    variable,
+                    space_values,
                 )))
             }
             (_, left, right) => {
@@ -180,6 +179,42 @@ impl ParsedComparison {
         }
     }
 
+    /// Whether the comparison reads an update function (`$<variable>/<state>`): the only part a
+    /// perturbation can affect.
+    pub fn reads_update_function(&self) -> bool {
+        match self {
+            Self::Value(c) => c.reads_update_function(),
+            Self::VariableInSpaceBinding(_) => false,
+        }
+    }
+
+    /// The comparison with variable names, for logging messages, e.g. `` `s/a == 1` ``
+    /// or `` `#ts/a in {0, *}` ``.
+    pub fn describe(&self, problem: &InferenceProblem) -> String {
+        let name = |variable: VariableId| problem[variable].name.as_str();
+        let value = |value: &ComparedValue| match value {
+            ComparedValue::Constant(constant) => constant.to_string(),
+            ComparedValue::VariableInState(state, variable) => {
+                format!("{state}/{}", name(*variable))
+            }
+            ComparedValue::UpdateFunctionOutputInState(state, variable) => {
+                format!("${}/{state}", name(*variable))
+            }
+        };
+        match self {
+            Self::Value(c) => format!("`{} {} {}`", value(&c.left), c.op, value(&c.right)),
+            Self::VariableInSpaceBinding(c) => {
+                let values = Vec::from_iter(c.values().iter().map(ToString::to_string));
+                format!(
+                    "`#{}/{} in {{{}}}`",
+                    c.space(),
+                    name(c.variable()),
+                    values.join(", ")
+                )
+            }
+        }
+    }
+
     /// The constraint, soft if `with_weights` and `metadata` has a `weight` or `priority_class`.
     pub fn into_constraint(
         self,
@@ -189,8 +224,8 @@ impl ParsedComparison {
         Ok(match (self, with_weights) {
             (Self::Value(c), true) => SoftConstraint::wrap_if_soft(c, metadata)?,
             (Self::Value(c), false) => Box::new(c),
-            (Self::SpaceBinding(c), true) => SoftConstraint::wrap_if_soft(c, metadata)?,
-            (Self::SpaceBinding(c), false) => Box::new(c),
+            (Self::VariableInSpaceBinding(c), true) => SoftConstraint::wrap_if_soft(c, metadata)?,
+            (Self::VariableInSpaceBinding(c), false) => Box::new(c),
         })
     }
 }

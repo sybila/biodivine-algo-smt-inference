@@ -15,8 +15,8 @@ pub use value_comparison::ValueComparison;
 mod state_comparison;
 pub use state_comparison::StateComparison;
 
-mod space_variables_binding;
-pub use space_variables_binding::SpaceVariablesBinding;
+mod variable_in_space_binding;
+pub use variable_in_space_binding::VariableInSpaceBinding;
 
 mod space_is_trap_space;
 pub use space_is_trap_space::SpaceIsTrapSpace;

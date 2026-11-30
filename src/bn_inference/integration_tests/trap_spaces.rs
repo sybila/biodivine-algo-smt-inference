@@ -5,7 +5,7 @@
 //! inputs. The legacy JSON annotations (`#! trap`, `#! fix`) are tested in
 //! `legacy_annotations.rs`.
 
-use crate::bn_inference::constraints::{SpaceIsTrapSpace, SpaceVariablesBinding};
+use crate::bn_inference::constraints::{SpaceIsTrapSpace, VariableInSpaceBinding};
 use crate::bn_inference::integration_tests::{
     for_each_monotonicity_encoding, prepare_solver_for_enumeration, prepare_solver_for_exact,
     problem_from_aeon, problem_from_aeon_with,
@@ -313,12 +313,10 @@ fn bindings_propagate_bound_values() -> Result<(), anyhow::Error> {
     for propagate in [true, false] {
         let mut problem = mk_problem_with_space("a -?? a\nb -?? b\nc -?? c\n")?;
         let [a, b, c] = ["a", "b", "c"].map(|name| problem.find_variable(name).expect("exists"));
-        let allowed_values = BTreeMap::from([
-            (a, BTreeSet::from([One])),
-            (b, BTreeSet::from([Zero, Any])),
-            (c, BTreeSet::from([Zero, One])),
-        ]);
-        problem.assert_constraint(SpaceVariablesBinding::new("ts", allowed_values))?;
+        for (variable, values) in [(a, vec![One]), (b, vec![Zero, Any]), (c, vec![Zero, One])] {
+            let values = BTreeSet::from_iter(values);
+            problem.assert_constraint(VariableInSpaceBinding::new("ts", variable, values))?;
+        }
 
         let encoding = MonotonicityEncoding::InstantiatedEager;
         let encoder = ProblemEncoder::prepare(problem, propagate, encoding, true)?;
@@ -429,7 +427,7 @@ fn space_comparisons_bind_variables() -> Result<(), anyhow::Error> {
     let hard_bindings = |problem: &InferenceProblem| {
         let bindings = problem
             .constraints()
-            .filter(|(c, _)| c.downcast_ref::<SpaceVariablesBinding>().is_some());
+            .filter(|(c, _)| c.downcast_ref::<VariableInSpaceBinding>().is_some());
         bindings.count()
     };
     // Read with weights, the `not_equal` binding is soft.
