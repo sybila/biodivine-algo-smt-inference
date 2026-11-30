@@ -7,4 +7,6 @@ b -> a
 #! perturbation : declare : fix
 #! perturbation : fix : must : regulation : b : a : 0
 
-#! perturbed : fix : trap : ts : {"a": 1}
+#! space : declare : ts
+#! comparison : equal : `#ts/a` : 1 :
+#! perturbed : fix : space : trap_space : ts :

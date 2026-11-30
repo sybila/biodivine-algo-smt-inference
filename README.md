@@ -28,7 +28,7 @@ Each reported solution starts with a `=== Solution #n ===` header (without enume
 **Intermediate optimize solutions:** `--print-intermediate-results` prints incremental optimize models, each under a `=== Intermediate model #k (optimizing solution #n) ===` header (states, perturbations, and softs only; no update-rule decode or `.aeon` save). When enumerating, it applies to every solution, so the intermediate models are interleaved with the solutions.
 
 **Trap space optimizations:** 
-- `--bias-subspaces-to-any` (default `true`): a search heuristic that makes the solver prefer `*` for trap space variables that are not directly specified. This can help reduce the number of added trap space lemmas (under instantiated strategies). It changes only which solution is found first, not which solutions exist (under `--soft-constraint-strategy enforced`, the bias is weaker).
+- `--bias-subspaces-to-any` (default `true`): a search heuristic that makes the solver prefer `*` for variables in trap spaces that are not directly specified. This can help reduce the number of added trap space lemmas (under instantiated strategies). It changes only which solution is found first, not which solutions exist (under `--soft-constraint-strategy enforced`, the bias is weaker).
 - When solving problem involving trap space constraints with `instantiated-lazy` strategy, `--defer-lazy-consistency-lemmas` (default `true`) only adds the consistency lemmas between the trap spaces of an update function once its other trap-space lemmas hold. 
 - When solving problem involving trap space constraints with `instantiated-eager` or `instantiated-lazy`, `--cnf-expansion-cutoff` (default `32`) asserts a consistency lemma whose CNF has at most this many clauses directly as that CNF, and a larger one as a single disjunction (`0`: always a single disjunction). 
 
@@ -78,7 +78,7 @@ Note that multivalued models currently cannot be written out as `.aeon` models u
  - The output of an update function evaluated in a state, e.g. `$variableX/stateA`.
  - An `int` constant (with `1` interpreted as `true`, and `0` as `false`).
 
-The compared values need to be enclosed in backticks (i.e, \`). In general, all comparison constraints can be also given as soft constraints.
+The compared values need to be enclosed in backticks (i.e, \`). In general, all comparison constraints can be also given as soft constraints. A line must end with `:` after its right operand (or with its `weight` / `priority_class`); an incomplete line is an error. Comparisons can also be used to bind the variables of spaces (`#space/variable`, operator `in`), see **Spaces and trap spaces** below.
 
 ```
 # Assert that 'stateA/varX >= stateB/varX'. The trailing `:` 
@@ -121,19 +121,43 @@ Note that for the whole states, the only supported comparisons are `equal` and `
 #! fix : stateA : {"varX": 1, "varY": 0}
 ```
 
-**Legacy JSON trap spaces** A *space* assigns each variable either a fixed `0`, `1`, or leaves it "free" `*` (both values). A space is a *trap space* of the network if every update function maps every state of the space back into the space (for each variable, every input in the space, projected to its regulators, gives an output allowed by the space). `trap : <name> : <json>` declares a space that must be a trap space; the JSON object gives the allowed literals of selected variables, either one literal (`0`, `1`, `"0"`, `"1"`, `"*"`) or a non-empty list of them. The other variables can evaluate to any values in the space (the only condition is that a space is never empty). Under `perturbed : <name> : trap : ...`, the space must be a trap space of the perturbed network (see **Perturbations** below). Trap spaces are always hard constraints and only supported in Boolean models. Examples are in `data/example_trap_space/` (`perturbed-trap.aeon` for perturbed networks).
+**Spaces and trap spaces**
+- A space is a hyper-cube of the state space. We only support spaces for *Boolean* models. 
+- To constrain the space, we can specify what values are admissible for each variable in it: `0` (corresponding to bounds `[0, 0]`), `1` (corresponding to bounds `[1, 1]`), or `*` (both values belong to the space, corresponding to bounds `[0, 1]`). A space is never empty. 
+- Space is a *trap space* of the network if every update function maps every state of the space back into the space (for each variable, every input in the space, projected to its regulators, gives an output allowed by the space). 
+
+Spaces are declared like states, and the values of their variables are bound by comparisons with `#space/variable`:
+ - `in` takes one space value or a non-empty set of them in braces, e.g. `` `{0, *}` ``;
+ - `equal` takes one space value, `not_equal` one space value (the other two are allowed);
+ - the variable in a space must be the left operand; `*` and sets need backticks;
+ - several lines on one variable are separate constraints that must all hold;
+ - they can be soft (`weight`, `priority_class`), like other comparisons.
+
+`space : trap_space : <name> :` requires a space to be a trap space of the network, and `perturbed : <perturbation> : space : trap_space : <name> :` a trap space of the network perturbed by `<perturbation>` (see **Perturbations** below). A space can be a trap space under one perturbation and not in the unperturbed network, or not a trap space at all. Trap spaces are always hard constraints and only supported in Boolean models.
 
 ```
-# 'ts1' is a trap space with x = 1, y = 0 or *, and any value of z.
-# 'ts2' is a trap space with x = 0 of the network perturbed by 'ko'.
+# 'ts1' is a trap space with x = 1, y = 0 or *; z is not bound, so the solver chooses it.
+#! space : declare : ts1
+#! comparison : equal : `#ts1/x` : 1 :
+#! comparison : in : `#ts1/y` : `{0, *}` :
+#! space : trap_space : ts1 :
 
+# 'ts2' is a trap space with x = 0 or 1 of the network perturbed by 'ko'.
+#! space : declare : ts2
+#! comparison : not_equal : `#ts2/x` : `*` :
+#! perturbed : ko : space : trap_space : ts2 :
+```
+
+A value that no constraint fixes is chosen by the solver, like an unconstrained state value; to require `*`, write it. `--print-state-valuations` prints each space as one line (`ts1: x = 1, y = *, z = 0`), instead of its two internal bound states (`ts1__low` and `ts1__high`). Examples are in `data/example_trap_space/` (`perturbed-trap.aeon` and `perturbed-trap-candidate.aeon` for perturbed networks).
+
+**Legacy JSON trap spaces** For backwards compatibility, `trap : <name> : <json>` declares a space, requires it to be a trap space of the unperturbed network, and binds the listed variables: either one value (`0`, `1`, `"0"`, `"1"`, `"*"`) or a non-empty list of them. It is not supported under `perturbed`. Prefer the native annotations above; `python3 data/convert-json-trap-spaces.py <model.aeon>` prints the model with its JSON trap spaces converted (example: `data/example_trap_space/legacy-json-trap.aeon`).
+
+```
+# The same 'ts1' as above.
 #! trap : ts1 : {"x": 1, "y": [0, "*"]}
-#! perturbed : ko : trap : ts2 : {"x": 0}
 ```
 
-`--print-state-valuations` prints each space as one line (`ts1: x = 1, y = *, z = 0`), instead of its two internal bound states (`ts1__low` and `ts1__high`).
-
-**Perturbations** A perturbation is a named system intervention that is applied to the constraints listed under `perturbed : <name>` (any constraint annotation except the deprecated `fix`; regulation properties are not supported under perturbations). States are shared with the unperturbed network, so a perturbation only changes the update functions these constraints evaluate. The perturbation can modify (one or more of) either:
+**Perturbations** A perturbation is a named system intervention that is applied to the constraints listed under `perturbed : <name>` (any constraint annotation except the deprecated `fix` and `trap`; regulation properties are not supported under perturbations). States and spaces are shared with the unperturbed network, so a perturbation only changes the update functions these constraints evaluate. A constraint that involves no update functions is the same as without `perturbed`; it is allowed, with a warning (shown with `--verbose=warn`). The perturbation can modify (one or more of) either:
 
  - the output of a variable's update function (`variable`), modelling an over-expression or a knockout;
  - one regulator inside the update function of one target (`regulation`), modelling the removal of a single interaction. Other readers of the regulator are unchanged.

@@ -1,8 +1,7 @@
-//! Readers of the legacy JSON annotations (deprecated, but supported):
+//! Readers of the legacy JSON annotations (deprecated but supported, both wild-type only):
 //!
 //! - `fix : <state> : {"<variable>": <value>, ...}`: a fixed point with listed values;
-//! - `trap : <space> : {"<variable>": <values>, ...}`: a space with allowed values, also as
-//!   `perturbed : <perturbation> : trap : ...` (a trap space of the perturbed network).
+//! - `trap : <space> : {"<variable>": <values>, ...}`: a trap space with allowed values;
 //!
 //! Both JSON forms parse, plain and escaped as #`{...}`#. A repeated JSON key takes the last
 //! value (the `serde_json` default).
@@ -56,50 +55,35 @@ impl InferenceProblem {
         Ok(())
     }
 
-    /// Read the legacy JSON trap spaces of the wild type (`trap : ...`) and of every declared
-    /// perturbation (`perturbed : <perturbation> : trap : ...`), see
-    /// [`Self::initialize_json_trap_spaces_of`].
-    pub(crate) fn initialize_json_trap_spaces(
-        &mut self,
-        annotation: &ModelAnnotation,
-    ) -> Result<(), anyhow::Error> {
-        self.initialize_json_trap_spaces_of(annotation, None)?;
-        for perturbation in Vec::from_iter(self.perturbations()) {
-            let path = [ConstraintStrings::PERTURBED, perturbation.as_str()];
-            if let Some(annotation) = annotation.get_child(&path) {
-                self.initialize_json_trap_spaces_of(annotation, Some(perturbation.as_str()))?;
-            }
-        }
-        Ok(())
-    }
-
     /// Read legacy JSON trap-space annotations `trap : <space> : {"<variable>": <values>, ...}`,
     /// where `<values>` is `0` (`[0, 0]`), `1` (`[1, 1]`), `"*"` (`[0, 1]`), or a non-empty
-    /// array of these (the allowed values
-    /// of the variable). Each one declares its space, requires it to be a trap space
-    /// ([`SpaceIsTrapSpace`], under `perturbation` if given), and binds the listed variables to
-    /// their allowed values ([`SpaceVariablesBinding`]; a state constraint, so it is not
-    /// perturbed). All of these are hard constraints.
-    ///
-    /// Under a perturbation, `annotation` is the `perturbed : <perturbation>` node.
+    /// array of these (the allowed values of the variable). Each one declares its space, requires
+    /// it to be a trap space of the wild type ([`SpaceIsTrapSpace`]), and binds the listed
+    /// variables to their allowed values ([`SpaceVariablesBinding`]). All of these are hard
+    /// constraints.
     ///
     /// # Errors
     ///
     /// Fails on invalid JSON or space values, an unknown variable, a repeated space, a missing
-    /// space name, or any annotation nested under the space (e.g., `weight`).
-    fn initialize_json_trap_spaces_of(
+    /// space name, any annotation nested under the space (e.g., `weight`), and a JSON trap space
+    /// under a perturbation.
+    pub(crate) fn initialize_json_trap_spaces(
         &mut self,
         annotation: &ModelAnnotation,
-        perturbation: Option<&str>,
     ) -> Result<(), anyhow::Error> {
+        if let Some(perturbed) = annotation.get_child(&[ConstraintStrings::PERTURBED]) {
+            for (name, node) in sorted_map(perturbed.children()) {
+                if node.get_child(&[ConstraintStrings::TRAP]).is_some() {
+                    anyhow::bail!(
+                        "`perturbed : {name} : trap` (JSON) is not supported; use `perturbed : {name} : space : trap_space : <space> :`"
+                    );
+                }
+            }
+        }
         let Some(root) = annotation.get_child(&[ConstraintStrings::TRAP]) else {
             return Ok(());
         };
-        // The annotation path, for error messages.
-        let trap = match perturbation {
-            Some(name) => format!("perturbed : {name} : trap"),
-            None => "trap".to_string(),
-        };
+        let trap = ConstraintStrings::TRAP;
         if let Some(value) = root.value() {
             anyhow::bail!(
                 "Unexpected value `{value}` in `{trap}`; expected `{trap} : <name> : <json>`"
@@ -134,12 +118,7 @@ impl InferenceProblem {
             }
 
             self.declare_space(space)?;
-            match perturbation {
-                Some(name) => {
-                    self.assert_perturbed_constraint(name, SpaceIsTrapSpace::new(space))?
-                }
-                None => self.assert_constraint(SpaceIsTrapSpace::new(space))?,
-            }
+            self.assert_constraint(SpaceIsTrapSpace::new(space))?;
             if !allowed_values.is_empty() {
                 self.assert_constraint(SpaceVariablesBinding::new(space, allowed_values))?;
             }

@@ -1,5 +1,5 @@
 //! The legacy JSON annotations `#! fix` and `#! trap`. Valid `#! trap` input is covered by the
-//! example models in `trap_spaces.rs`.
+//! example model `legacy-json-trap.aeon` in `trap_spaces.rs`.
 
 use crate::bn_inference::integration_tests::{prepare_solver_for_exact, problem_from_aeon};
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
@@ -17,13 +17,15 @@ fn json_fixed_points_are_read() -> Result<(), anyhow::Error> {
     Ok(())
 }
 
-/// Test that malformed annotations are rejected: `#! trap` with a wrong space value or without a
-/// space name, and `#! fix` with an unknown variable.
+/// Test that malformed annotations are rejected: `#! trap` with a wrong space value, without a
+/// space name, or under a perturbation (only native annotations support perturbations there),
+/// and `#! fix` with an unknown variable.
 #[test]
 fn malformed_json_annotations_are_rejected() {
     for annotation in [
         "#!trap:ts:#`{\"a\": 2}`#",
         "#!trap:#`{\"a\": 0}`#",
+        "#!perturbation:declare:p\n#!perturbed:p:trap:ts:#`{\"a\": 0}`#",
         "#!fix:s:#`{\"x\": 1}`#",
     ] {
         let model = format!("a -?? a\n{annotation}\n");

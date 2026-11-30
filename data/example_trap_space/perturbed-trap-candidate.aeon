@@ -21,7 +21,22 @@ b -> a
 #! perturbation : ko : may : variable : a : 0
 #! perturbation : oe : may : variable : a : 1
 
-#! perturbed : on : trap : ts_on : {"a": 1, "b": "*"}
-#! perturbed : off : trap : ts_off : {"a": 1, "b": 1}
-#! perturbed : ko : trap : ts_ko : {"a": 0, "b": "*"}
-#! perturbed : oe : trap : ts_oe : {"a": 0, "b": 0}
+#! space : declare : ts_on
+#! comparison : equal : `#ts_on/a` : 1 :
+#! comparison : equal : `#ts_on/b` : `*` :
+#! perturbed : on : space : trap_space : ts_on :
+
+#! space : declare : ts_off
+#! comparison : equal : `#ts_off/a` : 1 :
+#! comparison : equal : `#ts_off/b` : 1 :
+#! perturbed : off : space : trap_space : ts_off :
+
+#! space : declare : ts_ko
+#! comparison : equal : `#ts_ko/a` : 0 :
+#! comparison : equal : `#ts_ko/b` : `*` :
+#! perturbed : ko : space : trap_space : ts_ko :
+
+#! space : declare : ts_oe
+#! comparison : equal : `#ts_oe/a` : 0 :
+#! comparison : equal : `#ts_oe/b` : 0 :
+#! perturbed : oe : space : trap_space : ts_oe :

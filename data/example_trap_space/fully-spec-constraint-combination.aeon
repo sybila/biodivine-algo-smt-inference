@@ -17,4 +17,8 @@ $z: y
 #! comparison : equal : `1` : `fixpoint/y` :
 #! comparison : equal : `1` : `fixpoint/z` :
 
-#! trap : ts_1 : {"x": 0, "y": ["0", "*"], "z": 0}
+#! space : declare : ts_1
+#! comparison : equal : `#ts_1/x` : 0 :
+#! comparison : in : `#ts_1/y` : `{0, *}` :
+#! comparison : equal : `#ts_1/z` : 0 :
+#! space : trap_space : ts_1 :

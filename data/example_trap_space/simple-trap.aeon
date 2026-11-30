@@ -3,4 +3,8 @@
 x -?? y
 y -?? z
 
-#! trap : box1 : {"x": 1, "y": "*", "z": 0}
+#! space : declare : box1
+#! comparison : equal : `#box1/x` : 1 :
+#! comparison : equal : `#box1/y` : `*` :
+#! comparison : equal : `#box1/z` : 0 :
+#! space : trap_space : box1 :

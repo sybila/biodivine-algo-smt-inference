@@ -1,12 +1,12 @@
-There are the following test models:
+There are the following test models, all in the native syntax (`#! space : declare`, space comparisons such as `` `#ts1/b` : `{0, *}` ``, and `#! space : trap_space`) except `legacy-json-trap.aeon`:
 
 Simplest parsing and "won't panic" tests:
 - `simple-trap.aeon`
     - Minimal 3-variable PSBN with no monotonicity/essentiality, one trap space with single-valued variable specification.
 - `two-trap-monotone.aeon`
     - 3-variable PSBN with both monotonicity and essentiality, two trap spaces with more complex variable specification.
-- `two-trap-monotone-native.aeon`
-    - The same model in the native syntax (`#! space : declare`, space comparisons such as `` `#ts1/b` : `{0, *}` ``, and `#! space : trap_space`).
+- `legacy-json-trap.aeon`
+    - `two-trap-monotone.aeon` in the legacy JSON syntax (`#! trap : <name> : {json}`), for the deprecated reader; `data/convert-json-trap-spaces.py` converts it to `two-trap-monotone.aeon`.
 
 Satisfiable:
 - `fully-spec-fp.aeon`

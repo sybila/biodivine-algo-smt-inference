@@ -9,4 +9,8 @@ $x: x
 $y: x
 $z: y
 
-#! trap : ts : {"x": 1, "y": "*", "z": 1}
+#! space : declare : ts
+#! comparison : equal : `#ts/x` : 1 :
+#! comparison : equal : `#ts/y` : `*` :
+#! comparison : equal : `#ts/z` : 1 :
+#! space : trap_space : ts :

@@ -154,7 +154,7 @@ fn example_models_have_their_trap_spaces() -> Result<(), anyhow::Error> {
     let models = [
         "simple-trap",
         "two-trap-monotone",
-        "two-trap-monotone-native",
+        "legacy-json-trap",
         "3v-trap-hierarchy",
         "4v-trap-hierarchy",
         "fully-spec-fp",
@@ -194,15 +194,17 @@ fn trap_space_without_bindings() -> Result<(), anyhow::Error> {
 /// With `b = 1` in the trap space as well, `11` is a fixed point and the problem is unsatisfiable.
 #[test]
 fn trap_space_with_all_fixed_points() -> Result<(), anyhow::Error> {
-    let mk_model = |trap: &str| {
+    let mk_model = |bindings: &str| {
         format!(
-            "a -?? a\nb -?? b\n#! trap : ts : {trap}\n\
+            "a -?? a\nb -?? b\n#! space : declare : ts\n{bindings}#! space : trap_space : ts :\n\
             #! all_fixed_points : no_a : when : equal : `a` : `1` :\n\
             #! all_fixed_points : no_a : then : equal : `a` : `0` :\n"
         )
     };
+    let a_is_1 = "#! comparison : equal : `#ts/a` : 1 :\n";
+    let b_is_1 = "#! comparison : equal : `#ts/b` : 1 :\n";
     for_each_monotonicity_encoding(|encoding| {
-        let problem = problem_from_aeon(&mk_model(r#"{"a": 1}"#))?;
+        let problem = problem_from_aeon(&mk_model(a_is_1))?;
         let b = problem.find_variable("b").expect("`b` exists");
         let (encoder, mut solver) = prepare_solver_for_exact(problem, true, encoding)?;
         let model = solver.check()?.expect("The problem must be satisfiable.");
@@ -210,7 +212,7 @@ fn trap_space_with_all_fixed_points() -> Result<(), anyhow::Error> {
         let functions = encoder.decode_update_functions(&[b], &solver, &model)?;
         anyhow::ensure!(functions[&b].evaluate(&[0]) == 1 && functions[&b].evaluate(&[1]) == 0);
 
-        let problem = problem_from_aeon(&mk_model(r#"{"a": 1, "b": 1}"#))?;
+        let problem = problem_from_aeon(&mk_model(&format!("{a_is_1}{b_is_1}")))?;
         let (_, mut solver) = prepare_solver_for_exact(problem, true, encoding)?;
         anyhow::ensure!(
             solver.check()?.is_none(),
@@ -229,7 +231,9 @@ fn trap_space_of_perturbed_fully_specified_function() -> Result<(), anyhow::Erro
             "a -| a\n$a: !a\n\
             #! perturbation : declare : fix\n\
             #! perturbation : fix : must : regulation : a : a : {value}\n\
-            #! perturbed : fix : trap : ts : {{\"a\": 0}}\n"
+            #! space : declare : ts\n\
+            #! comparison : equal : `#ts/a` : 0 :\n\
+            #! perturbed : fix : space : trap_space : ts :\n"
         )
     };
     for_each_monotonicity_encoding(|encoding| {
@@ -382,39 +386,6 @@ fn space_projections_block_the_values() -> Result<(), anyhow::Error> {
     assert!(count("#nope/*").is_err());
     assert!(count("#ts/b").is_err());
     Ok(())
-}
-
-/// Test a native trap space of a perturbed network: with `a` knocked out, `ts` (`a = 0`,
-/// `b = *`) is a trap space ([`check_trap_spaces`]), but not of the wild type (`f_a = b`).
-#[test]
-fn native_trap_space_under_perturbation() -> Result<(), anyhow::Error> {
-    let model = |trap_space: &str| {
-        format!(
-            "a -> b\nb -> a\n\
-            #! perturbation : declare : ko\n\
-            #! perturbation : ko : must : variable : a : 0\n\
-            #! space : declare : ts\n\
-            #! comparison : equal : `#ts/a` : 0 :\n\
-            #! comparison : equal : `#ts/b` : `*` :\n\
-            #! {trap_space} : trap_space : ts :\n"
-        )
-    };
-    for_each_monotonicity_encoding(|encoding| {
-        let problem = problem_from_aeon(&model("perturbed : ko : space"))?;
-        let perturbation = problem
-            .constraints()
-            .find_map(|(constraint, perturbation)| {
-                constraint.downcast_ref::<SpaceIsTrapSpace>()?;
-                perturbation.clone()
-            });
-        anyhow::ensure!(perturbation.as_deref() == Some("ko"));
-        let count = solve_checked(problem, encoding, 5)?;
-        anyhow::ensure!(count > 0, "the perturbed problem must be satisfiable");
-
-        let count = solve_checked(problem_from_aeon(&model("space"))?, encoding, 5)?;
-        anyhow::ensure!(count == 0, "the wild-type problem must be unsatisfiable");
-        Ok(())
-    })
 }
 
 /// Test that a space is never empty, even if it is not a trap space: the space `s` of the only

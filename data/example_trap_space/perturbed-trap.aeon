@@ -17,7 +17,23 @@ a -?? c
 #! perturbation : fix : must : regulation : b : c : 1
 #! perturbation : inferred : must : variable : a : ?
 
-#! perturbed : ko : trap : ts_ko : {"a": 0, "b": "*"}
-#! perturbed : fix : trap : ts_fix : {"a": "*", "b": "*", "c": 0}
-#! perturbed : inferred : trap : ts_inferred : {"a": 1, "b": 1}
-#! trap : ts_wt : {"a": 1, "b": 1}
+#! space : declare : ts_ko
+#! comparison : equal : `#ts_ko/a` : 0 :
+#! comparison : equal : `#ts_ko/b` : `*` :
+#! perturbed : ko : space : trap_space : ts_ko :
+
+#! space : declare : ts_fix
+#! comparison : equal : `#ts_fix/a` : `*` :
+#! comparison : equal : `#ts_fix/b` : `*` :
+#! comparison : equal : `#ts_fix/c` : 0 :
+#! perturbed : fix : space : trap_space : ts_fix :
+
+#! space : declare : ts_inferred
+#! comparison : equal : `#ts_inferred/a` : 1 :
+#! comparison : equal : `#ts_inferred/b` : 1 :
+#! perturbed : inferred : space : trap_space : ts_inferred :
+
+#! space : declare : ts_wt
+#! comparison : equal : `#ts_wt/a` : 1 :
+#! comparison : equal : `#ts_wt/b` : 1 :
+#! space : trap_space : ts_wt :

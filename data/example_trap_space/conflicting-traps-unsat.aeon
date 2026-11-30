@@ -6,5 +6,14 @@ a -?? b
 b -?? c
 a -?? c
 
-#! trap : ts1 : {"a": 0, "b": 0, "c": 0}
-#! trap : ts2 : {"a": 0, "b": 0, "c": 1}
+#! space : declare : ts1
+#! comparison : equal : `#ts1/a` : 0 :
+#! comparison : equal : `#ts1/b` : 0 :
+#! comparison : equal : `#ts1/c` : 0 :
+#! space : trap_space : ts1 :
+
+#! space : declare : ts2
+#! comparison : equal : `#ts2/a` : 0 :
+#! comparison : equal : `#ts2/b` : 0 :
+#! comparison : equal : `#ts2/c` : 1 :
+#! space : trap_space : ts2 :

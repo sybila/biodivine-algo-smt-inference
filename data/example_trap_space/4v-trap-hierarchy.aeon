@@ -11,9 +11,44 @@ v_2 -> v_2
 v_1 -> v_4
 v_4 -> v_4
 
-#! trap : ts1 : {"v_1": "*", "v_2": "*", "v_3": "*", "v_4": "*"}
-#! trap : ts2 : {"v_1": "*", "v_2": 1, "v_3": "*", "v_4": "*"}
-#! trap : ts3 : {"v_1": 0, "v_2": "*", "v_3": 0, "v_4": 0}
-#! trap : ts4 : {"v_1": 0, "v_2": 0, "v_3": 0, "v_4": 0}
-#! trap : ts5 : {"v_1": 0, "v_2": 1, "v_3": 0, "v_4": 0}
-#! trap : ts6 : {"v_1": 1, "v_2": 1, "v_3": 1, "v_4": 1}
+#! space : declare : ts1
+#! comparison : equal : `#ts1/v_1` : `*` :
+#! comparison : equal : `#ts1/v_2` : `*` :
+#! comparison : equal : `#ts1/v_3` : `*` :
+#! comparison : equal : `#ts1/v_4` : `*` :
+#! space : trap_space : ts1 :
+
+#! space : declare : ts2
+#! comparison : equal : `#ts2/v_1` : `*` :
+#! comparison : equal : `#ts2/v_2` : 1 :
+#! comparison : equal : `#ts2/v_3` : `*` :
+#! comparison : equal : `#ts2/v_4` : `*` :
+#! space : trap_space : ts2 :
+
+#! space : declare : ts3
+#! comparison : equal : `#ts3/v_1` : 0 :
+#! comparison : equal : `#ts3/v_2` : `*` :
+#! comparison : equal : `#ts3/v_3` : 0 :
+#! comparison : equal : `#ts3/v_4` : 0 :
+#! space : trap_space : ts3 :
+
+#! space : declare : ts4
+#! comparison : equal : `#ts4/v_1` : 0 :
+#! comparison : equal : `#ts4/v_2` : 0 :
+#! comparison : equal : `#ts4/v_3` : 0 :
+#! comparison : equal : `#ts4/v_4` : 0 :
+#! space : trap_space : ts4 :
+
+#! space : declare : ts5
+#! comparison : equal : `#ts5/v_1` : 0 :
+#! comparison : equal : `#ts5/v_2` : 1 :
+#! comparison : equal : `#ts5/v_3` : 0 :
+#! comparison : equal : `#ts5/v_4` : 0 :
+#! space : trap_space : ts5 :
+
+#! space : declare : ts6
+#! comparison : equal : `#ts6/v_1` : 1 :
+#! comparison : equal : `#ts6/v_2` : 1 :
+#! comparison : equal : `#ts6/v_3` : 1 :
+#! comparison : equal : `#ts6/v_4` : 1 :
+#! space : trap_space : ts6 :
