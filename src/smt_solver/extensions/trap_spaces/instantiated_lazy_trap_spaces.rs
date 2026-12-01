@@ -27,8 +27,9 @@ use z3::ast::{Ast, Bool};
 /// The applications and variants are evaluated once per round and grouped into lookup tables, so
 /// that rows evaluating to the same values are checked together instead of comparing every pair
 /// of applications and specifications. Specification variants whose output is `[0, 1]` in the
-/// model cannot conflict and are left out. Since every lemma the model violates is asserted,
-/// a model passes only if it satisfies all of them.
+/// model cannot conflict and are left out. A model passes only if it violates none of these
+/// lemmas: every round asserts the violated ones (or, with deferral, at least the violated
+/// specification lemmas).
 ///
 /// The solver stops a post-check round at the first extension that returns lemmas, so these
 /// lemmas are only checked in rounds where the lazy monotonicity extension (which runs before
@@ -173,8 +174,7 @@ fn lazily_generate_consistency_lemmas(
             //
             // The `up` and `down` variants of one specification are never paired here: in a
             // model, that would require its output interval to be empty (`low = 1`, `high = 0`),
-            // which no space has (`low <= high`). Their lemma would not be valid in general
-            // anyway: for an empty box, the relaxed variants' boxes can still intersect.
+            // which no space has (`low <= high`).
             for one_spec in one_specs {
                 for zero_spec in zero_specs {
                     let lemma_assertions =

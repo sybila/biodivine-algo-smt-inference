@@ -37,7 +37,9 @@ pub trait Encoder {
 
     /// Atom for `variable` in a symbolic `state`.
     ///
-    /// Usually a free constant. Observation propagation can replace it with a numeral.
+    /// Usually a free constant. Observation propagation can replace it with a numeral, or an
+    /// equivalent expression. For example, the `high` bound of a variable in space can be
+    /// replaced with its `low` bound if they should be equal.
     fn state_atom(&self, state: &str, variable: VariableId) -> &TypedAst;
 
     /// Metadata for the update function of `variable`.
@@ -107,8 +109,8 @@ pub struct ProblemEncoder {
     pub problem: InferenceProblem,
     /// Update function definitions of model variables.
     update_functions: BTreeMap<VariableId, UpdateFunctionDefinition>,
-    /// Domains and monotone arguments of the uninterpreted update functions, shared with the
-    /// extensions. Complete after [`Self::prepare`].
+    /// Domains, monotone arguments, and specifications of the uninterpreted update functions,
+    /// shared with the extensions. Complete after [`Self::prepare`].
     ///
     /// This aggregates information that is needed to set up the SMT solver extensions as well as
     /// for the decoding of the model.
@@ -153,7 +155,8 @@ pub(crate) struct PerturbationSymbol {
 ///
 /// A candidate perturbation entry becomes `ite(selector, value, wild-type update)`, where the
 /// selector is a Boolean constant also owned by the [`ProblemEncoder`]. Symbolic states are shared
-/// with the wild type, so the perturbation only changes calls to an update function.
+/// with the wild type, so the perturbation only changes calls to an update function and
+/// specifications of update functions (see `encode_update_function_spec`).
 ///
 /// A perturbed regulation `r -> t` replaces the `r` argument of every `f_t` call with the
 /// value (or `ite(selector, value, argument)` for a candidate) before the call is built. Other

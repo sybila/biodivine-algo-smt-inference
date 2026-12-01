@@ -62,7 +62,7 @@ impl InstantiatedEagerMonotonicity {
             for other_app in known_before.iter().chain(seen_new.iter().copied()) {
                 for (first, second) in [(new_app, other_app), (other_app, new_app)] {
                     if let Some(lemma) = mk_monotonicity_lemma(fn_info, first, second) {
-                        debug!("Monotonicity: generating alemma for `{first}` and `{second}`.");
+                        debug!("Monotonicity: generating a lemma for `{first}` and `{second}`.");
                         new_lemmas.push(lemma);
                     }
                 }

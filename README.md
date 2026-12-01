@@ -78,7 +78,7 @@ Note that multivalued models currently cannot be written out as `.aeon` models u
  - The output of an update function evaluated in a state, e.g. `$variableX/stateA`.
  - An `int` constant (with `1` interpreted as `true`, and `0` as `false`).
 
-The compared values need to be enclosed in backticks (i.e, \`). In general, all comparison constraints can be also given as soft constraints. A line must end with `:` after its right operand (or with its `weight` / `priority_class`); an incomplete line is an error. Comparisons can also be used to bind the variables of spaces (`#space/variable`, operator `in`), see **Spaces and trap spaces** below.
+The compared values need to be enclosed in backticks (i.e, \`). In general, all comparison constraints can be also given as soft constraints. A line must end with `:` after its right operand (or with its `weight` / `priority_class`); an incomplete line is an error. Comparisons can also be used to bind the variables of spaces (`#space/variable`, operators `in`, `equal`, and `not_equal`), see **Spaces and trap spaces** below.
 
 ```
 # Assert that 'stateA/varX >= stateB/varX'. The trailing `:` 
@@ -150,7 +150,7 @@ Spaces are declared like states, and the values of their variables are bound by 
 
 A value that no constraint fixes is chosen by the solver, like an unconstrained state value; to require `*`, write it. `--print-state-valuations` prints each space as one line (`ts1: x = 1, y = *, z = 0`), instead of its two internal bound states (`ts1__low` and `ts1__high`). Examples are in `data/example_trap_space/` (`perturbed-trap.aeon` and `perturbed-trap-candidate.aeon` for perturbed networks).
 
-**Update functions on spaces** `$v/#space` is the update function of `v` on every state in a given space (projected to the regulators of `v`), as `$v/state` is the update function of `v` in single state. Compared with a constant, it requires one output on the whole cube: `equal` with `0` / `1`, or `not_equal` (the other output). The right side must be a constant, and the line is always hard (no `weight` or `priority_class` for now). Under `perturbed : <name>`, it constrains the update function of the perturbed network. If some variable is not specified in the space (not bound to `1`/`0`/`*`), solver chooses how what it evaluates to. Example: `data/example_trap_space/update-function-on-space.aeon`.
+**Update functions on spaces** `$v/#space` is the update function of `v` on every state in a given space (projected to the regulators of `v`), as `$v/state` is the update function of `v` in single state. Compared with a constant, it requires one output on the whole cube: `equal` with `0` / `1`, or `not_equal` (the other output). The right side must be a constant, and the line is always hard (no `weight` or `priority_class` for now). Under `perturbed : <name>`, it constrains the update function of the perturbed network. If some variable is not specified in the space (not bound to `1`/`0`/`*`), the solver chooses what it evaluates to. Examples: `data/example_trap_space/update-function-on-space.aeon` and, with the cube below in a whole network, `update-function-on-space-network.aeon`.
 
 ```
 # f_v(1, *, *) = 0, for an update function f_v(x1, x2, x3).
@@ -234,7 +234,7 @@ projected items:
 | `state/*`                            | all variables in a state                   |
 | `*/var`                              | a specific variable across all states      |
 | `*/*`                                | all state data                             |
-| `#space/var`                         | a specific variable in a space (its space literal `0`, `1`, or `*`) |
+| `#space/var`                         | a specific variable in a space (its value `0`, `1`, or `*`) |
 | `#space/*`                           | all variables in a space                   |
 | `#*/var`                             | a specific variable across all spaces      |
 | `#*/*`                               | all spaces                                 |
@@ -250,7 +250,7 @@ projected items:
 running from `bash`.
 
 **Spaces.** The bound states of a space are not ordinary states: `*/*` and `*/var` skip them, and `state/*` or
-`state/var` cannot name them. Spaces are projected with the `#` items instead, which block the space literal (`0`, `1`, or `*`)
+`state/var` cannot name them. Spaces are projected with the `#` items instead, which block the space value (`0`, `1`, or `*`)
 of each projected variable. Without them, solutions that differ only in their spaces are reported once, *including
 networks that differ only in the update function values those spaces force*.
 

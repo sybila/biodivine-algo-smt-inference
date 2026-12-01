@@ -103,7 +103,7 @@ pub type FunctionApplications = BTreeMap<String, LinkedHashSet<Dynamic>>;
 // TODO: A syntactic occurrence is not always a point the decoded model depends on.
 //       Dead `ite` branches of candidate perturbations, otherwise unconstrained state or
 //       perturbation atoms, unsatisfied soft constraints, and extension lemmas/bounds can
-//       mention `f` without pinning it, so [`decode_point_function`] can print an arbitrary
+//       mention `f` without pinning it, so [`decode_function`] can print an arbitrary
 //       completion. A relevance filter needs the model, so it belongs between collecting and
 //       decoding, not here. Substituting the candidate perturbation selectors and simplifying
 //       would help for explicit `ite`s, but is not a general relevance test. See also the note

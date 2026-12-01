@@ -139,8 +139,9 @@ impl Encoder for ProblemEncoder {
 }
 
 impl ProblemEncoder {
-    /// Create function declarations and state atoms, then internally configure the bounded-int and
-    /// monotonicity extensions. Does not construct a [`Solver`].
+    /// Create function declarations and state atoms, register the specifications of update
+    /// functions, then internally configure the bounded-int, monotonicity, trap-space, and
+    /// `all_fixed_points` CEGAR extensions. Does not construct a [`Solver`].
     ///
     /// If `propagate_observations` is set to `true`, the encoder will try to inline known
     /// values of atoms that are fully determined by observations and bindings of variables in

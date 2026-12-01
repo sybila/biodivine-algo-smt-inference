@@ -63,9 +63,10 @@ fn decode_point_function<'a>(
 ///
 /// The result is not cleaned up for printing (no argument clamping, level `0` is kept).
 ///
-/// **Assumption:** `model` is monotone at the applications and satisfies the application and
-/// consistency lemmas of the specifications. Otherwise the result can differ from `model` at an
-/// application, or violate a specification.
+/// **Assumption:** `model` is monotone at the applications, every specification has a non-empty
+/// box and output interval in `model`, and `model` satisfies the application and consistency
+/// lemmas of the `up` / `down` variants (those of the originals are not enough). Otherwise the
+/// result can differ from `model` at an application, or violate a specification.
 ///
 /// # Errors
 ///

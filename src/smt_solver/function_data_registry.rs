@@ -90,8 +90,8 @@ impl FunctionData {
 
     /// Mark argument `arg_index` as positively or negatively monotone.
     ///
-    /// Repeating the same polarity is a no-op. All monotone arguments must be marked before the
-    /// first specification is added ([`Self::add_specification`]).
+    /// All monotone arguments must be marked before the first specification is added
+    /// ([`Self::add_specification`]); until then, repeating the same polarity is a no-op.
     ///
     /// # Errors
     ///

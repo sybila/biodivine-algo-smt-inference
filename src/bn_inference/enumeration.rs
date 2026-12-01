@@ -45,6 +45,9 @@ static RE_AT_NAME_SLASH_NAME: LazyLock<Regex> = LazyLock::new(|| {
 ///   need to also enumerate all functions admissible under the point-wise partial specification.
 /// - A fully specified function generates no additional constraints, so it simply repeats the same
 ///   result until the options for the remaining blocking atoms are exhausted.
+/// - Specifications of functions (trap spaces, update functions on spaces) add no function points.
+///   The networks they allow are therefore not told apart, and how many are reported depends on
+///   the encoding (the quantified-individual one can expand quantifiers into applications).
 /// - Each combination of the projected functions is reported at most once. How many combinations
 ///   are merged into one reported solution depends on
 ///   [`EnumerationOptions::point_blocking_strategy`].

@@ -368,6 +368,7 @@ fn run_trap_space_examples() {
         ("two-trap-monotone", "1\n"),
         ("legacy-json-trap", "1\n"),
         ("update-function-on-space", "1\n"),
+        ("update-function-on-space-network", "1\n"),
         ("fully-spec-fp", "1\n"),
         ("4v-trap-hierarchy", "1\n"),
         ("3v-trap-hierarchy", "1\n"),

@@ -1,0 +1,38 @@
+# Update functions on spaces (`$v/#c`): cube-based specifications of the ternary update function
+# `f_v(x1, x2, x3)`, in a network where `v` activates its inhibitor `x1`, and `x2` and `x3`
+# activate each other. Each space is a cube of the inputs of `f_v`; a `*` is bound explicitly,
+# since a value that no constraint fixes is chosen by the solver.
+#
+# - `c`: `f_v(1, *, *) = 0`, `x1` alone switches `v` off (the example in the README; a smaller
+#   model is `update-function-on-space.aeon`).
+# - `on`: `f_v(0, 1, 1) = 1`, `x2` and `x3` together switch `v` on.
+# - `x2_only`: `f_v(0, 1, 0) != 1`, `x2` alone is not enough.
+#
+# With monotone and essential regulations, `c` and `on` leave `v = !x1 & x2 & x3` and
+# `v = !x1 & (x2 | x3)`; `x2_only` forces the first one. The rest of the network is forced by its
+# regulations: `x1 = v`, `x2 = x3`, and `x3 = x2`.
+
+x1 -| v
+x2 -> v
+x3 -> v
+v -> x1
+x3 -> x2
+x2 -> x3
+
+#! space : declare : c
+#! comparison : equal : `#c/x1` : 1 :
+#! comparison : equal : `#c/x2` : `*` :
+#! comparison : equal : `#c/x3` : `*` :
+#! comparison : equal : `$v/#c` : 0 :
+
+#! space : declare : on
+#! comparison : equal : `#on/x1` : 0 :
+#! comparison : equal : `#on/x2` : 1 :
+#! comparison : equal : `#on/x3` : 1 :
+#! comparison : equal : `$v/#on` : 1 :
+
+#! space : declare : x2_only
+#! comparison : equal : `#x2_only/x1` : 0 :
+#! comparison : equal : `#x2_only/x2` : 1 :
+#! comparison : equal : `#x2_only/x3` : 0 :
+#! comparison : not_equal : `$v/#x2_only` : 1 :
