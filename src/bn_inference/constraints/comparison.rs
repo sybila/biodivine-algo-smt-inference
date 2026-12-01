@@ -98,30 +98,37 @@ pub fn read_comparisons<'a>(
     let Some(comparisons) = annotation.get_child(&[ConstraintStrings::COMPARISON]) else {
         return Ok(result);
     };
-    // A line that stops early leaves its last part as the value of a node.
-    let incomplete = |line: &str| {
-        anyhow!("`{line}` is incomplete; expected `comparison : <op> : <left> : <right> :`")
+    // A line that stops early leaves its last part (`rest`) as the value of a node. If `rest`
+    // still contains `:`, the line was not split at an operand without backticks (e.g. `s/a`,
+    // `*`), otherwise the line itself ends too early.
+    let incomplete = |prefix: &str, rest: Option<&String>| {
+        let rest = rest
+            .and_then(|it| it.lines().next())
+            .unwrap_or_default()
+            .trim();
+        if let Some((operand, _)) = rest.split_once(':') {
+            let operand = operand.trim();
+            anyhow!("`{prefix} : {rest}`: operand `{operand}` must be enclosed in backticks")
+        } else {
+            let line = [prefix, rest.trim_matches('`')].join(" : ");
+            let line = line.trim_end_matches(" : ");
+            anyhow!("`{line}` is incomplete; expected `comparison : <op> : <left> : <right> :`")
+        }
     };
 
-    let first_line = |value: &str| {
-        let line = value.lines().next().unwrap_or_default().trim();
-        line.trim_matches('`').to_string()
-    };
     if let Some(value) = comparisons.value() {
-        return Err(incomplete(&format!("comparison : {}", first_line(value))));
+        return Err(incomplete("comparison", Some(value)));
     }
 
     for (op_key, lefts) in sorted_map(comparisons.children()) {
         let op = Operator::read(op_key)?;
         if let Some(value) = lefts.value() {
-            return Err(incomplete(&format!(
-                "comparison : {op_key} : {}",
-                first_line(value)
-            )));
+            return Err(incomplete(&format!("comparison : {op_key}"), Some(value)));
         }
         for (left_key, rights) in sorted_map(lefts.children()) {
             if rights.value().is_some() || rights.children().is_empty() {
-                return Err(incomplete(&format!("comparison : {op_key} : {left_key}")));
+                let prefix = format!("comparison : {op_key} : {left_key}");
+                return Err(incomplete(&prefix, rights.value()));
             }
             let left = Operand::read(left_key, psbn)
                 .map_err(|err| anyhow!("`comparison : {op_key} : {left_key}`: {err}"))?;

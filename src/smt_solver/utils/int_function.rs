@@ -282,8 +282,7 @@ impl IntFunction {
 
         // Build the BDD from the current DNF representation:
         let mut dnf = Vec::new();
-        if let Some(mut cubes) = self.terms.get(&1).cloned() {
-            Self::remove_subsumed(&mut cubes, &vec![(0, 1); self.signature.0.len()]);
+        if let Some(cubes) = self.terms.get(&1) {
             'cubes: for cube in cubes {
                 let mut valuation = BddPartialValuation::empty();
                 for atom in cube.iter() {

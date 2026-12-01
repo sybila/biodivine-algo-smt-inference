@@ -148,9 +148,9 @@ Spaces are declared like states, and the values of their variables are bound by 
 #! perturbed : ko : space : trap_space : ts2 :
 ```
 
-A value that no constraint fixes is chosen by the solver, like an unconstrained state value; to require `*`, write it. `--print-state-valuations` prints each space as one line (`ts1: x = 1, y = *, z = 0`), instead of its two internal bound states (`ts1__low` and `ts1__high`). Examples are in `data/example_trap_space/` (`perturbed-trap.aeon` and `perturbed-trap-candidate.aeon` for perturbed networks).
+A value that no constraint fixes is chosen by the solver, like an unconstrained state value; to require `*`, write it. `--print-state-valuations` prints each space as one line (`ts1: x = 1, y = *, z = 0`), instead of its two internal bound states (`ts1__low` and `ts1__high`), which constraints and projections cannot reference (just use `#ts1/x`). Examples are in `data/example_trap_space/` (`perturbed-trap.aeon` and `perturbed-trap-candidate.aeon` for perturbed networks).
 
-**Update functions on spaces** `$v/#space` is the update function of `v` on every state in a given space (projected to the regulators of `v`), as `$v/state` is the update function of `v` in single state. Compared with a constant, it requires one output on the whole cube: `equal` with `0` / `1`, or `not_equal` (the other output). The right side must be a constant, and the line is always hard (no `weight` or `priority_class` for now). Under `perturbed : <name>`, it constrains the update function of the perturbed network. If some variable is not specified in the space (not bound to `1`/`0`/`*`), the solver chooses what it evaluates to. Examples: `data/example_trap_space/update-function-on-space.aeon` and, with the cube below in a whole network, `update-function-on-space-network.aeon`.
+**Update functions on spaces** `$v/#space` is the update function of `v` on every state in a given space (projected to the regulators of `v`), as `$v/state` is the update function of `v` in single state. Compared with a constant, it requires one output on the whole cube: `equal` with `0` / `1`, or `not_equal` (the other output). The right side must be a constant, and the line is always hard (no `weight` or `priority_class` for now). Under `perturbed : <name>`, it constrains the update function of the perturbed network. If some variable is not specified in the space (not bound to `1`/`0`/`*`), the solver chooses what it evaluates to. Examples: `data/example_trap_space/update-function-on-space.aeon` and, with the cube below in a whole network, `update-function-on-space-larger.aeon`.
 
 ```
 # f_v(1, *, *) = 0, for an update function f_v(x1, x2, x3).
@@ -256,7 +256,9 @@ networks that differ only in the update function values those spaces force*.
 
 **Unconstrained values.** A state variable, an inferred perturbation value, or a candidate that no constraint uses is
 unconstrained: it is printed as `0` (or `unperturbed`), and projecting onto it enumerates all its values. For example,
-`*/*` lists every value of a declared state that no constraint mentions.
+`*/*` lists every value of a declared state that no constraint mentions. The same holds for a variable in a space that
+no constraint fixes: it can be `0`, `1`, or `*`, so `#*/*` (in the default projection) reports one solution per value,
+possibly with the same network.
 
 **Soft constraints and optimization.** With `--soft-constraint-strategy=enforced`, every solution is the cheapest
 remaining one, so solutions are enumerated in the order of increasing penalty (shown per solution with

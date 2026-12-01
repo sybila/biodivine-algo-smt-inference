@@ -320,9 +320,12 @@ impl SolverExtension for InstantiatedLazyTrapSpaces {
 
 #[cfg(test)]
 mod tests {
-    use super::InstantiatedLazyTrapSpaces;
+    use super::lazily_generate_lemmas;
+    use crate::smt_solver::DEFAULT_CNF_EXPANSION_CUTOFF;
     use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
     use crate::smt_solver::extensions::trap_spaces::test_setup;
+    use crate::smt_solver::utils::TypedAst;
+    use linked_hash_set::LinkedHashSet;
     use z3::ast::Bool;
 
     #[test]
@@ -340,24 +343,28 @@ mod tests {
     }
 
     #[test]
-    fn deferring_consistency_lemmas_gives_the_same_result() -> anyhow::Result<()> {
-        // The conflicting specifications "`f(0) = 1`" and "`f(1) = 0`" of a positive `f`, with
-        // the applications `f(0)` and `f(1)`: every first model violates a specification lemma,
-        // so with deferral, the consistency lemmas wait for a later round.
-        for defer in [true, false] {
-            let encoding = MonotonicityEncoding::InstantiatedLazy;
-            let mut solver = test_setup::mk_test_solver(encoding, &[(false, true), (true, false)])?;
-            solver
-                .find_extension_mut::<InstantiatedLazyTrapSpaces>()
-                .expect("The extension exists.")
-                .set_defer_consistency_lemmas(defer);
+    fn deferral_postpones_the_consistency_lemmas() -> anyhow::Result<()> {
+        // The conflicting specifications "`f(0) = 1`" and "`f(1) = 0`" of a positive `f`, and a
+        // model with `f(1) = 1`: it violates a specification lemma and a consistency lemma.
+        let function = test_setup::mk_function_data(&[(false, true), (true, false)])?;
+        let f_1 = test_setup::mk_f().apply(&[&Bool::from_bool(true)]);
+        let solver = z3::Solver::new();
+        solver.assert(f_1.as_bool().unwrap());
+        assert_eq!(solver.check(), z3::SatResult::Sat);
+        let model = solver.get_model().unwrap();
+        let applications = LinkedHashSet::from_iter([TypedAst::try_from(f_1)?]);
 
-            let [f_0, f_1] = [false, true].map(|input| {
-                let f = test_setup::mk_f();
-                f.apply(&[&Bool::from_bool(input)]).as_bool().unwrap()
-            });
-            solver.assert(&Bool::or(&[&f_0, &f_1, &f_0.not()]))?;
-            assert!(solver.check()?.is_none());
+        // With deferral, only the specification lemma; without, both.
+        for (defer, consistency_count) in [(true, 0), (false, 1)] {
+            let (specification, consistency) = lazily_generate_lemmas(
+                &function,
+                &applications,
+                &model,
+                defer,
+                DEFAULT_CNF_EXPANSION_CUTOFF,
+            );
+            assert_eq!(specification.len(), 1);
+            assert_eq!(consistency.len(), consistency_count);
         }
         Ok(())
     }

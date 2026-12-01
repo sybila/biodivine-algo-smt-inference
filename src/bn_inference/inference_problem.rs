@@ -733,15 +733,15 @@ impl InferenceProblem {
             .find(|key| *key != ConstraintStrings::DECLARE && *key != ConstraintStrings::TRAP_SPACE)
         {
             anyhow::bail!(
-                "Unexpected `{key}` in `space`; expected `declare` or `trap_space` (bind variables with `comparison : in : #<space>/<variable> : <values>`)"
+                "Unexpected `{key}` in `space`; expected `declare` or `trap_space` (bind variables with `comparison : in : `#<space>/<variable>` : <values> :`)"
             );
         }
 
         if let Some(declare) = root.get_child(&[ConstraintStrings::DECLARE]) {
-            // There are no entries in `space : declare : {name}`, so we can bail if there is one.
+            // A declaration is `space : declare : <name>`, without a trailing `:` or entries.
             if let Some(name) = sorted_map(declare.children()).into_keys().next() {
                 anyhow::bail!(
-                    "`space : declare : {name}` takes no entries; bind variables with `comparison : in : #{name}/<variable> : <values>`"
+                    "`space : declare : {name}` must end with the name (no `:` after it); bind variables with `comparison : in : `#{name}/<variable>` : <values> :`"
                 );
             }
             for name in declare.value().map(|it| it.lines()).into_iter().flatten() {
@@ -922,30 +922,54 @@ impl InferenceProblem {
             else {
                 continue;
             };
-
-            for (c, meta) in StateComparison::read_from(annotation)? {
-                Self::warn_perturbation_plays_no_role(&perturbation, &format!("`{c}`"));
-                self.assert_parsed_constraint(perturbation.as_str(), c, meta, with_weights)?;
-            }
-            for (c, meta) in StateIsFixedPoint::read_from(annotation)? {
-                self.assert_parsed_constraint(perturbation.as_str(), c, meta, with_weights)?;
-            }
-            for (c, meta) in read_comparisons(psbn, annotation)? {
-                if !c.reads_update_function() {
-                    Self::warn_perturbation_plays_no_role(&perturbation, &c.describe(self));
-                }
-                let c = c.into_constraint(meta, with_weights)?;
-                self.assert_perturbed_dyn_constraint(perturbation.as_str(), c)?;
-            }
-            for c in AllFixedPoints::read_from(psbn, annotation, with_weights)? {
-                self.assert_perturbed_constraint(perturbation.as_str(), c)?;
-            }
-
-            let trap_spaces = SpaceIsTrapSpace::read_from(annotation)
+            self.assert_perturbed_block(psbn, &perturbation, annotation, with_weights)
                 .map_err(|err| anyhow::anyhow!("`perturbed : {perturbation}`: {err}"))?;
-            for c in trap_spaces {
-                self.assert_perturbed_constraint(perturbation.as_str(), c)?;
+        }
+        Ok(())
+    }
+
+    /// Assert the constraints of one `perturbed : <perturbation>` block (`annotation`).
+    fn assert_perturbed_block(
+        &mut self,
+        psbn: &BooleanNetwork,
+        perturbation: &str,
+        annotation: &ModelAnnotation,
+        with_weights: bool,
+    ) -> Result<(), anyhow::Error> {
+        // Spaces are declared at the top level; under `perturbed`, `space` only has `trap_space`.
+        if let Some(space) = annotation.get_child(&[ConstraintStrings::SPACE]) {
+            let unexpected = space.value().map(String::as_str).or_else(|| {
+                sorted_map(space.children())
+                    .into_keys()
+                    .find(|key| *key != ConstraintStrings::TRAP_SPACE)
+                    .map(String::as_str)
+            });
+            if let Some(unexpected) = unexpected {
+                anyhow::bail!(
+                    "Unexpected `{unexpected}` in `space`; expected `space : trap_space : <name> :` (spaces are declared at the top level)"
+                );
             }
+        }
+
+        for (c, meta) in StateComparison::read_from(annotation)? {
+            Self::warn_perturbation_plays_no_role(perturbation, &format!("`{c}`"));
+            self.assert_parsed_constraint(perturbation, c, meta, with_weights)?;
+        }
+        for (c, meta) in StateIsFixedPoint::read_from(annotation)? {
+            self.assert_parsed_constraint(perturbation, c, meta, with_weights)?;
+        }
+        for (c, meta) in read_comparisons(psbn, annotation)? {
+            if !c.reads_update_function() {
+                Self::warn_perturbation_plays_no_role(perturbation, &c.describe(self));
+            }
+            let c = c.into_constraint(meta, with_weights)?;
+            self.assert_perturbed_dyn_constraint(perturbation, c)?;
+        }
+        for c in AllFixedPoints::read_from(psbn, annotation, with_weights)? {
+            self.assert_perturbed_constraint(perturbation, c)?;
+        }
+        for c in SpaceIsTrapSpace::read_from(annotation)? {
+            self.assert_perturbed_constraint(perturbation, c)?;
         }
         Ok(())
     }

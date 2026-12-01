@@ -92,30 +92,6 @@ impl FnSpec {
         self.out.0.as_bool() == Some(false) && self.out.1.as_bool() == Some(true)
     }
 
-    /// Whether the input intervals of this specification and `other` can overlap in some model.
-    /// This is a syntactic check: they cannot if some argument has two intervals that cannot share
-    /// a value (an interval can contain `0` unless its lower bound is the constant `1`, and `1`
-    /// unless its upper bound is the constant `0`; a symbolic bound can be either).
-    ///
-    /// # Panics
-    ///
-    /// Both specifications must have the same arity.
-    pub fn can_have_overlap_inputs(&self, other: &FnSpec) -> bool {
-        assert_eq!(
-            self.arity(),
-            other.arity(),
-            "Precondition violation: Specifications of different arity."
-        );
-
-        // Boolean only: two intervals can overlap if both can contain `0` or both can contain `1`.
-        let can_contain_zero = |(low, _): &(Bool, Bool)| low.as_bool() != Some(true);
-        let can_contain_one = |(_, high): &(Bool, Bool)| high.as_bool() != Some(false);
-        self.args.iter().zip(&other.args).all(|(arg, other_arg)| {
-            (can_contain_zero(arg) && can_contain_zero(other_arg))
-                || (can_contain_one(arg) && can_contain_one(other_arg))
-        })
-    }
-
     /// The specification lemma for one function `application`: if its arguments are in the box,
     /// its output is in the output interval. For a function without arguments, this is only the
     /// output condition.
@@ -618,20 +594,6 @@ mod tests {
         for cutoff in [32, 0] {
             assert!(zero.mk_consistency_assertions(&one, cutoff).is_empty());
         }
-    }
-
-    #[test]
-    fn boxes_can_overlap_unless_constant_bounds_separate_them() {
-        let spec = |args: Vec<(Bool, Bool)>| FnSpec::new(args, (ff(), tt()));
-        let box_1_any = spec(vec![(tt(), tt()), (ff(), tt())]);
-
-        // `1*` and `*0` overlap (in `10`); `1*` and `0*` do not.
-        assert!(box_1_any.can_have_overlap_inputs(&spec(vec![(ff(), tt()), (ff(), ff())])));
-        assert!(!box_1_any.can_have_overlap_inputs(&spec(vec![(ff(), ff()), (ff(), tt())])));
-
-        // A symbolic bound can take either value.
-        let x = Bool::new_const("x");
-        assert!(box_1_any.can_have_overlap_inputs(&spec(vec![(x.clone(), x), (ff(), tt())])));
     }
 
     #[test]

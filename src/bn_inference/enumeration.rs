@@ -122,7 +122,7 @@ impl BlockingAtom {
     /// Check that the blocking atom can be safely applied in the given [`InferenceProblem`].
     pub fn validate(&self, problem: &InferenceProblem) -> Result<(), anyhow::Error> {
         match self {
-            BlockingAtom::State(state_name) => check_projected_state(problem, state_name),
+            BlockingAtom::State(state_name) => check_state_exists(problem, state_name),
             BlockingAtom::Space(space) => check_space_exists(problem, space).map(|_| ()),
             BlockingAtom::VariableInSpace(space, var_name) => {
                 check_space_exists(problem, space)?;
@@ -136,7 +136,7 @@ impl BlockingAtom {
                 Ok(())
             }
             BlockingAtom::VariableInState(state_name, var_name) => {
-                check_projected_state(problem, state_name)?;
+                check_state_exists(problem, state_name)?;
                 check_variable_name_exists(problem, var_name)?;
                 Ok(())
             }
@@ -184,17 +184,6 @@ impl BlockingAtom {
             | BlockingAtom::MaximalSoftConstraints => Ok(()),
         }
     }
-}
-
-/// A state named in a projection must exist and must not be a bound state of a space.
-fn check_projected_state(problem: &InferenceProblem, state: &str) -> Result<(), anyhow::Error> {
-    check_state_exists(problem, state)?;
-    if problem.is_space_bound(state) {
-        anyhow::bail!(
-            "State `{state}` is a bound of a space and cannot be projected; project the space instead (`#space/variable`)."
-        );
-    }
-    Ok(())
 }
 
 impl FromStr for BlockingAtom {

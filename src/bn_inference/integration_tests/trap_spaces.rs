@@ -1,11 +1,13 @@
 //! Spaces and trap spaces. The main check is exhaustive, on the decoded network (perturbed, for a
-//! trap space of a perturbed network): for every space and variable, every input in the space
-//! (projected to the regulators) gives an output in the space. The other tests cover variable
-//! bindings, the native syntax (`#! space : ...`, space comparisons), projections, and rejected
-//! inputs. The legacy JSON annotations (`#! trap`, `#! fix`) are tested in
-//! `legacy_annotations.rs`.
+//! trap space of a perturbed network): for every trap space and variable, every input in the space
+//! (projected to the regulators) gives an output in the space; it also checks space comparisons
+//! and update functions on spaces. The other tests cover variable bindings, the native syntax
+//! (`#! space : ...`, space comparisons), projections, and rejected inputs. The legacy JSON
+//! annotations (`#! trap`, `#! fix`) are tested in `legacy_annotations.rs`.
 
-use crate::bn_inference::constraints::{SpaceIsTrapSpace, VariableInSpaceBinding};
+use crate::bn_inference::constraints::{
+    SpaceIsTrapSpace, UpdateFunctionOnSpace, VariableInSpaceBinding,
+};
 use crate::bn_inference::integration_tests::{
     for_each_monotonicity_encoding, prepare_solver_for_enumeration, prepare_solver_for_exact,
     problem_from_aeon, problem_from_aeon_with,
@@ -38,10 +40,13 @@ fn values(space_value: SpaceValue) -> Vec<u32> {
     }
 }
 
-/// Check that every space is non-empty in `model`, and that the network decoded from it (as the
-/// CLI reports it) has every declared trap space as a trap space, of the perturbed network for a
-/// trap space asserted under a perturbation. Spaces that are not trap spaces (e.g., the cubes
-/// declared for cube-based constraints involving `$v/#c`) are only checked for non-emptiness.
+/// Check `model` and the network decoded from it (as the CLI reports it) against the spaces:
+///
+/// - every space is non-empty;
+/// - every (hard) space comparison holds (`VariableInSpaceBinding`);
+/// - every space required to be a trap space is one, of the perturbed network for a trap space
+///   asserted under a perturbation (each such requirement is checked separately);
+/// - every update function on a space has its output (`UpdateFunctionOnSpace`).
 ///
 /// Exhaustive: for every variable `v`, `f_v` is evaluated on every input in the space projected
 /// to its regulators, which covers every state of the space. Exponential, so for small models.
@@ -55,67 +60,86 @@ fn check_trap_spaces(
     let problem = &encoder.problem;
     let variables = problem.variables().collect::<Vec<_>>();
     let functions = encoder.decode_update_functions(&variables, solver, model)?;
-    // The perturbation of each trap space, if any.
-    let perturbations = problem
-        .constraints()
-        .filter_map(|(constraint, perturbation)| {
-            let constraint = constraint.downcast_ref::<SpaceIsTrapSpace>()?;
-            Some((constraint.space().to_string(), perturbation.clone()))
-        })
-        .collect::<BTreeMap<_, _>>();
-    for space in problem.spaces() {
-        // The decoded value of `element` under the perturbation of `space`, if it is perturbed.
-        let decoded = match perturbations.get(&space).cloned().flatten() {
-            Some(name) => encoder.decode_perturbation(&name, model),
-            None => BTreeMap::new(),
-        };
-        let perturbed = |element| decoded.get(&element).copied().flatten();
-        let space_values = encoder.decode_space(&space, model);
-        anyhow::ensure!(
-            space_values.values().all(Option::is_some),
-            "space `{space}` is empty: {space_values:?}"
-        );
-        if !perturbations.contains_key(&space) {
-            continue;
-        }
-        let allowed = |var| values(space_values[&var].expect("Checked above."));
-        for var in problem.variables() {
-            if let Some(value) = perturbed(PerturbedElement::Variable(var)) {
-                anyhow::ensure!(
-                    allowed(var).contains(&value),
-                    "space `{space}` is not a trap space: the perturbed value {value} of `{}` is not in it",
-                    problem[var].name
-                );
-                continue;
-            }
 
-            // All inputs in the space, projected to the regulators of `var` (a perturbed regulator
-            // reads its value).
-            let mut inputs = vec![Vec::new()];
-            for regulator in problem[var].regulators_iter() {
-                let element = PerturbedElement::Regulation {
-                    regulator,
-                    target: var,
-                };
-                let values = match perturbed(element) {
-                    Some(value) => vec![value],
-                    None => allowed(regulator),
-                };
-                let mut extended = Vec::new();
-                for input in &inputs {
-                    for value in values.iter().copied() {
-                        let mut input: Vec<u32> = input.clone();
-                        input.push(value);
-                        extended.push(input);
-                    }
+    let mut spaces = BTreeMap::new();
+    for space in problem.spaces() {
+        let decoded = encoder.decode_space(&space, model);
+        let space_values = decoded
+            .iter()
+            .map(|(var, value)| Some((*var, (*value)?)))
+            .collect::<Option<BTreeMap<_, _>>>();
+        let Some(space_values) = space_values else {
+            anyhow::bail!("space `{space}` is empty: {decoded:?}");
+        };
+        spaces.insert(space, space_values);
+    }
+    let allowed = |space: &str, var| values(spaces[space][&var]);
+
+    // The inputs in `space` (projected to the regulators of `var`), each with the output of `f_var`
+    // under `perturbation`.
+    let outputs = |space: &str, perturbation: &Option<String>, var| {
+        let decoded = perturbation
+            .as_ref()
+            .map(|name| encoder.decode_perturbation(name, model))
+            .unwrap_or_default();
+        let perturbed = |element| decoded.get(&element).copied().flatten();
+        let mut inputs = vec![Vec::new()];
+        for regulator in problem[var].regulators_iter() {
+            let element = PerturbedElement::Regulation {
+                regulator,
+                target: var,
+            };
+            let values = match perturbed(element) {
+                Some(value) => vec![value],
+                None => allowed(space, regulator),
+            };
+            let mut extended = Vec::new();
+            for input in &inputs {
+                for value in values.iter().copied() {
+                    let mut input: Vec<u32> = input.clone();
+                    input.push(value);
+                    extended.push(input);
                 }
-                inputs = extended;
             }
-            for input in inputs {
-                let output = functions[&var].evaluate(&input);
+            inputs = extended;
+        }
+        inputs
+            .into_iter()
+            .map(|input| {
+                let output = perturbed(PerturbedElement::Variable(var))
+                    .unwrap_or_else(|| functions[&var].evaluate(&input));
+                (input, output)
+            })
+            .collect::<Vec<_>>()
+    };
+
+    for (constraint, perturbation) in problem.constraints() {
+        if let Some(binding) = constraint.downcast_ref::<VariableInSpaceBinding>() {
+            let (space, var) = (binding.space(), binding.variable());
+            let value = spaces[space][&var];
+            anyhow::ensure!(
+                binding.values().contains(&value),
+                "`#{space}/{}` is {value}, not one of {:?}",
+                problem[var].name,
+                binding.values()
+            );
+        } else if let Some(trap_space) = constraint.downcast_ref::<SpaceIsTrapSpace>() {
+            let space = trap_space.space();
+            for var in problem.variables() {
+                for (input, output) in outputs(space, perturbation, var) {
+                    anyhow::ensure!(
+                        allowed(space, var).contains(&output),
+                        "space `{space}` is not a trap space (perturbation {perturbation:?}): `{}` goes to {output} at {input:?}",
+                        problem[var].name
+                    );
+                }
+            }
+        } else if let Some(on_space) = constraint.downcast_ref::<UpdateFunctionOnSpace>() {
+            let (space, var) = (on_space.space(), on_space.variable());
+            for (input, output) in outputs(space, perturbation, var) {
                 anyhow::ensure!(
-                    allowed(var).contains(&output),
-                    "space `{space}` is not a trap space: `{}` goes to {output} at {input:?}",
+                    output == u32::from(on_space.output()),
+                    "`${}/#{space}` is {output} at {input:?} (perturbation {perturbation:?})",
                     problem[var].name
                 );
             }
@@ -161,6 +185,7 @@ fn example_models_have_their_trap_spaces() -> Result<(), anyhow::Error> {
         "two-trap-monotone",
         "legacy-json-trap",
         "update-function-on-space",
+        "update-function-on-space-larger",
         "3v-trap-hierarchy",
         "4v-trap-hierarchy",
         "fully-spec-fp",
@@ -534,29 +559,73 @@ fn update_function_on_space_under_perturbation() -> Result<(), anyhow::Error> {
 /// Test that malformed native space annotations are rejected, one case per rule.
 #[test]
 fn malformed_native_annotations_are_rejected() {
-    for annotations in [
-        // An incomplete line, an unknown operand, and an unknown variable.
-        "#! space : declare : ts\n#! comparison : in : `#ts/a`",
-        "#! comparison : equal : `x` : 0 :",
-        "#! space : declare : ts\n#! comparison : in : `#ts/x` : 0 :",
+    for (annotations, error) in [
+        // An incomplete line, an operand without backticks, an unknown operand, and an unknown
+        // variable.
+        (
+            "#! space : declare : ts\n#! comparison : in : `#ts/a`",
+            "is incomplete",
+        ),
+        (
+            "#! space : declare : ts\n#! comparison : in : #ts/a : `{0, *}` :",
+            "operand `#ts/a` must be enclosed in backticks",
+        ),
+        ("#! comparison : equal : `x` : 0 :", "`x` is not an operand"),
+        (
+            "#! space : declare : ts\n#! comparison : in : `#ts/x` : 0 :",
+            "unknown variable `x`",
+        ),
         // An invalid space value, and an unsupported combination (a variable in a space on the
         // right).
-        "#! space : declare : ts\n#! comparison : in : `#ts/a` : `{0, 2}` :",
-        "#! space : declare : ts\n#! comparison : equal : 0 : `#ts/a` :",
-        // The old binding syntax, and a `weight` on a trap space (always hard).
-        "#! space : declare : ts\n#! space : ts : a : 0",
-        "#! space : declare : ts\n#! space : trap_space : ts : weight : 1",
+        (
+            "#! space : declare : ts\n#! comparison : in : `#ts/a` : `{0, 2}` :",
+            "`2` is not a space value",
+        ),
+        (
+            "#! space : declare : ts\n#! comparison : equal : 0 : `#ts/a` :",
+            "must be the left operand",
+        ),
+        // A declaration with a trailing `:`, the old binding syntax, a `weight` on a trap space
+        // (always hard), and a misspelled key under `perturbed`.
+        ("#! space : declare : ts :", "must end with the name"),
+        (
+            "#! space : declare : ts\n#! space : ts : a : 0",
+            "Unexpected `ts` in `space`",
+        ),
+        (
+            "#! space : declare : ts\n#! space : trap_space : ts : weight : 1",
+            "Unexpected `weight`",
+        ),
+        (
+            "#! space : declare : ts\n#! perturbation : declare : p\n#! perturbed : p : space : trap_spcae : ts :",
+            "`perturbed : p`: Unexpected `trap_spcae` in `space`",
+        ),
+        // A bound state of a space named directly.
+        (
+            "#! space : declare : ts\n#! comparison : equal : `ts__low/a` : 1 :",
+            "internal bound of a space",
+        ),
         // An update function on a space with a symbolic output, a non-Boolean output, and a
         // `weight` (always hard).
-        "#! space : declare : ts\n#! comparison : equal : `$a/#ts` : `#ts/a` :",
-        "#! space : declare : ts\n#! comparison : equal : `$a/#ts` : 2 :",
-        "#! space : declare : ts\n#! comparison : equal : `$a/#ts` : 0 : weight : 1",
+        (
+            "#! space : declare : ts\n#! comparison : equal : `$a/#ts` : `#ts/a` :",
+            "cannot compare",
+        ),
+        (
+            "#! space : declare : ts\n#! comparison : equal : `$a/#ts` : 2 :",
+            "is not a Boolean output",
+        ),
+        (
+            "#! space : declare : ts\n#! comparison : equal : `$a/#ts` : 0 : weight : 1",
+            "always hard",
+        ),
     ] {
         let model = format!("a -?? a\n{annotations}\n");
-        assert!(
-            problem_from_aeon(&model).is_err(),
-            "`{annotations}` must be rejected"
-        );
+        let message = problem_from_aeon(&model)
+            .err()
+            .unwrap_or_else(|| panic!("`{annotations}` must be rejected"))
+            .to_string();
+        assert!(message.contains(error), "`{annotations}`: {message}");
     }
 }
 

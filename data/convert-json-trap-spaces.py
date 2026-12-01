@@ -45,16 +45,25 @@ def convert(space, perturbation, values):
 
 
 def main(path):
+    # Printed only at the end, so that an error leaves no partial output.
+    output = []
     with open(path, encoding="utf-8") as file:
-        for line in file.read().splitlines():
+        for number, line in enumerate(file.read().splitlines(), start=1):
             match = TRAP.match(line.strip())
             if not match:
-                print(line)
+                output.append(line)
                 continue
             perturbation, space, value = match.groups()
             if value.startswith("#`") and value.endswith("`#"):
                 value = value[2:-2]
-            print("\n".join(convert(space, perturbation, json.loads(value))))
+            try:
+                values = json.loads(value)
+            except json.JSONDecodeError as error:
+                sys.exit(f"line {number}: `trap : {space}` is not a JSON object: {error.msg}")
+            if not isinstance(values, dict):
+                sys.exit(f"line {number}: `trap : {space}` is not a JSON object")
+            output.extend(convert(space, perturbation, values))
+    print("\n".join(output))
 
 
 if __name__ == "__main__":

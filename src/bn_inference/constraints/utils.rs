@@ -44,9 +44,16 @@ pub fn sorted_map(
     BTreeMap::from_iter(annotations.iter())
 }
 
+/// Check that `state` is a declared state that can be named directly. The bound states of a space
+/// (`<space>__low` / `<space>__high`) are internal; its variables are `#<space>/<variable>`.
 pub fn check_state_exists(problem: &InferenceProblem, state: &str) -> Result<(), anyhow::Error> {
     if !problem.has_state(state) {
         anyhow::bail!("State `{state}` not found.");
+    }
+    if problem.is_space_bound(state) {
+        anyhow::bail!(
+            "State `{state}` is an internal bound of a space and cannot be named; use `#<space>/<variable>` instead."
+        );
     }
     Ok(())
 }

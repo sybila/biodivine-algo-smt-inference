@@ -2,8 +2,7 @@ use super::TrapSpaceExtension;
 use crate::smt_solver::extensions::FunctionName;
 use crate::smt_solver::utils::extract_function_applications;
 use crate::smt_solver::{
-    DEFAULT_CNF_EXPANSION_CUTOFF, FunctionData, FunctionDataRegistry, MonotoneFnSpec,
-    SolverExtension,
+    DEFAULT_CNF_EXPANSION_CUTOFF, FunctionData, FunctionDataRegistry, SolverExtension,
 };
 use linked_hash_set::LinkedHashSet;
 use log::info;
@@ -91,8 +90,11 @@ impl InstantiatedEagerTrapSpaces {
                 // A specification is consistent with itself if its output interval is not empty,
                 // which holds since no space is empty (`low <= high`).
                 if i != j {
-                    let lemma_assertions =
-                        Self::mk_consistency_lemma(first, second, cnf_expansion_cutoff);
+                    // Empty if the lemma trivially holds: a variant is trivial (its output is
+                    // unconstrained), or constant bounds separate the boxes.
+                    let lemma_assertions = first
+                        .up()
+                        .mk_consistency_assertions(second.down(), cnf_expansion_cutoff);
                     if !lemma_assertions.is_empty() {
                         lemmas.push(lemma_assertions);
                     }
@@ -100,27 +102,6 @@ impl InstantiatedEagerTrapSpaces {
             }
         }
         lemmas
-    }
-
-    /// The assertions for the consistency lemma between the `up` variant of `first` and the `down`
-    /// variant of `second`, or none if it always holds trivially.
-    ///
-    /// The lemma is trivially true if either one of the variants is trivial (its output is
-    /// unconstrained), or their input intervals cannot overlap. Both checks are syntactic, so they
-    /// mainly matter for constant (propagated) bounds.
-    fn mk_consistency_lemma(
-        first: &MonotoneFnSpec,
-        second: &MonotoneFnSpec,
-        cnf_expansion_cutoff: u64,
-    ) -> Vec<Bool> {
-        let (up, down) = (first.up(), second.down());
-        if up.has_trivial_output_interval() || down.has_trivial_output_interval() {
-            return Vec::new();
-        }
-        if !up.can_have_overlap_inputs(down) {
-            return Vec::new();
-        }
-        up.mk_consistency_assertions(down, cnf_expansion_cutoff)
     }
 
     /// The specification lemmas of `application` against every non-trivial variant of the

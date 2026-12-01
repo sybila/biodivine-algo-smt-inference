@@ -18,11 +18,20 @@ use std::collections::{BTreeMap, BTreeSet};
 impl InferenceProblem {
     /// Read the legacy JSON fixed points `fix : <state> : {"<variable>": <value>, ...}`. Each
     /// one declares its state, asserts that it is a fixed point, and assigns the listed
-    /// variables (all hard constraints).
+    /// variables (all hard constraints). Rejected under a perturbation.
     pub(crate) fn initialize_json_fixed_points(
         &mut self,
         annotation: &ModelAnnotation,
     ) -> Result<(), anyhow::Error> {
+        if let Some(perturbed) = annotation.get_child(&[ConstraintStrings::PERTURBED]) {
+            for (name, node) in sorted_map(perturbed.children()) {
+                if node.get_child(&[ConstraintStrings::FIX]).is_some() {
+                    anyhow::bail!(
+                        "`perturbed : {name} : fix` (JSON) is not supported; use `perturbed : {name} : state : fixed_point : <state> :` with comparisons"
+                    );
+                }
+            }
+        }
         let Some(root) = annotation.get_child(&[ConstraintStrings::FIX]) else {
             return Ok(());
         };

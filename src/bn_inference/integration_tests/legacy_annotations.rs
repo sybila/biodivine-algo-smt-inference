@@ -19,7 +19,7 @@ fn json_fixed_points_are_read() -> Result<(), anyhow::Error> {
 
 /// Test that malformed annotations are rejected: `#! trap` with a wrong space value, without a
 /// space name, or under a perturbation (only native annotations support perturbations there),
-/// and `#! fix` with an unknown variable.
+/// and `#! fix` with an unknown variable or under a perturbation.
 #[test]
 fn malformed_json_annotations_are_rejected() {
     for annotation in [
@@ -27,6 +27,7 @@ fn malformed_json_annotations_are_rejected() {
         "#!trap:#`{\"a\": 0}`#",
         "#!perturbation:declare:p\n#!perturbed:p:trap:ts:#`{\"a\": 0}`#",
         "#!fix:s:#`{\"x\": 1}`#",
+        "#!perturbation:declare:p\n#!perturbed:p:fix:s:#`{\"a\": 0}`#",
     ] {
         let model = format!("a -?? a\n{annotation}\n");
         assert!(

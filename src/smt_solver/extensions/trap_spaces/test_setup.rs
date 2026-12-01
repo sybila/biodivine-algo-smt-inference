@@ -12,12 +12,9 @@ pub(crate) fn mk_f() -> FuncDecl {
     FuncDecl::new("f", &[&Sort::bool()], &Sort::bool())
 }
 
-/// A solver with the `encoding` trap-space extension for `f(x)`, positive in `x`, with the given
-/// specifications (each a constant input `x` and a constant output).
-pub(crate) fn mk_test_solver(
-    encoding: MonotonicityEncoding,
-    specifications: &[(bool, bool)],
-) -> anyhow::Result<Solver> {
+/// The data of `f(x)`, positive in `x`, with the given specifications (each a constant input `x`
+/// and a constant output).
+pub(crate) fn mk_function_data(specifications: &[(bool, bool)]) -> anyhow::Result<FunctionData> {
     let mut data = FunctionData::new(mk_f(), vec![(0, 1)], (0, 1))?;
     data.set_monotonicity(0, Monotonicity::Positive)?;
 
@@ -28,9 +25,16 @@ pub(crate) fn mk_test_solver(
             (output.clone(), output),
         ))?;
     }
+    Ok(data)
+}
 
+/// A solver with the `encoding` trap-space extension for `f` (see [`mk_function_data`]).
+pub(crate) fn mk_test_solver(
+    encoding: MonotonicityEncoding,
+    specifications: &[(bool, bool)],
+) -> anyhow::Result<Solver> {
     let mut functions = FunctionDataRegistry::default();
-    functions.declare(data)?;
+    functions.declare(mk_function_data(specifications)?)?;
 
     let extension = build_trap_space_extension(encoding, Rc::new(functions));
     Solver::new(SoftConstraintStrategy::FORBIDDEN, vec![extension])
