@@ -290,8 +290,8 @@ impl InferenceProblem {
     ///
     /// # Errors
     ///
-    /// Fails if `name` is not an identifier, if the space is already declared, or if one of
-    /// its bound states is already a declared state.
+    /// Fails if `name` is not an identifier (letters, digits, and `_`, in any order), if the space
+    /// is already declared, or if one of its bound states is already a declared state.
     pub fn declare_space(&mut self, name: &str) -> Result<(), anyhow::Error> {
         Self::check_identifier("Space", name)?;
         if self.declared_spaces.contains_key(name) {
@@ -352,17 +352,10 @@ impl InferenceProblem {
     /// A name of the given `kind` (e.g., `Perturbation`) must be a valid identifier: it is
     /// used as an annotation key, in projections, and in SMT symbol names.
     ///
-    /// *Valid identifiers* start with a letter or `_` and contain only letters, digits, and `_`.
+    /// *Valid identifiers* are non-empty and contain only letters, digits, and `_`, in any order.
     fn check_identifier(kind: &str, name: &str) -> Result<(), anyhow::Error> {
-        let mut chars = name.chars();
-        let is_identifier = chars
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-        if !is_identifier {
-            anyhow::bail!(
-                "{kind} name `{name}` must start with a letter or `_` and contain only letters, digits, and `_`"
-            );
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            anyhow::bail!("{kind} name `{name}` must contain only letters, digits, and `_`");
         }
         Ok(())
     }

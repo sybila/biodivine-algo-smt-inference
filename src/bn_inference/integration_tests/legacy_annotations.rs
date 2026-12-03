@@ -1,8 +1,12 @@
 //! The legacy JSON annotations `#! fix` and `#! trap`. Valid `#! trap` input is covered by the
 //! example model `legacy-json-trap.aeon` in `trap_spaces.rs`.
 
-use crate::bn_inference::integration_tests::{prepare_solver_for_exact, problem_from_aeon};
+use crate::bn_inference::integration_tests::{
+    prepare_solver_for_enumeration, prepare_solver_for_exact, problem_from_aeon,
+};
+use crate::bn_inference::{BlockingAtom, SpaceValue};
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
+use std::str::FromStr;
 
 /// Test that `#! fix` declares a fixed-point state with the listed values.
 #[test]
@@ -14,6 +18,24 @@ fn json_fixed_points_are_read() -> Result<(), anyhow::Error> {
     let model = solver.check()?.expect("The problem must be satisfiable.");
     let state = encoder.decode_state("s", &model);
     assert_eq!(Vec::from_iter(state.into_values()), vec![1, 1]);
+    Ok(())
+}
+
+/// Test that a numbered space (`trap : 1`, as in the benchmark data) is read, and can be
+/// projected (`#1/*`).
+#[test]
+fn numbered_json_trap_spaces_are_read() -> Result<(), anyhow::Error> {
+    let problem = problem_from_aeon("a -?? a\n#!trap:1:#`{\"a\": \"1\"}`#\n")?;
+    let projection = [BlockingAtom::from_str("#1/*")?];
+    let encoding = MonotonicityEncoding::InstantiatedEager;
+    let (encoder, mut solver) =
+        prepare_solver_for_enumeration(problem, true, encoding, &projection)?;
+    let model = solver.check()?.expect("The problem must be satisfiable.");
+    let space = encoder.decode_space("1", &model);
+    assert_eq!(
+        Vec::from_iter(space.into_values()),
+        vec![Some(SpaceValue::One)]
+    );
     Ok(())
 }
 

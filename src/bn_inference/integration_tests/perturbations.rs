@@ -159,7 +159,7 @@ fn parse_rejects_malformed_perturbations() {
         ),
         (
             "#! perturbation : declare : ko-1",
-            "Perturbation name `ko-1` must start with a letter or `_`",
+            "Perturbation name `ko-1` must contain only letters, digits, and `_`",
         ),
         (
             "#! perturbation : declare : ctrl
@@ -328,10 +328,11 @@ fn prepare_rejects_invalid_perturbations() -> Result<(), anyhow::Error> {
 fn api_rejects_invalid_perturbations() -> Result<(), anyhow::Error> {
     let mut problem = problem_from_aeon(NEGATIVE_LOOP)?;
     let err = problem
-        .declare_perturbation("1ko", BTreeMap::new())
+        .declare_perturbation("ko-1", BTreeMap::new())
         .unwrap_err();
     assert!(
-        err.to_string().contains("must start with a letter"),
+        err.to_string()
+            .contains("must contain only letters, digits, and `_`"),
         "{err}"
     );
 

@@ -14,25 +14,23 @@ static RE_DOLLAR_NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\$([a-zA-Z_][a-zA-Z0-9_]*)$").unwrap());
 
 /// Matches `name/name`, `*/name`, `name/*`, and `*/*` to identify `state/variable` combinations.
-static RE_NAME_SLASH_NAME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^([a-zA-Z_][a-zA-Z0-9_]*|\*)/([a-zA-Z_][a-zA-Z0-9_]*|\*)$").unwrap()
-});
+/// State, space, and perturbation names can start with a digit (see
+/// `InferenceProblem::check_identifier`), variable names cannot.
+static RE_NAME_SLASH_NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^([a-zA-Z0-9_]+|\*)/([a-zA-Z_][a-zA-Z0-9_]*|\*)$").unwrap());
 
 /// Matches `#name/name`, `#*/name`, `#name/*`, and `#*/*` to identify `space/variable` combinations.
-static RE_HASH_NAME_SLASH_NAME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^#([a-zA-Z_][a-zA-Z0-9_]*|\*)/([a-zA-Z_][a-zA-Z0-9_]*|\*)$").unwrap()
-});
+static RE_HASH_NAME_SLASH_NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^#([a-zA-Z0-9_]+|\*)/([a-zA-Z_][a-zA-Z0-9_]*|\*)$").unwrap());
 
 /// Matches `@name/name->name` to identify a `perturbation/regulator->target` combination.
 static RE_AT_NAME_SLASH_REGULATION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^@([a-zA-Z_][a-zA-Z0-9_]*)/([a-zA-Z_][a-zA-Z0-9_]*)->([a-zA-Z_][a-zA-Z0-9_]*)$")
-        .unwrap()
+    Regex::new(r"^@([a-zA-Z0-9_]+)/([a-zA-Z_][a-zA-Z0-9_]*)->([a-zA-Z_][a-zA-Z0-9_]*)$").unwrap()
 });
 
 /// Matches `@name/name`, `@name/*`, and `@*/*` to identify `perturbation/variable` combinations.
-static RE_AT_NAME_SLASH_NAME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^@([a-zA-Z_][a-zA-Z0-9_]*|\*)/([a-zA-Z_][a-zA-Z0-9_]*|\*)$").unwrap()
-});
+static RE_AT_NAME_SLASH_NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^@([a-zA-Z0-9_]+|\*)/([a-zA-Z_][a-zA-Z0-9_]*|\*)$").unwrap());
 
 /// Represents a single "object" that can be blocked during solution enumeration. When multiple
 /// blocking atoms are defined, the enumerated solutions must differ in at least one atom.
