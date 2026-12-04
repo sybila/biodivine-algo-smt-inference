@@ -13,8 +13,9 @@ EXPERIMENTS_TOML = ROOT / "experiments.toml"
 CACHE_DIR = ROOT / ".cache"
 RESULTS_DIR = ROOT / "results"
 
-# Default cargo bin when --binary is omitted. Pass --binary to compare any other build.
-DEFAULT_BINARY_NAME = "inference_problem_solver"
+# Default cargo bin when --binary is omitted. Pass --binary to compare any other build (e.g. the
+# deprecated `inference_problem_solver`, which takes the same `--solver` values).
+DEFAULT_BINARY_NAME = "solver_prototype"
 
 ALL_STRATEGIES = (
     "instantiated-eager",
@@ -26,11 +27,12 @@ ALL_STRATEGIES = (
 
 @dataclass(frozen=True)
 class SolverRun:
-    strategy: str
+    """One configured run of a suite: a `--solver` strategy, extra solver arguments, and the label
+    that names its results (the strategy by default, so that variants of a strategy can differ)."""
 
-    @property
-    def label(self) -> str:
-        return self.strategy
+    strategy: str
+    label: str
+    args: tuple[str, ...] = ()
 
 
 @dataclass
@@ -54,6 +56,18 @@ class Experiment:
     suites: list[Suite]
 
 
+def _load_run(experiment_id: str, suite_id: str, entry: dict) -> SolverRun:
+    """A `solvers` entry: `{ strategy = "...", label = "...", args = ["--option", "value"] }`, where
+    `label` and `args` are optional."""
+    strategy = entry["strategy"]
+    if strategy not in ALL_STRATEGIES:
+        raise SystemExit(f"{experiment_id}/{suite_id}: unknown strategy {strategy!r}")
+    args = entry.get("args", [])
+    if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+        raise SystemExit(f"{experiment_id}/{suite_id}: `args` of {strategy!r} must be a list of strings")
+    return SolverRun(strategy=strategy, label=entry.get("label", strategy), args=tuple(args))
+
+
 def load_experiments() -> dict[str, Experiment]:
     with EXPERIMENTS_TOML.open("rb") as handle:
         raw = tomllib.load(handle)
@@ -62,10 +76,14 @@ def load_experiments() -> dict[str, Experiment]:
     for experiment_id, table in raw.get("experiments", {}).items():
         suites = []
         for suite_raw in table.get("suites", []):
-            solvers = [
-                SolverRun(strategy=entry["strategy"])
-                for entry in suite_raw.get("solvers", [])
-            ]
+            solvers = [_load_run(experiment_id, suite_raw["id"], entry) for entry in suite_raw.get("solvers", [])]
+            labels = [run.label for run in solvers]
+            duplicates = sorted({label for label in labels if labels.count(label) > 1})
+            if duplicates:
+                raise SystemExit(
+                    f"{experiment_id}/{suite_raw['id']}: duplicate run label(s) {duplicates}; "
+                    "give each variant of a strategy its own `label`."
+                )
             suites.append(
                 Suite(
                     id=suite_raw["id"],

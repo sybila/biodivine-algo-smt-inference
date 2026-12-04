@@ -106,12 +106,14 @@ def run_directory(
             lines = output_file.read_text(errors="replace").splitlines()
         except OSError:
             lines = []
-        if len(lines) >= 4:
+        # `time -p` ends the output with `real` / `user` / `sys`; a solver killed before printing
+        # anything (e.g. without `-v`) leaves only these three lines.
+        if len(lines) >= 3:
             time_line = lines[-3]
             result_index = -3 + _result_line_offset()
             if abs(result_index) > len(lines):
                 result_index = -4
-            result_line = lines[result_index]
+            result_line = lines[result_index] if len(lines) >= 4 else ""
             match = RE_TIME.match(time_line)
             if match:
                 # `real` is present, so the process finished and time ran.
@@ -123,6 +125,11 @@ def run_directory(
                     print("Success. Elapsed:", elapsed, flush=True)
                     aggregation_list.append(float(elapsed))
                 else:
+                    # A solver killed by a signal (e.g. 9 from the kernel when out of memory)
+                    # exits with 128 + signal and cannot print why; its last line is kept.
+                    if process.exitcode is not None and process.exitcode > 128:
+                        killed = f"killed by signal {process.exitcode - 128}"
+                        outcome = f"{killed} | last output line: {outcome}" if outcome else killed
                     print("Finished with error. Elapsed:", elapsed, flush=True)
                     print(outcome, flush=True)
                 times_writer.writerow([name, elapsed, outcome])

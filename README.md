@@ -61,7 +61,7 @@ a -?? b # no constraints
 
 Note that multivalued models currently cannot be written out as `.aeon` models using `--output-path`. However, you can use `--print-update-rules` to show the resulting update functions.
 
-**State declarations** You can declare the existence of model states with specific properties that the inference engine will try to match. In general, you use `state_name/variable_name` to reference the value of a variable in a declared state. State names must start with a letter and can only contain letters, numbers, and underscores.
+**State declarations** You can declare the existence of model states with specific properties that the inference engine will try to match. In general, you use `state_name/variable_name` to reference the value of a variable in a declared state. State names (like the names of spaces and perturbations) can only contain letters, numbers, and underscores.
 
 ```
 # All states that are referenced somewhere 
