@@ -400,7 +400,7 @@ impl<SOLVER: AbstractMonotoneSolver + 'static> InferenceProblemEncoder<SOLVER> {
     /// Decode one update function into an [`IntFunction`].
     ///
     /// Uninterpreted functions are extracted from the solver/model. Fully specified functions
-    /// are converted from their existing [`FnUpdate`] expression.
+    /// are converted from their existing `FnUpdate` expression.
     ///
     /// TODO: Using this method in a loop over all variables is significantly slower than decoding
     ///       all functions in a single batch. This single-pass is already implemented in [Self::decode_uninterpreted_functions]

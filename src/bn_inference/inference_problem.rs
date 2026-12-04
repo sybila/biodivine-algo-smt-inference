@@ -394,7 +394,7 @@ impl<SOLVER: AbstractMonotoneBoundedIntSolver + 'static> InferenceProblem<SOLVER
     }
 
     /// Initialize essentiality constraints. These call update functions and must be encoded
-    /// after trap-space specifications (see [`SpaceIsTrapSpace`]).
+    /// after trap-space specifications (see `SpaceIsTrapSpace`).
     pub fn initialize_essentiality_constraints(
         &mut self,
         rg: &RegulatoryGraph,
