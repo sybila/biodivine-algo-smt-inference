@@ -6,7 +6,7 @@ use biodivine_algo_smt_inference::bn_inference::{
 };
 use biodivine_algo_smt_inference::smt_solver::{
     AbstractMonotoneSolver, AbstractSolver, BoundedIntSolver, DynMonotoneBoundedIntSolver,
-    InstantiatedMonotoneSolver, QuantifiedMonotoneSolver,
+    InstantiatedMonotoneSolver, LAZY_EXPORT_ERROR, QuantifiedMonotoneSolver,
 };
 use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation};
 use clap::Parser;
@@ -92,6 +92,26 @@ struct Arguments {
     /// `state/var` = variable in state, `$var` = function of var).
     #[clap(long, value_parser = parse_blocking_atom, default_values = ["*/*", "$*"])]
     projection: Vec<BlockingAtom>,
+
+    /// If specified, the SMT query is written to this file in the SMT-LIB format instead of
+    /// being solved. Supported by `instantiated-eager` and the quantified strategies, not by
+    /// `instantiated-lazy` (its query is only built iteratively). The query does not include
+    /// the subspace bias. Cannot be combined with options for solving or printing results.
+    ///
+    /// The `instantiated-eager` solver dump contains all instantiation lemmas and can be much
+    /// larger than a quantified one.
+    #[clap(long, conflicts_with_all = [
+        "solutions",
+        "projection",
+        "output_path",
+        "states_output_path",
+        "print_update_rules",
+        "print_state_valuations",
+        "force_lazy_reinitialization",
+        "defer_lazy_consistency_lemmas",
+        "bias_subspaces_to_any",
+    ])]
+    dump_smt2: Option<String>,
 }
 
 /// A non-empty set of allowed literals for one variable in a trap space (e.g. `[1, "*"]`).
@@ -272,6 +292,25 @@ fn main() -> Result<(), anyhow::Error> {
         set_global_param("verbose", "1");
     }
 
+    // Check the SMT-LIB export early, so that an unsupported strategy fails before the
+    // (possibly large) query is built. The solver checks this again in `to_smt2`.
+    if let Some(dump_path) = &args.dump_smt2 {
+        if args.solver == "instantiated-lazy" {
+            anyhow::bail!("{LAZY_EXPORT_ERROR}");
+        }
+        info!(
+            "SMT-LIB export is on: the query of strategy `{}` will be written to {dump_path} instead of being solved.",
+            args.solver
+        );
+        // An explicit `--bias-subspaces-to-any` is rejected with `--dump-smt2`, so this is
+        // the default value.
+        if args.bias_subspaces_to_any.unwrap_or(true) {
+            info!(
+                "The subspace bias (`--bias-subspaces-to-any`, on by default) is turned off for the SMT-LIB export, since SMT-LIB cannot express it."
+            );
+        }
+    }
+
     let model_string = std::fs::read_to_string(&args.model_path)?;
     let psbn = BooleanNetwork::try_from(model_string.as_str()).unwrap();
     let psbn = psbn.name_implicit_parameters();
@@ -413,8 +452,20 @@ fn main() -> Result<(), anyhow::Error> {
         inference_problem,
         &mut solver,
         args.propagate_observations.unwrap_or(true),
-        args.bias_subspaces_to_any.unwrap_or(true),
+        // The bias cannot be exported, so it is not registered for an SMT-LIB export.
+        args.dump_smt2.is_none() && args.bias_subspaces_to_any.unwrap_or(true),
     )?;
+
+    if let Some(dump_path) = &args.dump_smt2 {
+        // The solver is prepared now, so we can export the query if requested.
+        let query = solver.to_smt2()?;
+        std::fs::write(dump_path, &query)?;
+        info!(
+            "Wrote SMT-LIB query ({} bytes) to {dump_path}.",
+            query.len()
+        );
+        return Ok(());
+    }
 
     info!("Checking for solution...");
 

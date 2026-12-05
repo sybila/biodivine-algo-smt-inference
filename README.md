@@ -12,10 +12,19 @@ cargo run --release --bin inference_problem_solver -- [OPTIONS] <INPUT_PATH>
 cargo run --release --bin inference_problem_solver_weighted -- [OPTIONS] <INPUT_PATH>
 ```
 
-Use `--help` to list the available options. The input file is an `.aeon` model file containing desired regulations of the influence graph, with the constraint language described below.
+Use `--help` to list the available options. The input file is an `.aeon` model file containing desired regulations of the influence graph, with the constraint language described below. 
 
-By default, the solver only prints `0/1/?` to indicate that the query is SAT/UNSAT/UNKNOWN. If the model is Boolean, you can print it to a file using `--output-path`. For Boolean and multivalued models, you can also print the update rules directly using a proprietary format with `--print-update-rules`. You can also print the inferred state valuations with `--print-state-valuations` or export them to a CSV file using `--states-output-path`. 
-Use option `--solver` to choose a strategy, which can be one of `instantiated-eager` (default), `instantiated-lazy`, `quantified-individual`, `quantified-merge`. In the weighted solver, you can specify `--print-intermediate-results` to print a result whenever the solver discovers a better incremental solution.
+By default, the solver only prints `0/1/?` to indicate that the query is SAT/UNSAT/UNKNOWN. Some of the available options are:
+- If the model is Boolean, you can print it to a file using `--output-path`. For Boolean and multivalued models, you can also print the update rules directly using a proprietary format with `--print-update-rules`. You can also print the inferred state valuations with `--print-state-valuations` or export them to a CSV file using `--states-output-path`. 
+- Use option `--solver` to choose a strategy, which can be one of `instantiated-eager` (default), `instantiated-lazy`, `quantified-individual`, `quantified-merge`. In the weighted solver, you can specify `--print-intermediate-results` to print a result whenever the solver discovers a better incremental solution.
+- With `--dump-smt2 <PATH>`, the exact solver writes the SMT query to a file in the SMT-LIB format instead of solving it (supported by `instantiated-eager` and the quantified strategies, but not by `instantiated-lazy`; the query does not include the subspace bias). SMT-LIB files dumped by the `instantiated-eager` solver contain all instantiation lemmas and can be very large.
+
+**Logging.** Logs go to stderr, results to stdout. 
+- Without `-v`, the log level comes from `RUST_LOG` (by default only errors are shown).
+- The option `-v` (same as `-v=info`) shows the progress of the solver with one line per step and summary counts (constraints per type, values replaced by observation propagation). With `instantiated-lazy`, it also shows one line per lemma round: the time of each Z3 check, the time of lemma generation, and the number of new and total monotonicity, specification, and consistency lemmas. The log is therefore small even for large inputs.
+- `-v=debug` adds one line per item (every asserted constraint, every propagated value, every lemma) and can produce very large logs for problems with many trap spaces.
+- `-v=trace` also logs every assertion. 
+- The levels `info`, `debug`, and `trace` also turn on Z3's own verbose output.
 
 ### Input format
 

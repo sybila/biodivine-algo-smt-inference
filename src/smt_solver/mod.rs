@@ -20,6 +20,7 @@ pub use monotone_solver_quantified::QuantifiedMonotoneSolver;
 
 mod monotone_solver_instantiated;
 pub use monotone_solver_instantiated::InstantiatedMonotoneSolver;
+pub use monotone_solver_instantiated::LAZY_EXPORT_ERROR;
 
 mod bounded_int_solver;
 pub use bounded_int_solver::BoundedIntSolver;

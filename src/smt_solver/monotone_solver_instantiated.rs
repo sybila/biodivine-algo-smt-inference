@@ -22,6 +22,9 @@ type EvaluatedAppTable = BTreeMap<u32, BTreeMap<Vec<u32>, Vec<TypedAst>>>;
 // function-space specifications that produce that input-output combination.
 type EvaluatedSpecTable<'a> = BTreeMap<(u32, u32), BTreeMap<Vec<(u32, u32)>, Vec<&'a FnSpec>>>;
 
+/// The reason why the lazy solver cannot export its query (see [`AbstractSolver::to_smt2`]).
+pub const LAZY_EXPORT_ERROR: &str = "The lazy solver (`instantiated-lazy`) does not support SMT-LIB query export: its query is incomplete, because its lemmas are only built iteratively from the models of successive checks. Use `instantiated-eager` or a quantified strategy instead.";
+
 pub struct InstantiatedMonotoneSolver<INNER: AbstractSolver> {
     inner: INNER,
     /// Indicates that the solver should add all monotonicity, specification, and consistency lemmas
@@ -935,6 +938,16 @@ impl<INNER: AbstractSolver> AbstractSolver for InstantiatedMonotoneSolver<INNER>
 
     fn assign_atom_bias(&mut self, biases: &[(Bool, bool)]) {
         self.inner.assign_atom_bias(biases);
+    }
+
+    fn to_smt2(&mut self) -> Result<String, anyhow::Error> {
+        if self.lazy_lemma_creation {
+            anyhow::bail!("{LAZY_EXPORT_ERROR}");
+        }
+        // In eager mode, all lemmas are asserted into the inner solver as soon as the
+        // corresponding specification or function application is known, so the query of
+        // the inner solver is complete.
+        self.inner.to_smt2()
     }
 }
 

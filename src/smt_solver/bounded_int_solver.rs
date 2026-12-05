@@ -123,6 +123,11 @@ impl<SOLVER: AbstractSolver> AbstractSolver for BoundedIntSolver<SOLVER> {
     fn assign_atom_bias(&mut self, biases: &[(Bool, bool)]) {
         self.inner.assign_atom_bias(biases);
     }
+
+    fn to_smt2(&mut self) -> Result<String, anyhow::Error> {
+        // Domain constraints are ordinary assertions of the inner solver.
+        self.inner.to_smt2()
+    }
 }
 
 impl<SOLVER: AbstractOptimizeSolver> AbstractOptimizeSolver for BoundedIntSolver<SOLVER> {

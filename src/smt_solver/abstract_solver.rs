@@ -29,6 +29,16 @@ pub trait AbstractSolver {
     /// that for a fixed input, the biases are always given in the same order.
     fn assign_atom_bias(&mut self, biases: &[(Bool, bool)]);
 
+    /// Export the current query in the SMT-LIB format (ending with `(check-sat)`) without
+    /// solving it. Fails if the query is not complete before a check (lazy lemmas) or cannot
+    /// be exported. Atom biases are never included, since SMT-LIB cannot express them.
+    ///
+    /// Call it where [`AbstractSolver::check`] would be called, after all constraints and
+    /// declarations, later additions are not in the result. Like `check`, it may first assert
+    /// deferred constraints and close the declaration phase (in merge mode,
+    /// `QuantifiedMonotoneSolver` then rejects `set_monotone` for the handled functions).
+    fn to_smt2(&mut self) -> Result<String, anyhow::Error>;
+
     /// Identify all points (input combinations) that are exactly determined by the current
     /// solver query (collection of asserted constraints) in the provided model and place them
     /// into an [`IntFunction`].
@@ -167,6 +177,10 @@ impl AbstractSolver for z3::Solver {
             )
         }
     }
+
+    fn to_smt2(&mut self) -> Result<String, anyhow::Error> {
+        Ok(z3::Solver::to_smt2(self))
+    }
 }
 
 impl AbstractSolver for z3::Optimize {
@@ -199,5 +213,9 @@ impl AbstractSolver for z3::Optimize {
 
     fn assign_atom_bias(&mut self, _biases: &[(Bool, bool)]) {
         info!("Atom bias is not implemented for the optimize solver (yet).");
+    }
+
+    fn to_smt2(&mut self) -> Result<String, anyhow::Error> {
+        anyhow::bail!("SMT-LIB export is not supported for the optimize solver.")
     }
 }

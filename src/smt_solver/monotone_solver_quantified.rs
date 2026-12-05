@@ -268,6 +268,18 @@ impl<INNER: AbstractSolver> QuantifiedMonotoneSolver<INNER> {
             );
         }
 
+        // In merge mode, the merged constraint of a function is asserted only once (at the
+        // first `check` or `to_smt2`), so monotonicity declared afterwards would be lost.
+        if self
+            .merged_monotonicity_constraints
+            .as_ref()
+            .is_some_and(|merged| merged.contains(&name))
+        {
+            anyhow::bail!(
+                "Monotonicity of `{name}` must be declared before the first check or SMT-LIB export (its merged monotonicity constraint is already asserted)."
+            );
+        }
+
         if i >= f.arity() {
             anyhow::bail!(
                 "Argument `{i}` not valid for function with arity `{}`.",
@@ -504,6 +516,14 @@ impl<INNER: AbstractSolver> AbstractSolver for QuantifiedMonotoneSolver<INNER> {
     fn assign_atom_bias(&mut self, biases: &[(Bool, bool)]) {
         self.inner.assign_atom_bias(biases);
     }
+
+    fn to_smt2(&mut self) -> Result<String, anyhow::Error> {
+        // Merged monotonicity constraints are otherwise only asserted in `check`. This is
+        // idempotent, so a later `check` does not assert them again; afterwards, `set_monotone`
+        // fails for every function handled here.
+        self.add_merged_monotonicity_assertions();
+        self.inner.to_smt2()
+    }
 }
 
 impl<INNER: AbstractOptimizeSolver> AbstractOptimizeSolver for QuantifiedMonotoneSolver<INNER> {
@@ -541,5 +561,28 @@ impl<INNER: AbstractBoundedIntSolver> AbstractBoundedIntSolver for QuantifiedMon
         domain: Option<(u32, u32)>,
     ) -> Result<(), anyhow::Error> {
         self.inner.declare_int(f, domain)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::smt_solver::typed_ast::TypedAst;
+    use crate::smt_solver::{AbstractMonotoneSolver, AbstractSolver, QuantifiedMonotoneSolver};
+    use z3::ast::Bool;
+    use z3::{FuncDecl, Sort};
+
+    /// In merge mode, a function known from a specification gets its merged monotonicity
+    /// constraint at the first export, so monotonicity declared later must be rejected.
+    #[test]
+    fn merged_monotonicity_after_export_is_rejected() {
+        let f = FuncDecl::new("f", &[&Sort::bool()], &Sort::bool());
+        let mut solver = QuantifiedMonotoneSolver::new_merge(z3::Solver::new(), true);
+        let low = TypedAst::from(Bool::from_bool(false));
+        let high = TypedAst::from(Bool::from_bool(true));
+        solver
+            .set_fn_space_specification(&f, &[low.clone()], &[low.clone()], &high, &high)
+            .unwrap();
+        solver.to_smt2().unwrap();
+        assert!(solver.set_monotone(&f, 0).is_err());
     }
 }

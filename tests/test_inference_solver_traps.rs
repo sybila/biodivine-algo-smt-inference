@@ -145,3 +145,42 @@ fn run_trap_inference_conflicting_traps_unsat() {
 fn run_trap_inference_conflicting_traps_mono_unsat() {
     assert_unsat("data/example_trap_space/conflicting-traps-mono-unsat.aeon");
 }
+
+#[test]
+fn dump_smt2_query() {
+    // `two-trap-monotone.aeon` results in a non-trivial query.
+    let file = "data/example_trap_space/two-trap-monotone.aeon";
+    let dir = std::env::temp_dir();
+    for solver in ["quantified-individual", "instantiated-eager"] {
+        let path = dir.join(format!("dump-smt2-{}-{solver}.smt2", std::process::id()));
+        inference_solver(solver)
+            .arg("--dump-smt2")
+            .arg(&path)
+            .arg(file)
+            .assert()
+            .success()
+            .stdout("");
+        let query = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(query.contains("(declare-fun") && query.contains("(check-sat)"));
+    }
+
+    // The lazy solver cannot export its query, and invalid options (e.g. `--solutions`) for
+    //solving are rejected.
+    let path = dir.join(format!("dump-smt2-{}-rejected.smt2", std::process::id()));
+    inference_solver("instantiated-lazy")
+        .arg("--dump-smt2")
+        .arg(&path)
+        .arg(file)
+        .assert()
+        .failure()
+        .stderr(contains("does not support SMT-LIB query export"));
+    inference_solver("quantified-individual")
+        .arg("--dump-smt2")
+        .arg(&path)
+        .arg("--solutions=2")
+        .arg(file)
+        .assert()
+        .failure();
+    assert!(!path.exists());
+}
