@@ -158,3 +158,32 @@ with `x & y` on the value of `f(1,1)`. In other words, multiple function classes
 there are multiple different "sets of points" that the inference problem can enforce about `f`. For example, if
 the inference problem enforces `f(1,1) = 1` OR `f(0,0) = 1`, then there would be two function classes, one represented
 using `x & y` and the other represented by `!x & !y`.
+
+### Solving the query with external SMT solvers
+
+The exact solver variant can export its SMT encoding of an inference problem in the SMT-LIB format, so that it can be solved by any SMT solver that supports uninterpreted functions and quantifiers (e.g. a standalone [Z3](https://github.com/Z3Prover/z3) or [cvc5](https://github.com/cvc5/cvc5)):
+
+```
+inference_problem_solver --solver quantified-merge --dump-smt2 query.smt2 model.aeon
+z3 query.smt2
+cvc5 --force-logic=ALL --finite-model-find query.smt2
+```
+
+- **Strategies:** the export is supported by `quantified-merge`, `quantified-individual`, and `instantiated-eager`.
+  - `instantiated-lazy` cannot export its query: it generates its lemmas iteratively from the models of successive checks, so its query is never complete before solving.
+  - The quantified strategies produce compact queries with universally quantified constraints.
+  - `instantiated-eager` produces a quantifier-free query (except for trap-space constraints of fully specified functions) with all instantiation lemmas, which can be very large for problems with many trap spaces.
+- **Result:** the external solver only answers `sat` / `unsat` (an `unsat` answer means the inference problem has no solution). We currently do not support a way how to turn its answer back into an inferred network.
+- **Not included:** the query does not contain the subspace bias (`--bias-subspaces-to-any`), which is a search heuristic of the built-in Z3 that SMT-LIB cannot express. To compare the answer with the built-in solver, run it with `--bias-subspaces-to-any false` and the same `--solver`.
+  - Options for solving or printing results (`--solutions`, `--print-*`, `--output-path`, ...) cannot be combined with `--dump-smt2`.
+- **cvc5:**
+  - The query has no `set-logic` command. `--force-logic=ALL` avoids cvc5's warning about it.
+  - For satisfiable quantified queries, cvc5 answers `unknown` by default. A model-based quantifier option such as `--finite-model-find` or `--mbqi` lets it answer `sat`.
+
+The script `scripts/run_smt2_solver.py` (Python 3.9+, no dependencies) combines both steps for one instance: it dumps the query, runs Z3 or cvc5 on it, and prints `1` (sat), `0` (unsat), `?` (unknown or timeout), or `error`. With `--verbose`, it also prints progress messages, the solver's output as it comes, and a short report (both commands, the result, the times, and the size of the query). Options after `--` are passed to the external solver:
+
+```
+python3 scripts/run_smt2_solver.py --external cvc5 --strategy quantified-merge model.aeon -- --finite-model-find
+```
+
+Use `--help` for all options (e.g. `--timeout`, `--keep-dump`, and paths to the solver binaries).
