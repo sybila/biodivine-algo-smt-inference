@@ -4,7 +4,7 @@ use crate::bn_inference::{InferenceConstraint, InferenceProblem, InferenceProble
 use crate::smt_solver::AbstractMonotoneSolver;
 use crate::smt_solver::typed_ast::MapDynAst;
 use anyhow::Error;
-use log::info;
+use log::debug;
 use z3::ast::{Bool, forall_const};
 
 /// Constraint which enforces that a given space is a trap space, i.e. that the
@@ -39,7 +39,7 @@ impl<SOLVER: AbstractMonotoneSolver + 'static> InferenceConstraint<SOLVER> for S
         encoder: &InferenceProblemEncoder<SOLVER>,
         solver: &mut SOLVER,
     ) -> Result<(), Error> {
-        info!("Asserting: space `{}` is a trap space.", self.space);
+        debug!("Asserting: space `{}` is a trap space.", self.space);
 
         let space = encoder
             .problem

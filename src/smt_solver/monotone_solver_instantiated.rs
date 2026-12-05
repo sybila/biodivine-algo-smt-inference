@@ -870,6 +870,7 @@ impl<INNER: AbstractSolver> AbstractSolver for InstantiatedMonotoneSolver<INNER>
             // model does not violate monotonicity or function space specifications, and if it
             // does, add new lemmas to prevent it.
 
+            let generation_start = Instant::now();
             let model = self
                 .inner
                 .get_model()
@@ -889,6 +890,10 @@ impl<INNER: AbstractSolver> AbstractSolver for InstantiatedMonotoneSolver<INNER>
                 created_spec_lemmas += spec;
                 created_consistency_lemmas += consistency;
             }
+            info!(
+                "Generating lazy lemmas took {:?}.",
+                generation_start.elapsed()
+            );
 
             let created_lemmas =
                 created_mono_lemmas + created_spec_lemmas + created_consistency_lemmas;

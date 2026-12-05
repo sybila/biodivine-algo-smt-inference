@@ -6,7 +6,7 @@ use anyhow::anyhow;
 use biodivine_algo_smt_inference::bn_inference::UpdateFunctionDefinition;
 use biodivine_algo_smt_inference::smt_solver::typed_ast::TypedAst;
 use biodivine_lib_param_bn::{RegulatoryGraph, VariableId};
-use log::info;
+use log::debug;
 use std::collections::HashMap;
 use z3::SatResult;
 use z3::ast::Bool;
@@ -46,7 +46,7 @@ impl<SOLVER: AbstractBoundedIntSolver + 'static> InferenceConstraint<SOLVER>
         encoder: &InferenceProblemEncoder<SOLVER>,
         solver: &mut SOLVER,
     ) -> Result<(), anyhow::Error> {
-        info!(
+        debug!(
             "Asserting: regulator `{:?}` is essential in target `{:?}`.",
             self.regulator, self.target
         );

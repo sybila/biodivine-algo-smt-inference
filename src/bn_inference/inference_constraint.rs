@@ -17,6 +17,14 @@ pub trait InferenceConstraint<SOLVER>: Downcast + Debug {
         encoder: &InferenceProblemEncoder<SOLVER>,
         solver: &mut SOLVER,
     ) -> Result<(), anyhow::Error>;
+
+    /// The name of the constraint type without its module path and generic arguments
+    /// (e.g. `SpaceBinding`, `SoftConstraint`). Used for logging.
+    fn kind(&self) -> &'static str {
+        let name = std::any::type_name::<Self>();
+        let name = name.split('<').next().unwrap_or(name);
+        name.rsplit("::").next().unwrap_or(name)
+    }
 }
 
 impl_downcast!(InferenceConstraint<SOLVER>);

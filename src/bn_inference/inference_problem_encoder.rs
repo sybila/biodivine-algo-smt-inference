@@ -7,7 +7,7 @@ use crate::smt_solver::{
 };
 use anyhow::anyhow;
 use biodivine_lib_param_bn::{BooleanNetwork, Regulation, RegulatoryGraph, VariableId};
-use log::info;
+use log::{debug, info};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use z3::ast::{Bool, Int};
 use z3::{AstKind, Model};
@@ -25,15 +25,17 @@ pub struct InferenceProblemEncoder<SOLVER> {
     state_atoms: BTreeMap<String, BTreeMap<VariableId, TypedAst>>,
 }
 
+/// Replace the space bounds fixed by `variable_binding` with constants. Returns how many
+/// low and high bounds were replaced (each 0 or 1) for reporting purposes.
 fn propagate_space_variable_bindings<SOLVER: AbstractSolver + 'static>(
     problem: &InferenceProblem<SOLVER>,
     state_atoms: &mut BTreeMap<String, BTreeMap<VariableId, TypedAst>>,
     space_name: &str,
     variable_binding: &SpaceVariableBinding,
-) {
+) -> (usize, usize) {
     let (low_value, high_value) = variable_binding.propagated_bounds();
     if low_value.is_none() && high_value.is_none() {
-        return;
+        return (0, 0);
     }
 
     let space = problem
@@ -47,7 +49,7 @@ fn propagate_space_variable_bindings<SOLVER: AbstractSolver + 'static>(
             .get_mut(space.low())
             .expect("Unreachable: Space low state must exist.");
         atoms.insert(variable, ast_type.new_value(value));
-        info!(
+        debug!(
             "Propagated low bound of `{variable:?}` in space `{}` to `{value}`.",
             space.name()
         );
@@ -58,11 +60,16 @@ fn propagate_space_variable_bindings<SOLVER: AbstractSolver + 'static>(
             .get_mut(space.high())
             .expect("Unreachable: Space high state must exist.");
         atoms.insert(variable, ast_type.new_value(value));
-        info!(
+        debug!(
             "Propagated high bound of `{variable:?}` in space `{}` to `{value}`.",
             space.name()
         );
     }
+
+    (
+        usize::from(low_value.is_some()),
+        usize::from(high_value.is_some()),
+    )
 }
 
 impl<SOLVER: AbstractBoundedIntSolver + 'static> InferenceProblemEncoder<SOLVER> {
@@ -109,6 +116,9 @@ impl<SOLVER: AbstractBoundedIntSolver + 'static> InferenceProblemEncoder<SOLVER>
             //
             // For each space, find variable bindings and inline low/high bound atoms when fully
             // determined by the allowed literals.
+            let mut state_values = 0usize;
+            let mut low_bounds = 0usize;
+            let mut high_bounds = 0usize;
             for constraint in encoder.problem.constraints() {
                 if let Some(constraint) = constraint.downcast_ref::<ValueComparison>() {
                     let Some((state, var, value)) = constraint.as_assignment() else {
@@ -121,29 +131,38 @@ impl<SOLVER: AbstractBoundedIntSolver + 'static> InferenceProblemEncoder<SOLVER>
                         .expect("Unreachable: State must exist.");
                     let val_const = encoder.problem[var].ast_type().new_value(value);
                     atoms.insert(var, val_const);
-                    info!("Propagated value of `{var:?}` in state `{state}` to `{value}.");
+                    state_values += 1;
+                    debug!("Propagated value of `{var:?}` in state `{state}` to `{value}.");
                 }
 
                 if let Some(constraint) = constraint.downcast_ref::<SpaceBinding>() {
                     for variable_binding in constraint.variable_bindings() {
-                        propagate_space_variable_bindings(
+                        let (low, high) = propagate_space_variable_bindings(
                             &encoder.problem,
                             &mut encoder.state_atoms,
                             constraint.space(),
                             variable_binding,
                         );
+                        low_bounds += low;
+                        high_bounds += high;
                     }
                 }
 
                 if let Some(constraint) = constraint.downcast_ref::<SpaceVariableBinding>() {
-                    propagate_space_variable_bindings(
+                    let (low, high) = propagate_space_variable_bindings(
                         &encoder.problem,
                         &mut encoder.state_atoms,
                         constraint.space(),
                         constraint,
                     );
+                    low_bounds += low;
+                    high_bounds += high;
                 }
             }
+            info!(
+                "Observation propagation replaced {state_values} state values and {} space bounds ({low_bounds} low, {high_bounds} high) by constants.",
+                low_bounds + high_bounds
+            );
         }
 
         if bias_subspaces_to_any {
@@ -208,6 +227,25 @@ impl<SOLVER: AbstractBoundedIntSolver + 'static> InferenceProblemEncoder<SOLVER>
                     solver.declare_int(&func, Some(var_data.domain))?;
                 }
             }
+        }
+
+        // Count and report the number of constraints by their kind.
+        let mut constraint_kinds: BTreeMap<&str, usize> = BTreeMap::new();
+        for constraint in encoder.problem.constraints() {
+            *constraint_kinds.entry(constraint.kind()).or_default() += 1;
+        }
+        let total: usize = constraint_kinds.values().sum();
+        if total == 0 {
+            info!("Asserting 0 constraints.");
+        } else {
+            let constraint_kinds = constraint_kinds
+                .iter()
+                .map(|(kind, count)| format!("{count} {kind}"))
+                .collect::<Vec<_>>();
+            info!(
+                "Asserting {total} constraints: {}.",
+                constraint_kinds.join(", ")
+            );
         }
 
         for constraint in encoder.problem.constraints() {

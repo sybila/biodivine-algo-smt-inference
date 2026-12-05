@@ -6,7 +6,7 @@ use biodivine_algo_smt_inference::bn_inference::{
     InferenceConstraint, InferenceProblem, InferenceProblemEncoder,
 };
 use biodivine_lib_param_bn::ModelAnnotation;
-use log::info;
+use log::debug;
 use num_rational::BigRational;
 use num_traits::One;
 use std::fmt::{Debug, Formatter};
@@ -104,7 +104,7 @@ impl<SOLVER: AbstractOptimizeSolver + 'static> InferenceConstraint<SOLVER>
         solver: &mut SOLVER,
     ) -> Result<(), Error> {
         let assertion = self.constraint.mk_assertion(encoder)?;
-        info!(
+        debug!(
             "Asserting soft constraint `{:?}` with `weight={}` and `priority_class={:?}`",
             self.constraint, self.weight, self.priority_class
         );

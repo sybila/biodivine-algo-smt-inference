@@ -5,7 +5,7 @@ use crate::smt_solver::typed_ast::TypedAst;
 use anyhow::anyhow;
 use biodivine_algo_smt_inference::bn_inference::UpdateFunctionDefinition;
 use biodivine_lib_param_bn::{Monotonicity, RegulatoryGraph, VariableId};
-use log::info;
+use log::debug;
 use std::collections::HashMap;
 use z3::SatResult;
 use z3::ast::Bool;
@@ -63,7 +63,7 @@ impl<SOLVER: AbstractMonotoneSolver + 'static> InferenceConstraint<SOLVER> for R
         encoder: &InferenceProblemEncoder<SOLVER>,
         solver: &mut SOLVER,
     ) -> Result<(), anyhow::Error> {
-        info!(
+        debug!(
             "Asserting: regulator `{:?}` is monotone (is_positive={}) in target `{:?}`.",
             self.regulator, self.is_positive, self.target
         );
