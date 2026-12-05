@@ -22,6 +22,7 @@ import argparse
 import glob
 import os
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -127,6 +128,8 @@ def main():
     if args.external == "cvc5" and not any(o.startswith("--force-logic") for o in external):
         external.insert(0, "--force-logic=ALL")
 
+    # A SIGTERM (e.g. from `timeout`) exits normally, so the temporary dump is removed.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
     if args.keep_dump:
         dump = args.keep_dump
     else:
