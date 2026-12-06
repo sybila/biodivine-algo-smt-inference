@@ -13,9 +13,8 @@ Example (from the repository root):
     python3 scripts/run_smt2_solver.py --external cvc5 --strategy quantified-merge \\
         data/example_trap_space/two-trap-monotone.aeon -- --finite-model-find
 
-Arguments after `--` go to the external solver. For cvc5, `--force-logic=ALL` is added
-unless they set a logic (the dump has no `set-logic`). On satisfiable quantified queries,
-cvc5 answers `unknown` unless given e.g. `--finite-model-find` or `--mbqi`.
+Arguments after `--` go to the external solver. On satisfiable quantified queries, cvc5
+answers `unknown` unless given e.g. `--finite-model-find` or `--mbqi`.
 """
 
 import argparse
@@ -125,8 +124,6 @@ def main():
     args = parser.parse_args()
 
     external = list(args.external_options)
-    if args.external == "cvc5" and not any(o.startswith("--force-logic") for o in external):
-        external.insert(0, "--force-logic=ALL")
 
     # A SIGTERM (e.g. from `timeout`) exits normally, so the temporary dump is removed.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))

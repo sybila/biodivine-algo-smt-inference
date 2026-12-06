@@ -16,6 +16,10 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 use z3::{Model, SatResult, set_global_param};
 
+/// The SMT-LIB logic of an exported query (`--dump-smt2`): uninterpreted functions,
+/// quantifiers, and linear integer arithmetic. Z3 writes no `set-logic` itself.
+const SMT2_LOGIC: &str = "UFLIA";
+
 #[derive(Parser)]
 #[clap(about = "SMT benchmarking prototype for BN inference.")]
 struct Arguments {
@@ -97,6 +101,7 @@ struct Arguments {
     /// being solved. Supported by `instantiated-eager` and the quantified strategies, not by
     /// `instantiated-lazy` (its query is only built iteratively). The query does not include
     /// the subspace bias. Cannot be combined with options for solving or printing results.
+    /// The query sets the logic `UFLIA` (see [`SMT2_LOGIC`]).
     ///
     /// The `instantiated-eager` solver dump contains all instantiation lemmas and can be much
     /// larger than a quantified one.
@@ -458,7 +463,7 @@ fn main() -> Result<(), anyhow::Error> {
 
     if let Some(dump_path) = &args.dump_smt2 {
         // The solver is prepared now, so we can export the query if requested.
-        let query = solver.to_smt2()?;
+        let query = format!("(set-logic {SMT2_LOGIC})\n{}", solver.to_smt2()?);
         std::fs::write(dump_path, &query)?;
         info!(
             "Wrote SMT-LIB query ({} bytes) to {dump_path}.",

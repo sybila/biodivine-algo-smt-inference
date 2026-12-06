@@ -162,11 +162,12 @@ fn dump_smt2_query() {
             .stdout("");
         let query = std::fs::read_to_string(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
+        assert!(query.starts_with("(set-logic UFLIA)\n"));
         assert!(query.contains("(declare-fun") && query.contains("(check-sat)"));
     }
 
     // The lazy solver cannot export its query, and invalid options (e.g. `--solutions`) for
-    //solving are rejected.
+    // solving are rejected.
     let path = dir.join(format!("dump-smt2-{}-rejected.smt2", std::process::id()));
     inference_solver("instantiated-lazy")
         .arg("--dump-smt2")

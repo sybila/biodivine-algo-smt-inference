@@ -580,7 +580,13 @@ mod tests {
         let low = TypedAst::from(Bool::from_bool(false));
         let high = TypedAst::from(Bool::from_bool(true));
         solver
-            .set_fn_space_specification(&f, &[low.clone()], &[low.clone()], &high, &high)
+            .set_fn_space_specification(
+                &f,
+                std::slice::from_ref(&low),
+                std::slice::from_ref(&low),
+                &high,
+                &high,
+            )
             .unwrap();
         solver.to_smt2().unwrap();
         assert!(solver.set_monotone(&f, 0).is_err());

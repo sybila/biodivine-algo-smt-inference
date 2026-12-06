@@ -166,7 +166,7 @@ The exact solver variant can export its SMT encoding of an inference problem in 
 ```
 inference_problem_solver --solver quantified-merge --dump-smt2 query.smt2 model.aeon
 z3 query.smt2
-cvc5 --force-logic=ALL --finite-model-find query.smt2
+cvc5 --finite-model-find query.smt2
 ```
 
 - **Strategies:** the export is supported by `quantified-merge`, `quantified-individual`, and `instantiated-eager`.
@@ -176,8 +176,8 @@ cvc5 --force-logic=ALL --finite-model-find query.smt2
 - **Result:** the external solver only answers `sat` / `unsat` (an `unsat` answer means the inference problem has no solution). We currently do not support a way how to turn its answer back into an inferred network.
 - **Not included:** the query does not contain the subspace bias (`--bias-subspaces-to-any`), which is a search heuristic of the built-in Z3 that SMT-LIB cannot express. To compare the answer with the built-in solver, run it with `--bias-subspaces-to-any false` and the same `--solver`.
   - Options for solving or printing results (`--solutions`, `--print-*`, `--output-path`, ...) cannot be combined with `--dump-smt2`.
+- **Logic:** the query starts with `(set-logic UFLIA)`: uninterpreted functions, quantifiers, and linear integer arithmetic.
 - **cvc5:**
-  - The query has no `set-logic` command. `--force-logic=ALL` avoids cvc5's warning about it.
   - For satisfiable quantified queries, cvc5 answers `unknown` by default. A model-based quantifier option such as `--finite-model-find` or `--mbqi` lets it answer `sat`.
 
 The script `scripts/run_smt2_solver.py` (Python 3.9+, no dependencies) combines both steps for one instance: it dumps the query, runs Z3 or cvc5 on it, and prints `1` (sat), `0` (unsat), `?` (unknown or timeout), or `error`. With `--verbose`, it also prints progress messages, the solver's output as it comes, and a short report (both commands, the result, the times, and the size of the query). Options after `--` are passed to the external solver:
