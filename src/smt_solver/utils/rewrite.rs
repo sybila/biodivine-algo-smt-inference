@@ -175,7 +175,7 @@ mod test {
 
     // `to_typed_ast` agrees with `IntFunction::evaluate` on every point, for an `Int` output
     // over a Boolean and an `Int` argument, including overlapping levels, an empty
-    // (tautological) clause, and explicit level-0 terms.
+    // (tautological) cube, and explicit level-0 cubes.
     #[test]
     fn to_typed_ast_matches_highest_level_semantics() {
         let function = IntFunction {

@@ -1,0 +1,617 @@
+use crate::smt_solver::utils::{MapDynAst, Monotonicity, fold_not, model_eval_bool};
+use std::collections::BTreeMap;
+use z3::ast::{Ast, Bool, forall_const};
+use z3::{FuncDecl, Model};
+
+/// The name prefix of the fresh atoms over which [`FnSpec::mk_quantified_with`] quantifies the
+/// arguments of a specified function.
+const SPEC_INPUT_PREFIX: &str = "__spec_input";
+
+/// The default cutoff of [`FnSpec::mk_consistency_assertions`]: the largest number of clauses for
+/// which a consistency lemma is expanded to CNF.
+pub const DEFAULT_CNF_EXPANSION_CUTOFF: u64 = 32;
+
+/// A subspace specification of a Boolean function `f`: on every input in a box (one
+/// `[low, high]` interval per argument), the output of `f` is in the output interval.
+///
+/// All bounds are symbolic `Bool` terms (e.g., the atoms of a space), so the box and the output
+/// interval may depend on the model. An interval with `low > high` is empty. If an argument
+/// interval is empty, the box contains no input and the specification holds for every function
+/// (its variants can still constrain the function, see [`MonotoneFnSpec`]). If the output
+/// interval is empty and the box is not, no function satisfies the specification.
+///
+/// **Boolean only:** the function, its arguments, and all bounds are `Bool`, so an interval is
+/// `0` (`[0, 0]`), `1` (`[1, 1]`), `*` (`[0, 1]`), or empty in a given model (a non-empty box is
+/// then a cube of the input space). Functions with `Int` arguments or output are not supported (see
+/// `FunctionData::add_specification`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FnSpec {
+    /// The `(low, high)` bounds of each argument.
+    args: Vec<(Bool, Bool)>,
+    /// The `(low, high)` bounds of the output.
+    out: (Bool, Bool),
+}
+
+impl FnSpec {
+    pub fn new(args: Vec<(Bool, Bool)>, out: (Bool, Bool)) -> Self {
+        FnSpec { args, out }
+    }
+
+    /// The number of arguments of the specified function.
+    pub fn arity(&self) -> usize {
+        self.args.len()
+    }
+
+    /// The `(low, high)` bounds of each argument.
+    pub fn arguments(&self) -> &[(Bool, Bool)] {
+        &self.args
+    }
+
+    /// The `(low, high)` bounds of the output.
+    pub fn output(&self) -> &(Bool, Bool) {
+        &self.out
+    }
+
+    /// The `up` variant of this specification (see [`MonotoneFnSpec`]).
+    fn up(&self, monotone_arguments: &BTreeMap<usize, Monotonicity>) -> FnSpec {
+        self.closure(monotone_arguments, true)
+    }
+
+    /// The `down` variant of this specification (see [`MonotoneFnSpec`]).
+    fn down(&self, monotone_arguments: &BTreeMap<usize, Monotonicity>) -> FnSpec {
+        self.closure(monotone_arguments, false)
+    }
+
+    /// The `up` (`upward`) or `down` variant of this specification.
+    ///
+    /// Essentially, it relaxes some of the bounds of the arguments to account for monotonicity.
+    fn closure(&self, monotone_arguments: &BTreeMap<usize, Monotonicity>, upward: bool) -> FnSpec {
+        let mut args = self.args.clone();
+        for (&arg_index, &monotonicity) in monotone_arguments {
+            let (low, high) = &mut args[arg_index];
+            // The output grows with a positive argument and falls with a negative one.
+            // Boolean only: the new bound is `1` or `0`, the end of the argument's domain.
+            if (monotonicity == Monotonicity::Positive) == upward {
+                *high = Bool::from_bool(true);
+            } else {
+                *low = Bool::from_bool(false);
+            }
+        }
+        let out = if upward {
+            (self.out.0.clone(), Bool::from_bool(true))
+        } else {
+            (Bool::from_bool(false), self.out.1.clone())
+        };
+        FnSpec { args, out }
+    }
+
+    /// Whether the output interval is the constant `[0, 1]`, so that the specification trivially
+    /// holds for every Boolean function. This is a syntactic check: symbolic bounds are never
+    /// trivial.
+    pub fn has_trivial_output_interval(&self) -> bool {
+        self.out.0.as_bool() == Some(false) && self.out.1.as_bool() == Some(true)
+    }
+
+    /// The specification lemma for one function `application`: if its arguments are in the box,
+    /// its output is in the output interval. For a function without arguments, this is only the
+    /// output condition.
+    ///
+    /// # Panics
+    ///
+    /// `application` must be an application of a Boolean function with [`Self::arity`]
+    /// arguments.
+    pub fn mk_application_lemma(&self, application: &Bool) -> Bool {
+        assert!(
+            application.is_app(),
+            "Precondition violation: Not a function application."
+        );
+        let arguments = application
+            .children()
+            .iter()
+            .map(|argument| {
+                argument
+                    .as_bool()
+                    .expect("Precondition violation: Function argument is not a `Bool`.")
+            })
+            .collect::<Vec<_>>();
+        self.mk_condition(&arguments, application)
+    }
+
+    /// The specification at one input: if `arguments` lie in the input box, `output` lies in the
+    /// output interval. For a function without arguments, this is only the output condition.
+    ///
+    /// This is internally used by [`Self::mk_application_lemma`], but `output` can be more
+    /// general: it can be an application but also an arbitrary expression (e.g., the output of a
+    /// fully specified update function applied to `arguments`).
+    ///
+    /// # Panics
+    ///
+    /// There must be [`Self::arity`] arguments.
+    pub fn mk_condition(&self, arguments: &[Bool], output: &Bool) -> Bool {
+        assert_eq!(
+            arguments.len(),
+            self.arity(),
+            "Precondition violation: Wrong number of arguments."
+        );
+
+        // "If the arguments lie in the input box, then the output is in the output interval".
+        let in_box = arguments
+            .iter()
+            .zip(&self.args)
+            .map(|(argument, bounds)| mk_in_interval(argument, bounds))
+            .collect::<Vec<_>>();
+        let in_output = mk_in_interval(output, &self.out);
+
+        // If there are no arguments, the function is constant and the output must be in the
+        // output interval regardless.
+        if in_box.is_empty() {
+            in_output
+        } else {
+            Bool::and(&in_box).implies(&in_output)
+        }
+    }
+
+    /// The consistency lemma for two specifications of one function: if their boxes intersect,
+    /// then `self.out.low <= other.out.high`.
+    ///
+    /// When working with [`MonotoneFnSpec`], this lemma is needed for the `up` variant of one
+    /// specification and the `down` variant of another.
+    ///
+    /// This is the lemma created as one formula. The instantiated trap-space extensions assert
+    /// it as [`Self::mk_consistency_assertions`] (either multiple CNF clauses or one disjunction).
+    ///
+    /// # Panics
+    ///
+    /// Both specifications must have the same arity.
+    pub fn mk_consistency_lemma(&self, other: &FnSpec) -> Bool {
+        assert_eq!(
+            self.arity(),
+            other.arity(),
+            "Precondition violation: Specifications of different arity."
+        );
+
+        // Boolean only: two intervals intersect if both contain `0` or both contain `1`.
+        let boxes_intersect = self
+            .args
+            .iter()
+            .zip(&other.args)
+            .map(|((low, high), (other_low, other_high))| {
+                Bool::or(&[
+                    Bool::and(&[low.not(), other_low.not()]),
+                    Bool::and(&[high, other_high]),
+                ])
+            })
+            .collect::<Vec<_>>();
+        let outputs_consistent = self.out.0.implies(&other.out.1);
+
+        // If there are no arguments, the function is constant and the output must be consistent
+        // regardless.
+        if boxes_intersect.is_empty() {
+            outputs_consistent
+        } else {
+            Bool::and(&boxes_intersect).implies(&outputs_consistent)
+        }
+    }
+
+    /// Create the consistency lemma ([`Self::mk_consistency_lemma`]) as a list of assertions whose
+    /// conjunction is equivalent to it, with constant bounds simplified away. Empty if the lemma
+    /// trivially holds.
+    ///
+    /// - If the lemma's CNF has at most `cnf_expansion_cutoff` clauses (up to `2^arity`), these
+    ///   clauses are returned as multiple assertions.
+    /// - Otherwise, one disjunction of size linear in the arity is returned. It is only equivalent
+    ///   if every argument interval is non-empty (`low <= high`). A cutoff of `0` always gives
+    ///   this.
+    ///
+    /// **Boolean only:** both forms rely on two-valued intervals.
+    ///
+    /// # Panics
+    ///
+    /// Both specifications must have the same arity.
+    pub fn mk_consistency_assertions(
+        &self,
+        other: &FnSpec,
+        cnf_expansion_cutoff: u64,
+    ) -> Vec<Bool> {
+        assert_eq!(
+            self.arity(),
+            other.arity(),
+            "Precondition violation: Specifications of different arity."
+        );
+
+        // The lemma says "either the intervals of some argument do not intersect, or
+        // `self.out.low <= other.out.high`" (for an `up` and a `down` variant: the output
+        // intervals intersect). Formally `!I_1 | ... | !I_n | C`, where `I_i` says that the
+        // intervals of argument `i` intersect, and `C` is `!self.out.low | other.out.high`.
+        // - CNF: `!I_i` is `(low_i | other_low_i) & (!high_i | !other_high_i)`; each clause takes
+        //   one of these two parts (*branches*) per argument.
+        // - Single disjunction (non-empty intervals only): `!I_i` is
+        //   `(low_i & !other_high_i) | (other_low_i & !high_i)`.
+
+        // The output part `C`.
+        let Some(output) = mk_clause([fold_not(&self.out.0), other.out.1.clone()]) else {
+            return Vec::new();
+        };
+
+        // Per argument, the branches of `!I_i` that are not constant `true`.
+        let mut branches = Vec::new();
+        let mut clause_count = 1u64;
+        for ((low, high), (other_low, other_high)) in self.args.iter().zip(&other.args) {
+            let argument_branches = [
+                mk_clause([low.clone(), other_low.clone()]),
+                mk_clause([fold_not(high), fold_not(other_high)]),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+            if argument_branches.is_empty() {
+                // `!I_i` is `true`: the intervals never intersect, so the lemma holds.
+                return Vec::new();
+            }
+            if argument_branches.iter().any(Vec::is_empty) {
+                // `!I_i` is `false`: the intervals always intersect, so the argument adds
+                // nothing to the clauses.
+                continue;
+            }
+            clause_count = clause_count.saturating_mul(argument_branches.len() as u64);
+            branches.push(argument_branches);
+        }
+
+        if clause_count <= cnf_expansion_cutoff {
+            // One clause per combination of branches.
+            let mut clauses = vec![output];
+            for argument_branches in &branches {
+                clauses = clauses
+                    .iter()
+                    .flat_map(|clause| {
+                        argument_branches.iter().map(move |branch| {
+                            let mut clause = clause.clone();
+                            clause.extend(branch.iter().cloned());
+                            clause
+                        })
+                    })
+                    .collect();
+            }
+            clauses
+                .into_iter()
+                .filter(|clause| !is_tautology(clause))
+                .map(|clause| Bool::or(&clause))
+                .collect()
+        } else {
+            // A single disjunction with the per-argument "disjoint" conditions.
+            let mut disjuncts = output;
+            for ((low, high), (other_low, other_high)) in self.args.iter().zip(&other.args) {
+                for (lower, upper) in [(low, other_high), (other_low, high)] {
+                    match mk_conjunction([lower.clone(), fold_not(upper)]) {
+                        Conjunction::False => {}
+                        Conjunction::True => return Vec::new(),
+                        Conjunction::Formula(formula) => disjuncts.push(formula),
+                    }
+                }
+            }
+            vec![Bool::or(&disjuncts)]
+        }
+    }
+
+    /// The whole specification as one formula about `function`:
+    /// `forall x: x in in_box -> function(x) in out_interval` (see [`Self::mk_quantified_with`]).
+    ///
+    /// # Panics
+    ///
+    /// `function` must be a Boolean function with [`Self::arity`] arguments.
+    pub fn mk_quantified(&self, function: &FuncDecl) -> Bool {
+        self.mk_quantified_with(|arguments| {
+            function
+                .apply(&arguments.iter().dyn_vec())
+                .as_bool()
+                .expect("Precondition violation: Function output is not a `Bool`.")
+        })
+    }
+
+    /// The whole specification as one formula, with the output given as an expression of the
+    /// arguments: `forall x: x in in_box -> output(x) in out_interval`, where `x` are fresh
+    /// atoms bound by the quantifier. For example, `output` can apply an uninterpreted function
+    /// ([`Self::mk_quantified`]) or inline the expression of a known one. For a function without
+    /// arguments, there is no quantifier, only the output condition.
+    pub fn mk_quantified_with(&self, output: impl FnOnce(&[Bool]) -> Bool) -> Bool {
+        // Fresh constants cannot clash with the symbols in the bounds.
+        let arguments = (0..self.arity())
+            .map(|_| Bool::fresh_const(SPEC_INPUT_PREFIX))
+            .collect::<Vec<_>>();
+        let output = output(&arguments);
+        let condition = self.mk_condition(&arguments, &output);
+
+        // If there are no arguments, the function is constant and the output must be in the
+        // output interval regardless. Otherwise, quantify over the fresh arguments.
+        if arguments.is_empty() {
+            condition
+        } else {
+            forall_const(&arguments.iter().dyn_vec(), &[], &condition)
+        }
+    }
+
+    /// The `(low, high)` values of the argument bounds in `model` (with model completion).
+    pub fn eval_arguments(&self, model: &Model) -> Vec<(bool, bool)> {
+        self.args
+            .iter()
+            .map(|(low, high)| (model_eval_bool(low, model), model_eval_bool(high, model)))
+            .collect()
+    }
+
+    /// The `(low, high)` values of the output bounds in `model` (with model completion).
+    pub fn eval_output(&self, model: &Model) -> (bool, bool) {
+        (
+            model_eval_bool(&self.out.0, model),
+            model_eval_bool(&self.out.1, model),
+        )
+    }
+}
+
+/// A subspace specification for a function, with two precomputed variants that
+/// account for the monotonicity of its arguments. This is a helper struct that is
+/// precomputed once and then used many times to build lemmas.
+///
+/// - `up`: the lower bound on the output, over the upward closure of the box. A positive
+///   argument gets the upper bound `1`, a negative one the lower bound `0`, the other arguments
+///   are unchanged, and the output is `[out.low, 1]`.
+/// - `down`: the upper bound on the output, over the downward closure of the box (the mirror: a
+///   positive argument gets the lower bound `0`, a negative one the upper bound `1`, and the
+///   output is `[0, out.high]`).
+///
+/// The two variants together always imply the original specification. The original implies
+/// both for every function that is monotone in the given arguments, **if its box is not
+/// empty**. Without monotone arguments, the variants only split the output bounds.
+///
+/// **Boolean only:** the constants `0` and `1` in the variants are the ends of a Boolean domain.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct MonotoneFnSpec {
+    original: FnSpec,
+    up: FnSpec,
+    down: FnSpec,
+}
+
+impl MonotoneFnSpec {
+    /// # Panics
+    ///
+    /// The indices in `monotone_arguments` must be valid arguments of `original`.
+    pub fn new(original: FnSpec, monotone_arguments: &BTreeMap<usize, Monotonicity>) -> Self {
+        MonotoneFnSpec {
+            up: original.up(monotone_arguments),
+            down: original.down(monotone_arguments),
+            original,
+        }
+    }
+
+    pub fn original(&self) -> &FnSpec {
+        &self.original
+    }
+
+    pub fn up(&self) -> &FnSpec {
+        &self.up
+    }
+
+    pub fn down(&self) -> &FnSpec {
+        &self.down
+    }
+}
+
+/// The literals of a clause without the constant `false` ones, or `None` if one of them is the
+/// constant `true` (the clause is then a tautology).
+fn mk_clause(literals: impl IntoIterator<Item = Bool>) -> Option<Vec<Bool>> {
+    let mut clause = Vec::new();
+    for literal in literals {
+        match literal.as_bool() {
+            Some(true) => return None,
+            Some(false) => {}
+            None => clause.push(literal),
+        }
+    }
+    Some(clause)
+}
+
+/// A conjunction of literals with the constant ones folded.
+enum Conjunction {
+    True,
+    False,
+    Formula(Bool),
+}
+
+/// The conjunction of `literals`, without the constant `true` ones.
+fn mk_conjunction(literals: impl IntoIterator<Item = Bool>) -> Conjunction {
+    let mut conjunction = Vec::new();
+    for literal in literals {
+        match literal.as_bool() {
+            Some(false) => return Conjunction::False,
+            Some(true) => {}
+            None => conjunction.push(literal),
+        }
+    }
+    match conjunction.len() {
+        0 => Conjunction::True,
+        1 => Conjunction::Formula(conjunction.pop().expect("One literal.")),
+        _ => Conjunction::Formula(Bool::and(&conjunction)),
+    }
+}
+
+/// Whether a clause contains a literal and its negation.
+fn is_tautology(clause: &[Bool]) -> bool {
+    clause.iter().any(|literal| clause.contains(&literal.not()))
+}
+
+/// The formula `low <= value <= high`.
+fn mk_in_interval(value: &Bool, (low, high): &(Bool, Bool)) -> Bool {
+    Bool::and(&[low.implies(value), value.implies(high)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FnSpec, MonotoneFnSpec};
+    use crate::smt_solver::utils::Monotonicity;
+    use std::collections::BTreeMap;
+    use z3::ast::{Ast, Bool};
+    use z3::{FuncDecl, SatResult, Solver, Sort};
+
+    fn tt() -> Bool {
+        Bool::from_bool(true)
+    }
+
+    fn ff() -> Bool {
+        Bool::from_bool(false)
+    }
+
+    /// A Boolean function `f` with `arity` arguments.
+    fn mk_f(arity: usize) -> FuncDecl {
+        let bool_sort = Sort::bool();
+        FuncDecl::new("f", &vec![&bool_sort; arity], &bool_sort)
+    }
+
+    /// The application of `function` to constant arguments.
+    fn apply(function: &FuncDecl, args: &[bool]) -> Bool {
+        let args = Vec::from_iter(args.iter().map(|it| Bool::from_bool(*it)));
+        let args = Vec::from_iter(args.iter().map(|it| it as &dyn Ast));
+        function.apply(&args).as_bool().unwrap()
+    }
+
+    fn is_sat(assertions: &[Bool]) -> bool {
+        let solver = Solver::new();
+        for assertion in assertions {
+            solver.assert(assertion);
+        }
+        let result = solver.check();
+        assert_ne!(result, SatResult::Unknown);
+        result == SatResult::Sat
+    }
+
+    #[test]
+    fn variants_replace_the_bounds_of_monotone_arguments() {
+        let bound = |name: &str| Bool::new_const(name);
+        let spec = FnSpec::new(
+            vec![
+                (bound("l0"), bound("h0")),
+                (bound("l1"), bound("h1")),
+                (bound("l2"), bound("h2")),
+            ],
+            (bound("ol"), bound("oh")),
+        );
+        // Positive in the first argument, negative in the second, the third is not monotone.
+        let monotone = BTreeMap::from([(0, Monotonicity::Positive), (1, Monotonicity::Negative)]);
+        let spec = MonotoneFnSpec::new(spec, &monotone);
+
+        let up = FnSpec::new(
+            vec![
+                (bound("l0"), tt()),
+                (ff(), bound("h1")),
+                (bound("l2"), bound("h2")),
+            ],
+            (bound("ol"), tt()),
+        );
+        let down = FnSpec::new(
+            vec![
+                (ff(), bound("h0")),
+                (bound("l1"), tt()),
+                (bound("l2"), bound("h2")),
+            ],
+            (ff(), bound("oh")),
+        );
+        assert_eq!(*spec.up(), up);
+        assert_eq!(*spec.down(), down);
+    }
+
+    #[test]
+    fn application_lemma_constrains_only_applications_in_the_box() {
+        let f = mk_f(2);
+        // The box `1*` with the output `1`.
+        let spec = FnSpec::new(vec![(tt(), tt()), (ff(), tt())], (tt(), tt()));
+
+        // `f(1, 0)` is in the box, so it cannot be `0`.
+        let inside = apply(&f, &[true, false]);
+        assert!(!is_sat(&[spec.mk_application_lemma(&inside), inside.not()]));
+        // `f(0, 0)` is outside the box, so it can be `0`.
+        let outside = apply(&f, &[false, false]);
+        assert!(is_sat(&[
+            spec.mk_application_lemma(&outside),
+            outside.not()
+        ]));
+
+        // The quantified formula says the same about every application.
+        let formula = spec.mk_quantified(&f);
+        assert!(!is_sat(&[formula.clone(), inside.not()]));
+        assert!(is_sat(&[formula, outside.not()]));
+
+        // An empty box (the first argument has `low > high`) constrains nothing.
+        let empty = FnSpec::new(vec![(tt(), ff()), (ff(), tt())], (tt(), tt()));
+        assert!(is_sat(&[empty.mk_application_lemma(&inside), inside.not()]));
+    }
+
+    #[test]
+    fn consistency_lemma_constrains_only_intersecting_boxes() {
+        // `f >= 1` on the box `1*`.
+        let lower = FnSpec::new(vec![(tt(), tt()), (ff(), tt())], (tt(), tt()));
+
+        // `f <= 0` on the box `*0`, which intersects `1*` (in `10`).
+        let upper = FnSpec::new(vec![(ff(), tt()), (ff(), ff())], (ff(), ff()));
+        assert!(!is_sat(&[lower.mk_consistency_lemma(&upper)]));
+        // `f <= 0` on the box `0*`, which is disjoint from `1*`.
+        let upper = FnSpec::new(vec![(ff(), ff()), (ff(), tt())], (ff(), ff()));
+        assert!(is_sat(&[lower.mk_consistency_lemma(&upper)]));
+    }
+
+    #[test]
+    fn consistency_assertions_are_equivalent_to_the_lemma() {
+        let bound = |name: &str| Bool::new_const(name);
+        let [x0, y0, x1, y1, u0, v0, p, q] =
+            ["x0", "y0", "x1", "y1", "u0", "v0", "p", "q"].map(bound);
+        // Argument 0 is symbolic in both (two CNF branches), argument 1 only in the first (`1` in
+        // the second, so one branch), argument 2 is `*` in both (always intersects, no branch).
+        let first = FnSpec::new(
+            vec![
+                (x0.clone(), y0.clone()),
+                (x1.clone(), y1.clone()),
+                (ff(), tt()),
+            ],
+            (p, tt()),
+        );
+        let second = FnSpec::new(
+            vec![(u0.clone(), v0.clone()), (tt(), tt()), (ff(), tt())],
+            (ff(), q),
+        );
+        let lemma = first.mk_consistency_lemma(&second);
+        // The single-disjunction form needs non-empty argument intervals.
+        let non_empty = [x0.implies(&y0), x1.implies(&y1), u0.implies(&v0)];
+
+        for (cutoff, count) in [(32, 2), (0, 1)] {
+            let assertions = first.mk_consistency_assertions(&second, cutoff);
+            assert_eq!(assertions.len(), count, "cutoff {cutoff}");
+            let differs = lemma.iff(Bool::and(&assertions)).not();
+            let mut query = non_empty.to_vec();
+            query.push(differs);
+            assert!(!is_sat(&query), "cutoff {cutoff}");
+        }
+
+        // Constant intervals `0` and `1` never intersect: the lemma holds and needs no assertions.
+        let zero = FnSpec::new(vec![(ff(), ff())], (tt(), tt()));
+        let one = FnSpec::new(vec![(tt(), tt())], (ff(), ff()));
+        for cutoff in [32, 0] {
+            assert!(zero.mk_consistency_assertions(&one, cutoff).is_empty());
+        }
+    }
+
+    #[test]
+    fn function_without_arguments() {
+        let f = mk_f(0);
+        let application = apply(&f, &[]);
+        let one = FnSpec::new(vec![], (tt(), tt()));
+        let zero = FnSpec::new(vec![], (ff(), ff()));
+
+        // Both lemmas are only the output condition `f = 1`.
+        assert!(!is_sat(&[
+            one.mk_application_lemma(&application),
+            application.not()
+        ]));
+        assert!(!is_sat(&[one.mk_quantified(&f), application.not()]));
+
+        // `f >= 1` contradicts `f <= 0`, but `f >= 0` does not contradict `f <= 1`.
+        assert!(!is_sat(&[one.mk_consistency_lemma(&zero)]));
+        assert!(is_sat(&[zero.mk_consistency_lemma(&one)]));
+    }
+}

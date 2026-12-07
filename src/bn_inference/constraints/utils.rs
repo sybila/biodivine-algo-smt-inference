@@ -1,8 +1,9 @@
-use crate::bn_inference::InferenceProblem;
 use crate::bn_inference::inference_problem::VariableData;
+use crate::bn_inference::{Encoder, InferenceProblem, Space};
 use anyhow::anyhow;
 use biodivine_lib_param_bn::{ModelAnnotation, VariableId};
 use std::collections::{BTreeMap, HashMap};
+use z3::ast::Bool;
 
 pub struct ConstraintStrings();
 
@@ -20,6 +21,11 @@ impl ConstraintStrings {
     pub const VARIABLE: &str = "variable";
     pub const REGULATION: &str = "regulation";
     pub const ALL_FIXED_POINTS: &str = "all_fixed_points";
+    pub const FIX: &str = "fix";
+    pub const TRAP: &str = "trap";
+    pub const SPACE: &str = "space";
+    pub const TRAP_SPACE: &str = "trap_space";
+    pub const IN: &str = "in";
     pub const WHEN: &str = "when";
     pub const THEN: &str = "then";
 
@@ -38,11 +44,52 @@ pub fn sorted_map(
     BTreeMap::from_iter(annotations.iter())
 }
 
+/// Check that `state` is a declared state that can be named directly. The bound states of a space
+/// (`<space>__low` / `<space>__high`) are internal; its variables are `#<space>/<variable>`.
 pub fn check_state_exists(problem: &InferenceProblem, state: &str) -> Result<(), anyhow::Error> {
     if !problem.has_state(state) {
         anyhow::bail!("State `{state}` not found.");
     }
+    if problem.is_space_bound(state) {
+        anyhow::bail!(
+            "State `{state}` is an internal bound of a space and cannot be named; use `#<space>/<variable>` instead."
+        );
+    }
     Ok(())
+}
+
+/// The `(low, high)` bound atoms of `variable` in `space`. **Boolean only:** space atoms are
+/// `Bool`.
+///
+/// # Panics
+///
+/// The space must exist (checked by validation).
+pub(crate) fn space_bounds(
+    encoder: &dyn Encoder,
+    space: &str,
+    variable: VariableId,
+) -> (Bool, Bool) {
+    let space = encoder
+        .problem()
+        .get_space(space)
+        .expect("Correctness violation: Space does not exist.");
+    let bound = |state: &str| {
+        encoder
+            .state_atom(state, variable)
+            .as_bool()
+            .expect("Correctness violation: Space atoms must be `Bool`.")
+            .clone()
+    };
+    (bound(space.low()), bound(space.high()))
+}
+
+pub fn check_space_exists<'a>(
+    problem: &'a InferenceProblem,
+    space: &str,
+) -> Result<&'a Space, anyhow::Error> {
+    problem
+        .get_space(space)
+        .ok_or_else(|| anyhow!("Space `{space}` not found."))
 }
 
 pub fn check_perturbation_exists(

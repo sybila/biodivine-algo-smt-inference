@@ -1,0 +1,42 @@
+# Trap spaces under candidate (`may`) perturbations. `a -> b` and `b -> a` are monotone and
+# essential with one regulator each, so `f_a = b` and `f_b = a`. Each trap space forces its
+# candidate perturbation one way:
+# - `ts_on` (`a = 1`, `b = *`) needs the candidate perturbation of `b -> a` to 1: otherwise
+#   `b = 0` turns `a` off.
+# - `ts_off` (`a = 1`, `b = 1`) is a trap space of the wild type, but not with `b -> a` fixed to 0,
+#   so that candidate perturbation must stay off.
+# - `ts_ko` (`a = 0`, `b = *`) needs the candidate knockout of `a`: otherwise `b = 1` turns `a` on.
+# - `ts_oe` (`a = 0`, `b = 0`) is a trap space of the wild type, but not with `a` over-expressed,
+#   so the candidate over-expression must stay off.
+
+a -> b
+b -> a
+
+#! perturbation : declare : on
+#! perturbation : declare : off
+#! perturbation : declare : ko
+#! perturbation : declare : oe
+#! perturbation : on : may : regulation : b : a : 1
+#! perturbation : off : may : regulation : b : a : 0
+#! perturbation : ko : may : variable : a : 0
+#! perturbation : oe : may : variable : a : 1
+
+#! space : declare : ts_on
+#! comparison : equal : `#ts_on/a` : 1 :
+#! comparison : equal : `#ts_on/b` : `*` :
+#! perturbed : on : space : trap_space : ts_on :
+
+#! space : declare : ts_off
+#! comparison : equal : `#ts_off/a` : 1 :
+#! comparison : equal : `#ts_off/b` : 1 :
+#! perturbed : off : space : trap_space : ts_off :
+
+#! space : declare : ts_ko
+#! comparison : equal : `#ts_ko/a` : 0 :
+#! comparison : equal : `#ts_ko/b` : `*` :
+#! perturbed : ko : space : trap_space : ts_ko :
+
+#! space : declare : ts_oe
+#! comparison : equal : `#ts_oe/a` : 0 :
+#! comparison : equal : `#ts_oe/b` : 0 :
+#! perturbed : oe : space : trap_space : ts_oe :

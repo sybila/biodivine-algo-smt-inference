@@ -1,14 +1,18 @@
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::{InferenceProblem, PerturbationEntry, PerturbedElement};
 use crate::smt_solver::utils::TypedAst;
-use crate::smt_solver::{DynSolverExtension, FunctionDataRegistry};
+use crate::smt_solver::{DynSolverExtension, FnSpec, FunctionDataRegistry};
 use biodivine_lib_param_bn::VariableId;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use z3::ast::Bool;
 
+/// Implementation of [`ProblemEncoder`] responsible for biasing the solver towards `*` in spaces.
+mod bias_subspaces_to_any;
 /// Implementation of [`FreshStatesEncoder`].
 mod fresh_states_encoder;
+/// Implementation of [`ProblemEncoder`] responsible for inlining values fixed by observations.
+mod observation_propagation;
 /// Implementation of [`PerturbationEncoder`].
 mod perturbation_encoder;
 /// Implementation of [`ProblemEncoder`] responsible for decoding inferred SMT models.
@@ -24,26 +28,57 @@ pub(crate) use sidecar::SidecarQuery;
 /// Encoding methods constraints use while building assertions.
 ///
 /// [`ProblemEncoder`] implements the unperturbed ("wild type") encoding. A proxy implementor
-/// can change the encoding. For example, [`PerturbationEncoder`] does this for a permanent
-/// perturbation: perturbed variables evaluate to a constant. [`FreshStatesEncoder`] adds
-/// symbolic states over fresh atoms on top of any encoder.
+/// can change the encoding. For example, [`PerturbationEncoder`] applies a perturbation to the
+/// update function calls and specifications. [`FreshStatesEncoder`] adds symbolic states over
+/// fresh atoms on top of any encoder.
 pub trait Encoder {
     /// The [`InferenceProblem`] being encoded.
     fn problem(&self) -> &InferenceProblem;
 
     /// Atom for `variable` in a symbolic `state`.
     ///
-    /// Usually a free constant. Observation propagation can replace it with a numeral.
+    /// Usually a free constant. Observation propagation can replace it with a numeral, or an
+    /// equivalent expression. For example, the `high` bound of a variable in space can be
+    /// replaced with its `low` bound if they should be equal.
     fn state_atom(&self, state: &str, variable: VariableId) -> &TypedAst;
 
     /// Metadata for the update function of `variable`.
     fn update_function(&self, variable: VariableId) -> &UpdateFunctionDefinition;
 
-    /// Expression for the update function of `variable` applied to `args`.
-    ///
-    /// This follows that variable's update, and an implementor may replace it. A
-    /// [`PerturbationEncoder`] returns a constant for each perturbed variable.
+    /// Expression for the update function of `variable` applied to `args`, in this encoding:
+    /// for example, an application of the uninterpreted function or the inlined update
+    /// expression, possibly with perturbed arguments or a replaced output (see the implementors).
     fn mk_update_function_call(&self, variable: VariableId, args: &[TypedAst]) -> TypedAst;
+
+    /// How the specification `spec` of the update function of `variable` applies in this
+    /// encoding (the counterpart of [`Self::mk_update_function_call`]): a specification for a
+    /// solver extension and / or a formula without function symbols, which together hold
+    /// exactly if `spec` holds in this encoding. Assumes a non-empty specification subspace.
+    ///
+    /// For example:
+    /// - a specification of a wild-type uninterpreted function stays as is;
+    /// - a fully specified wild-type function gives a formula;
+    /// - a perturbation can change the bounds or replace the specification (see the
+    ///   implementors).
+    ///
+    /// # Panics
+    ///
+    /// Bounds must be `Bool`.
+    fn encode_update_function_spec(&self, variable: VariableId, spec: FnSpec)
+    -> UpdateFunctionSpec;
+}
+
+/// How a specification of an update function applies in an encoding (see
+/// [`Encoder::encode_update_function_spec`]): a specification left for a solver extension, a
+/// formula without function symbols asserted directly, or both (e.g., used for a candidate
+/// output perturbation). Together, they hold exactly if the original specification holds.
+#[derive(Clone, Debug)]
+pub struct UpdateFunctionSpec {
+    /// A specification of the uninterpreted update function, to be enforced by a solver
+    /// extension.
+    pub specification: Option<FnSpec>,
+    /// A formula without function symbols, asserted directly to the solver.
+    pub formula: Option<Bool>,
 }
 
 /// Result of [`ProblemEncoder::check_sidecars`].
@@ -74,8 +109,8 @@ pub struct ProblemEncoder {
     pub problem: InferenceProblem,
     /// Update function definitions of model variables.
     update_functions: BTreeMap<VariableId, UpdateFunctionDefinition>,
-    /// Domains and monotone arguments of the uninterpreted update functions, shared with the
-    /// extensions. Complete after [`Self::prepare`].
+    /// Domains, monotone arguments, and specifications of the uninterpreted update functions,
+    /// shared with the extensions. Complete after [`Self::prepare`].
     ///
     /// This aggregates information that is needed to set up the SMT solver extensions as well as
     /// for the decoding of the model.
@@ -120,7 +155,8 @@ pub(crate) struct PerturbationSymbol {
 ///
 /// A candidate perturbation entry becomes `ite(selector, value, wild-type update)`, where the
 /// selector is a Boolean constant also owned by the [`ProblemEncoder`]. Symbolic states are shared
-/// with the wild type, so the perturbation only changes calls to an update function.
+/// with the wild type, so the perturbation only changes calls to an update function and
+/// specifications of update functions (see `encode_update_function_spec`).
 ///
 /// A perturbed regulation `r -> t` replaces the `r` argument of every `f_t` call with the
 /// value (or `ite(selector, value, argument)` for a candidate) before the call is built. Other

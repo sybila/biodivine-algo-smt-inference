@@ -1,0 +1,22 @@
+# 3-variable PSBN with fully specified update functions and two trap spaces
+# that cannot both be satisfied (ts_2 requires z=0 when y=1, but `$z: y` forces z=1).
+
+x ->? x
+x ->? y
+y ->? z
+
+$x: x
+$y: x
+$z: y
+
+#! space : declare : ts_1
+#! comparison : equal : `#ts_1/x` : 0 :
+#! comparison : equal : `#ts_1/y` : 0 :
+#! comparison : equal : `#ts_1/z` : 0 :
+#! space : trap_space : ts_1 :
+
+#! space : declare : ts_2
+#! comparison : equal : `#ts_2/x` : 1 :
+#! comparison : equal : `#ts_2/y` : 1 :
+#! comparison : equal : `#ts_2/z` : 0 :
+#! space : trap_space : ts_2 :

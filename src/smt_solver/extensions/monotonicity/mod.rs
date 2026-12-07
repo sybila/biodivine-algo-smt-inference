@@ -18,13 +18,6 @@ pub use quantified_individual_monotonicity::QuantifiedIndividualMonotonicity;
 
 pub use crate::smt_solver::utils::Monotonicity;
 
-/// Z3 prints `WARNING: optimization with quantified constraints is not supported`
-/// when `z3::Optimize` sees a quantified formula. The quantified monotonicity
-/// encodings use quantifiers on purpose; the previous solver silenced the same warning.
-pub(super) fn silence_quantified_optimization_warning() {
-    z3::set_global_param("warning", "false");
-}
-
 /// Marker trait of the solver extensions that enforce the monotone arguments of a
 /// [`FunctionDataRegistry`] (one implementation per [`MonotonicityEncoding`]).
 pub trait MonotonicityExtension: SolverExtension {}

@@ -56,10 +56,7 @@ if [[ -z "$TIME_BIN" ]] || ! "$TIME_BIN" -p true >/dev/null 2>&1; then
     exit 1
 fi
 
-command -v cargo >/dev/null || {
-    echo "Missing Cargo (not needed with --binary PATH)." >&2
-    exit 1
-}
+command -v cargo >/dev/null || echo "Warning: missing Cargo; pass --binary PATH to run_benchmarks.py." >&2
 
 [[ -f "$REPO_ROOT/Cargo.toml" ]] || {
     echo "No Cargo.toml at $REPO_ROOT." >&2

@@ -1,9 +1,11 @@
-use super::{AstType, IntAtom, IntFunction, TypedAst};
+//! Syntactic extraction of uninterpreted function applications from formulas.
+
+use super::AstType;
 use anyhow::anyhow;
 use linked_hash_set::LinkedHashSet;
 use std::collections::{BTreeMap, HashSet};
 use z3::ast::{Ast, Bool, Dynamic, Int};
-use z3::{DeclKind, FuncDecl, Model};
+use z3::{DeclKind, FuncDecl};
 
 /// Extract all uninterpreted function applications within unquantified formulas (any
 /// usage inside quantifiers is ignored). The expression
@@ -83,43 +85,6 @@ pub fn extract_function_type_signature(
     Ok((args, out))
 }
 
-/// The value of the Boolean `formula` in `model` (with model completion).
-///
-/// # Panics
-///
-/// Fails if `formula` does not evaluate to a Boolean constant (it is from another context).
-pub fn model_eval_bool(formula: &Bool, model: &Model) -> bool {
-    model
-        .eval(formula, true)
-        .and_then(|it| it.as_bool())
-        .expect("Correctness violation: Formula does not evaluate to a Boolean.")
-}
-
-/// Assume the given expression is a function application with `Int`/`Bool` arguments.
-/// Evaluate the arguments of this function application and the function itself.
-///
-/// # Panics
-///
-/// Fails if the arguments of the expression are not correctly typed or if they do not
-/// evaluate to constant values.
-pub fn model_eval_int_function(expr: &TypedAst, model: &Model) -> (Vec<u32>, u32) {
-    let args = expr
-        .typed_children()
-        .expect("Precondition violation: Invalid child expressions.")
-        .iter()
-        .map(|child| {
-            child
-                .eval_as_constant(model)
-                .expect("Precondition violation: Argument AST does not evaluate to a constant.")
-        })
-        .collect::<Vec<_>>();
-
-    let output = expr
-        .eval_as_constant(model)
-        .expect("Precondition violation: AST does not evaluate to a constant.");
-    (args, output)
-}
-
 /// Unique applications of selected uninterpreted functions, grouped by function name
 /// (functions are identified by name, as in [`extract_specific_function_applications`]).
 ///
@@ -138,7 +103,7 @@ pub type FunctionApplications = BTreeMap<String, LinkedHashSet<Dynamic>>;
 // TODO: A syntactic occurrence is not always a point the decoded model depends on.
 //       Dead `ite` branches of candidate perturbations, otherwise unconstrained state or
 //       perturbation atoms, unsatisfied soft constraints, and extension lemmas/bounds can
-//       mention `f` without pinning it, so [`decode_point_function`] can print an arbitrary
+//       mention `f` without pinning it, so [`decode_function`] can print an arbitrary
 //       completion. A relevance filter needs the model, so it belongs between collecting and
 //       decoding, not here. Substituting the candidate perturbation selectors and simplifying
 //       would help for explicit `ite`s, but is not a general relevance test. See also the note
@@ -149,50 +114,6 @@ pub fn collect_function_applications(formula: &Bool, applications: &mut Function
             collected.insert_if_absent(application);
         }
     }
-}
-
-/// Decode uninterpreted function from the points given by its `applications` in `model`:
-/// each application becomes the point `args = values -> output`.
-///
-/// The result is not post-processed: no monotonicity extension (see
-/// [`IntFunction::relax_monotone_arguments`]), no argument clamping, and no removal of the
-/// default output level.
-///
-/// # Errors
-///
-/// Fails if `declaration` or one of the applications is not an `Int`/`Bool` function.
-///
-/// # Panics
-///
-/// The applications must be applications of `declaration`, and their arguments must
-/// evaluate to constants in `model`.
-pub fn decode_point_function<'a>(
-    declaration: &FuncDecl,
-    applications: impl IntoIterator<Item = &'a Dynamic>,
-    model: &Model,
-) -> Result<IntFunction, anyhow::Error> {
-    let mut function = IntFunction {
-        signature: extract_function_type_signature(declaration)?,
-        terms: BTreeMap::new(),
-    };
-
-    for application in applications {
-        debug_assert_eq!(
-            application.decl().name(),
-            declaration.name(),
-            "Precondition violation: Application of another function."
-        );
-        let application = TypedAst::try_from(application.clone())?;
-        let (args, output) = model_eval_int_function(&application, model);
-        let args = args
-            .into_iter()
-            .enumerate()
-            .map(|(i, val)| IntAtom::eq(i, val))
-            .collect::<Vec<_>>();
-        function.terms.entry(output).or_default().push(args);
-    }
-    function.remove_duplicates();
-    Ok(function)
 }
 
 #[cfg(test)]

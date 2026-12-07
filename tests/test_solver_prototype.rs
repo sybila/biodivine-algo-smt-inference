@@ -328,3 +328,114 @@ fn run_inference_all_fixed_points_soft() {
         .failure()
         .stderr(contains("FORBIDDEN"));
 }
+
+// Trap spaces: the example models in `data/example_trap_space/` (see its readme), under every
+// `--solver` encoding.
+
+const TRAP_SPACE_SOLVERS: [&str; 4] = [
+    "instantiated-eager",
+    "instantiated-lazy",
+    "quantified-individual",
+    "quantified-merge",
+];
+
+/// Run `solver_prototype` on a model from `data/example_trap_space/` with every encoding and the
+/// given arguments. Check the stdout using `assert_stdout` function (e.g. to check the SAT/UNSAT
+/// status).
+fn assert_trap_space_example(
+    model: &str,
+    args: &[&str],
+    assert_stdout: impl Fn(assert_cmd::assert::Assert) -> assert_cmd::assert::Assert,
+) {
+    for solver in TRAP_SPACE_SOLVERS {
+        let assert = Command::cargo_bin("solver_prototype")
+            .unwrap()
+            .arg(format!("--solver={solver}"))
+            .args(args)
+            .arg(format!("data/example_trap_space/{model}.aeon"))
+            .assert()
+            .success();
+        assert_stdout(assert);
+    }
+}
+
+#[test]
+/// Test that some example models in `data/example_trap_space/` finish with the
+/// correct SAT/UNSAT status.
+fn run_trap_space_examples() {
+    let models = [
+        ("simple-trap", "1\n"),
+        ("two-trap-monotone", "1\n"),
+        ("legacy-json-trap", "1\n"),
+        ("update-function-on-space", "1\n"),
+        ("update-function-on-space-larger", "1\n"),
+        ("fully-spec-fp", "1\n"),
+        ("4v-trap-hierarchy", "1\n"),
+        ("3v-trap-hierarchy", "1\n"),
+        ("fully-spec-3v-trap-hierarchy", "1\n"),
+        ("fully-spec-4v-trap-hierarchy", "1\n"),
+        ("fully-spec-constraint-combination", "1\n"),
+        ("fully-spec-fp-unsat", "0\n"),
+        ("fully-spec-unsat", "0\n"),
+        ("monotone-unsat", "0\n"),
+        ("monotone-unsat2", "0\n"),
+        ("perturbed-trap", "1\n"),
+        ("perturbed-trap-candidate", "1\n"),
+        ("perturbed-trap-unsat", "0\n"),
+        ("conflicting-traps-unsat", "0\n"),
+        ("conflicting-traps-mono-unsat", "0\n"),
+    ];
+    for (model, result) in models {
+        assert_trap_space_example(model, &[], |assert| assert.stdout(ends_with(result)));
+    }
+}
+
+/// Test that the network forced by the trap spaces of `3v-trap-hierarchy` is printed:
+/// `x = x`, `y = x`, and `z = y`.
+#[test]
+fn run_trap_space_example_forced_network() {
+    // On a Boolean argument, the rule can be printed as `>= 1` or `== 1`.
+    let rule = |target: &str, regulator: &str| {
+        let header = format!("{target}({regulator}):\n    1 <- ");
+        contains(format!("{header}({regulator} >= 1)\n"))
+            .or(contains(format!("{header}({regulator} == 1)\n")))
+    };
+    assert_trap_space_example("3v-trap-hierarchy", &["--print-update-rules"], |assert| {
+        assert
+            .stdout(ends_with("1\n"))
+            .stdout(rule("x", "x"))
+            .stdout(rule("y", "x"))
+            .stdout(rule("z", "y"))
+    });
+}
+
+/// Test that the update function forced by `update-function-on-space` is printed: `v = a`.
+#[test]
+fn run_trap_space_example_update_function_on_space() {
+    assert_trap_space_example(
+        "update-function-on-space",
+        &["--print-update-rules"],
+        |assert| {
+            let header = "v(a):\n    1 <- ";
+            assert.stdout(ends_with("1\n")).stdout(
+                contains(format!("{header}(a >= 1)\n")).or(contains(format!("{header}(a == 1)\n"))),
+            )
+        },
+    );
+}
+
+#[test]
+/// With the (default) bias towards `*`, the first solution of this example has `*` for every
+/// space variable that allows it. The bias is a heuristic, so a change in Z3 or in the encoding
+/// can potentially break this test without a bug.
+fn run_trap_space_example_bias_to_any() {
+    assert_trap_space_example(
+        "two-trap-monotone",
+        &["--print-state-valuations"],
+        |assert| {
+            assert
+                .stdout(contains("ts1: a = 0, b = *, c = *\n"))
+                .stdout(contains("ts2: a = 1, b = *, c = *\n"))
+        },
+    );
+}

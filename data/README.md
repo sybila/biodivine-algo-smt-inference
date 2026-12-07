@@ -3,8 +3,9 @@ Various models and datasets for testing, benchmarking, and case studies.
 > Most sub-directories contain a more detailed readme files with additional information.
 
 #### Current testing instances:
-- `example_simple` - simple instances for testing of the new types of constraints
-- `example_weighted` - instances for testing weighted inference and priority classes
+- `example_simple` - simple instances for testing various types of constraints and inference settings
+- `example_weighted` - simple instances for testing weighted inference and priority classes
+- `example_trap_space` - simple instances for testing inference with trap-space constraints
 
 #### Benchmarks:
 - `benchmarks` - simple harness for comparing SMT inference releases and variants. Benchmark sets are registered in `benchmarks/experiments.toml`; currently only `fixed-points` is present. Setup and runner commands are in `benchmarks/README.md`.

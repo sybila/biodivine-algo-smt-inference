@@ -13,12 +13,12 @@
 //! `post_check` returned nothing), so a counterexample found by a soft property violates no hard
 //! one.
 //!
-//! Must run after lazy monotonicity (see `decode_candidate`); `ProblemEncoder::prepare` puts it
-//! last.
+//! Must run after lazy monotonicity and after the trap-space extension (see `decode_candidate`);
+//! `ProblemEncoder::prepare` puts it last.
 
 use crate::smt_solver::utils::{
-    FunctionApplications, IntFunction, TypedAst, collect_function_applications,
-    decode_point_function, extract_function_applications, model_eval_bool, specialize_formula,
+    FunctionApplications, IntFunction, TypedAst, collect_function_applications, decode_function,
+    extract_function_applications, model_eval_bool, specialize_formula,
 };
 use crate::smt_solver::{FunctionDataRegistry, QuietSegment, SolverExtension};
 use anyhow::bail;
@@ -271,7 +271,7 @@ impl AllFixedPointsCegarExtension {
                 continue;
             }
             info!(
-                "CEGAR round {}: `{}` has {} new counterexample(s).",
+                "CEGAR: round {}, `{}` has {} new fixed-point counterexample(s).",
                 self.candidates_checked,
                 property.label,
                 counterexamples.len()
@@ -330,21 +330,22 @@ impl AllFixedPointsCegarExtension {
     }
 
     /// Decode the candidate network that this extension checks: one [`IntFunction`] per
-    /// uninterpreted update function, keyed by its name. It agrees with the CLI decoder
+    /// uninterpreted update function, keyed by its name. It uses the shared decoding
+    /// ([`decode_function`]), so it agrees with the CLI decoder
     /// (`ProblemEncoder::decode_update_functions`) on every point, but skips its printing cleanup.
     ///
-    /// **Assumption: `model` is monotone at the collected points**, otherwise the relaxation
-    /// ([`IntFunction::relax_monotone_arguments`]) changes their values and known
-    /// counterexamples can be found again (see `post_check`). Lazy monotonicity only ensures
-    /// this in its own `post_check`, so this extension must run after it.
+    /// **Assumption: `model` is monotone at the collected points and satisfies the subspace
+    /// specifications** (the assumption of [`decode_function`]), otherwise the decoding differs
+    /// from the model at some point and known counterexamples can be found again (see
+    /// `post_check`). Lazy extensions only ensure this in their own `post_check`, so this
+    /// extension must run after lazy monotonicity and after the trap-space extension.
     pub fn decode_candidate(&self, model: &Model) -> anyhow::Result<BTreeMap<String, IntFunction>> {
         self.function_data
             .functions()
             .map(|data| {
                 let name = data.name();
                 let applications = &self.function_applications[name];
-                let mut function = decode_point_function(data.symbol(), applications, model)?;
-                function.relax_monotone_arguments(data.monotone_arguments());
+                let function = decode_function(data, applications, model)?;
                 Ok((name.to_string(), function))
             })
             .collect()

@@ -19,10 +19,10 @@ cast_sign_loss = "warn"
 default = ["z3-gh-release"]
 
 # Faster build, but may not work on every platform (a pre-built Z3 release must be on GitHub).
-z3-gh-release = ["z3/gh-release", "z3/num"]
+z3-gh-release = ["z3/gh-release", "z3/num", "z3/z3_4_16"]
 
 # Slower build, but more robust (will build a fresh Z3 instance every time).
-z3-vendored = ["z3/vendored", "z3/num"]
+z3-vendored = ["z3/vendored", "z3/num", "z3/z3_4_16"]
 
 [dependencies]
 macros = { path = "macros" }
@@ -30,7 +30,7 @@ biodivine-lib-param-bn = "0.7.2"
 biodivine-lib-bdd = "0.6.3"
 itertools = "0.14.0"
 #z3 = "0.19.2"
-z3 = { git = "https://github.com/sybila/z3.rs.git", rev = "3dc14105d4589c61d68f1fe6ce85b503e31ce290" }
+z3 = { git = "https://github.com/sybila/z3.rs.git", rev = "8ed65955f67cf7a82d2e142b0bd23bbc407a6e75" }
 num-rational = "0.4.2"
 num-traits = "0.2.19"
 csv = "1.4"

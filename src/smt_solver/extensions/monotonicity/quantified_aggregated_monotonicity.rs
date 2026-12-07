@@ -1,6 +1,8 @@
 use super::{Monotonicity, MonotonicityExtension};
+use crate::smt_solver::extensions::silence_quantified_optimization_warning;
 use crate::smt_solver::utils::{TypedAst, extract_function_type_signature};
 use crate::smt_solver::{FunctionData, FunctionDataRegistry, SolverExtension};
+use log::info;
 use std::rc::Rc;
 use z3::ast::{Bool, forall_const};
 
@@ -22,7 +24,7 @@ pub struct QuantifiedAggregatedMonotonicity {
 impl QuantifiedAggregatedMonotonicity {
     pub fn new(function_data: Rc<FunctionDataRegistry>) -> Self {
         // Silence the z3 warning "WARNING: optimization with quantified constraints is not supported"
-        super::silence_quantified_optimization_warning();
+        silence_quantified_optimization_warning();
 
         QuantifiedAggregatedMonotonicity {
             function_data,
@@ -98,6 +100,10 @@ impl SolverExtension for QuantifiedAggregatedMonotonicity {
                 fn_monotonicity_data,
             )?);
         }
+        info!(
+            "Monotonicity: {} quantified formula(s) asserted.",
+            formulas.len()
+        );
         Ok(formulas)
     }
 }

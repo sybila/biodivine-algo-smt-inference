@@ -7,30 +7,30 @@ This repository implements a prototype tool for inference of logic-based models 
 The current new-stack binary is `solver_prototype`. It handles both exact and weighted problems via `--soft-constraint-strategy` (default `forbidden`). The previous binaries `inference_problem_solver` (exact) and `inference_problem_solver_weighted` (optimize) still exist on the deprecated stack.
 
 To build, make sure you have the Rust toolchain installed, then run `cargo build --release --bin solver_prototype`. The resulting binary should be located in `./target/release/`.
-
 Alternatively, you can also directly run the solver using:
 ```
 cargo run --release --bin solver_prototype -- [OPTIONS] <INPUT_PATH>
 ```
 
-And the soon-to-be-deprecated binaries with:
-```
-cargo run --release --bin inference_problem_solver -- [OPTIONS] <INPUT_PATH>
-cargo run --release --bin inference_problem_solver_weighted -- [OPTIONS] <INPUT_PATH>
-```
-
 Use `--help` to list the available options. The input file is an `.aeon` model file containing desired regulations of the influence graph, with the constraint language described below.
 
-By default, `solver_prototype` prints `0`/`1` to indicate that the query is UNSAT/SAT. Z3 `UNKNOWN` is reported as an error rather than `?`. If the model is Boolean, you can print it to a file using `--output-path` (when enumerating, each solution goes to its own numbered file, e.g., `out.aeon` -> `out.1.aeon`, `out.2.aeon`, …). For Boolean and multivalued models, you can also print the update rules directly using a proprietary format with `--print-update-rules`, and state valuations with `--print-state-valuations`. `--print-perturbations` prints the value of each perturbed variable and regulation (see **Perturbations** below). The `.aeon` output and the printed update rules always describe the unperturbed network. 
+
+**Reporting and solutions export:** By default, `solver_prototype` prints `0`/`1` to indicate that the query is UNSAT/SAT. If the Z3 engine answers with `UNKNOWN`, it is reported as an error. If the model is Boolean, you can print it to a file using `--output-path` (when enumerating, each solution goes to its own numbered file, e.g., `out.aeon` -> `out.1.aeon`, `out.2.aeon`, …). For Boolean and multivalued models, you can also print the update rules directly using a proprietary format with `--print-update-rules`, and state valuations with `--print-state-valuations`. `--print-perturbations` prints the value of each perturbed variable and regulation (see *Perturbations* section below). The `.aeon` output and the printed update rules always describe the unperturbed network. 
 Each reported solution starts with a `=== Solution #n ===` header (without enumeration, only if something is printed), followed by a `--- … ---` section per print option; update rules name their arguments after the regulators.
 
-Use `--solver` to choose a monotonicity strategy: `instantiated-eager` (default), `instantiated-lazy`, `quantified-individual`, or `quantified-merge`. 
-Use `--soft-constraint-strategy` to choose how soft constraints are treated: `forbidden` (reject a problem that contains any soft constraint; default), `hard` (assert as hard), `ignored` (record but do not enforce), or `enforced` (optimize). 
-`--print-soft-constraints` prints, per priority class, the penalty of every reported solution and the number of soft constraints it violates; under `enforced`, also the penalty bounds reported by Z3's optimization (when enumerating, each solution is optimal among those not yet enumerated, so its penalty can only grow). 
-`--cegar-max-cex-per-prop-per-round` and `--print-cegar-candidates` currently concern `all_fixed_points` properties (see **All fixed points** below). 
-`--print-intermediate-results` prints incremental optimize models, each under a `=== Intermediate model #k (optimizing solution #n) ===` header (states, perturbations, and softs only; no update-rule decode or `.aeon` save). When enumerating, it applies to every solution, so the intermediate models are interleaved with the solutions.
+**Solver strategy:** Use `--solver` to choose a monotonicity strategy: `instantiated-eager` (default), `instantiated-lazy`, `quantified-individual`, or `quantified-merge`. If trap space constraints are present, they are enforced in the same way (eager or lazy instantiation, or quantified formulas).
 
-The deprecated binaries use `--solver` for the same monotonicity encodings and can print `?` for UNKNOWN. The deprecated weighted binary is single-solution only.
+**Soft constraints:** Use `--soft-constraint-strategy` to choose how soft constraints are treated: `forbidden` (reject a problem that contains any soft constraint; default), `hard` (assert as hard), `ignored` (record but do not enforce), or `enforced` (optimize). 
+`--print-soft-constraints` prints, per priority class, the penalty of every reported solution and the number of soft constraints it violates; under `enforced`, also the penalty bounds reported by Z3's optimization (when enumerating, each solution is optimal among those not yet enumerated, so its penalty can only grow). 
+
+**CEGAR:** `--cegar-max-cex-per-prop-per-round` and `--print-cegar-candidates` currently concern `all_fixed_points` properties (see *All fixed points* section below). 
+
+**Intermediate optimize solutions:** `--print-intermediate-results` prints incremental optimize models, each under a `=== Intermediate model #k (optimizing solution #n) ===` header (states, perturbations, and softs only; no update-rule decode or `.aeon` save). When enumerating, it applies to every solution, so the intermediate models are interleaved with the solutions.
+
+**Trap space optimizations:** 
+- `--bias-subspaces-to-any` (default `true`): a search heuristic that makes the solver prefer `*` for variables in trap spaces that are not directly specified. This can help reduce the number of added trap space lemmas (under instantiated strategies). It changes only which solution is found first, not which solutions exist (under `--soft-constraint-strategy enforced`, the bias is weaker).
+- When solving problem involving trap space constraints with `instantiated-lazy` strategy, `--defer-lazy-consistency-lemmas` (default `true`) only adds the consistency lemmas between the trap spaces of an update function once its other trap-space lemmas hold. 
+- When solving problem involving trap space constraints with `instantiated-eager` or `instantiated-lazy`, `--cnf-expansion-cutoff` (default `32`) asserts a consistency lemma whose CNF has at most this many clauses directly as that CNF, and a larger one as a single disjunction (`0`: always a single disjunction). 
 
 ### Input format
 
@@ -61,7 +61,7 @@ a -?? b # no constraints
 
 Note that multivalued models currently cannot be written out as `.aeon` models using `--output-path`. However, you can use `--print-update-rules` to show the resulting update functions.
 
-**State declarations** You can declare the existence of model states with specific properties that the inference engine will try to match. In general, you use `state_name/variable_name` to reference the value of a variable in a declared state. State names must start with a letter and can only contain letters, numbers, and underscores.
+**State declarations** You can declare the existence of model states with specific properties that the inference engine will try to match. In general, you use `state_name/variable_name` to reference the value of a variable in a declared state. State names (like the names of spaces and perturbations) can only contain letters, numbers, and underscores.
 
 ```
 # All states that are referenced somewhere 
@@ -78,7 +78,7 @@ Note that multivalued models currently cannot be written out as `.aeon` models u
  - The output of an update function evaluated in a state, e.g. `$variableX/stateA`.
  - An `int` constant (with `1` interpreted as `true`, and `0` as `false`).
 
-The compared values need to be enclosed in backticks (i.e, \`). In general, all comparison constraints can be also given as soft constraints.
+The compared values need to be enclosed in backticks (i.e, \`). In general, all comparison constraints can be also given as soft constraints. A line must end with `:` after its right operand (or with its `weight` / `priority_class`); an incomplete line is an error. Comparisons can also be used to bind the variables of spaces (`#space/variable`, operators `in`, `equal`, and `not_equal`), see **Spaces and trap spaces** below.
 
 ```
 # Assert that 'stateA/varX >= stateB/varX'. The trailing `:` 
@@ -111,7 +111,64 @@ The compared values need to be enclosed in backticks (i.e, \`). In general, all 
 
 Note that for the whole states, the only supported comparisons are `equal` and `not-equal`, as there are multiple partial orders that we could consider to implement the remaining comparisons.
 
-**Perturbations** A perturbation is a named system intervention that is applied to the constraints listed under `perturbed : <name>` (state comparisons, fixed points, and value comparisons, optionally with `weight` and `priority_class`). States are shared with the unperturbed network, so a perturbation only changes the update functions these constraints evaluate. The perturbation can modify (one or more of) either:
+**Legacy JSON fixed points** For backwards compatibility, a fixed point can also be given as one JSON object. `fix : <state> : <json>` declares the state, requires it to be a fixed point, and assigns the listed variables. These constraints are always hard (no `weight` or `priority_class`). Prefer the `state` annotations above in new files.
+
+```
+# This is the same as declaring 'stateA', asserting that it is a fixed point,
+# and that 'varX = 1' and 'varY = 0'. The JSON object can also be written
+# escaped, as #`{...}`#.
+
+#! fix : stateA : {"varX": 1, "varY": 0}
+```
+
+**Spaces and trap spaces**
+- A space is a hyper-cube of the state space. We only support spaces for *Boolean* models. 
+- To constrain the space, we can specify what values are admissible for each variable in it: `0` (corresponding to bounds `[0, 0]`), `1` (corresponding to bounds `[1, 1]`), or `*` (both values belong to the space, corresponding to bounds `[0, 1]`). A space is never empty. 
+- Space is a *trap space* of the network if every update function maps every state of the space back into the space (for each variable, every input in the space, projected to its regulators, gives an output allowed by the space). 
+
+Spaces are declared like states, and the values of their variables are bound by comparisons with `#space/variable`:
+ - `in` takes one space value or a non-empty set of them in braces, e.g. `` `{0, *}` ``;
+ - `equal` takes one space value, `not_equal` one space value (the other two are allowed);
+ - the variable in a space must be the left operand; `*` and sets need backticks;
+ - several lines on one variable are separate constraints that must all hold;
+ - they can be soft (`weight`, `priority_class`), like other comparisons.
+
+`space : trap_space : <name> :` requires a space to be a trap space of the network, and `perturbed : <perturbation> : space : trap_space : <name> :` a trap space of the network perturbed by `<perturbation>` (see **Perturbations** below). A space can be a trap space under one perturbation and not in the unperturbed network, or not a trap space at all. Trap spaces are always hard constraints and only supported in Boolean models.
+
+```
+# 'ts1' is a trap space with x = 1, y = 0 or *; z is not bound, so the solver chooses it.
+#! space : declare : ts1
+#! comparison : equal : `#ts1/x` : 1 :
+#! comparison : in : `#ts1/y` : `{0, *}` :
+#! space : trap_space : ts1 :
+
+# 'ts2' is a trap space with x = 0 or 1 of the network perturbed by 'ko'.
+#! space : declare : ts2
+#! comparison : not_equal : `#ts2/x` : `*` :
+#! perturbed : ko : space : trap_space : ts2 :
+```
+
+A value that no constraint fixes is chosen by the solver, like an unconstrained state value; to require `*`, write it. `--print-state-valuations` prints each space as one line (`ts1: x = 1, y = *, z = 0`), instead of its two internal bound states (`ts1__low` and `ts1__high`), which constraints and projections cannot reference (just use `#ts1/x`). Examples are in `data/example_trap_space/` (`perturbed-trap.aeon` and `perturbed-trap-candidate.aeon` for perturbed networks).
+
+**Update functions on spaces** `$v/#space` is the update function of `v` on every state in a given space (projected to the regulators of `v`), as `$v/state` is the update function of `v` in single state. Compared with a constant, it requires one output on the whole cube: `equal` with `0` / `1`, or `not_equal` (the other output). The right side must be a constant, and the line is always hard (no `weight` or `priority_class` for now). Under `perturbed : <name>`, it constrains the update function of the perturbed network. If some variable is not specified in the space (not bound to `1`/`0`/`*`), the solver chooses what it evaluates to. Examples: `data/example_trap_space/update-function-on-space.aeon` and, with the cube below in a whole network, `update-function-on-space-larger.aeon`.
+
+```
+# f_v(1, *, *) = 0, for an update function f_v(x1, x2, x3).
+#! space : declare : c
+#! comparison : equal : `#c/x1` : 1 :
+#! comparison : equal : `#c/x2` : `*` :
+#! comparison : equal : `#c/x3` : `*` :
+#! comparison : equal : `$v/#c` : 0 :
+```
+
+**Legacy JSON trap spaces** For backwards compatibility, `trap : <name> : <json>` declares a space, requires it to be a trap space of the unperturbed network, and binds the listed variables: either one value (`0`, `1`, `"0"`, `"1"`, `"*"`) or a non-empty list of them. It is not supported under `perturbed`. Prefer the native annotations above; `python3 data/convert-json-trap-spaces.py <model.aeon>` prints the model with its JSON trap spaces converted (example: `data/example_trap_space/legacy-json-trap.aeon`).
+
+```
+# The same 'ts1' as above.
+#! trap : ts1 : {"x": 1, "y": [0, "*"]}
+```
+
+**Perturbations** A perturbation is a named system intervention that is applied to the constraints listed under `perturbed : <name>` (any constraint annotation except the deprecated `fix` and `trap`; regulation properties are not supported under perturbations). States and spaces are shared with the unperturbed network, so a perturbation only changes the update functions these constraints evaluate. A constraint that involves no update functions is the same as without `perturbed`; it is allowed, with a warning (shown with `--verbose=warn`). The perturbation can modify (one or more of) either:
 
  - the output of a variable's update function (`variable`), modelling an over-expression or a knockout;
  - one regulator inside the update function of one target (`regulation`), modelling the removal of a single interaction. Other readers of the regulator are unchanged.
@@ -177,6 +234,10 @@ projected items:
 | `state/*`                            | all variables in a state                   |
 | `*/var`                              | a specific variable across all states      |
 | `*/*`                                | all state data                             |
+| `#space/var`                         | a specific variable in a space (its value `0`, `1`, or `*`) |
+| `#space/*`                           | all variables in a space                   |
+| `#*/var`                             | a specific variable across all spaces      |
+| `#*/*`                               | all spaces                                 |
 | `$var`                               | a specific update function                 |
 | `$*`                                 | all update functions                       |
 | `@perturbation/var`                  | a perturbed variable in a perturbation     |
@@ -185,12 +246,19 @@ projected items:
 | `@*/*`                               | everything perturbed by all perturbations  |
 | `%soft`                              | the set of violated soft constraints (only with `--soft-constraint-strategy=enforced`, see below) |
 
-`solver_prototype` projects onto `*/*`, `$*`, and `@*/*` by default. Don't forget to escape `$` when running from
-`bash`.
+`solver_prototype` projects onto `*/*`, `#*/*`, `$*`, and `@*/*` by default. Don't forget to escape `$` and `#` when
+running from `bash`.
+
+**Spaces.** The bound states of a space are not ordinary states: `*/*` and `*/var` skip them, and `state/*` or
+`state/var` cannot name them. Spaces are projected with the `#` items instead, which block the space value (`0`, `1`, or `*`)
+of each projected variable. Without them, solutions that differ only in their spaces are reported once, *including
+networks that differ only in the update function values those spaces force*.
 
 **Unconstrained values.** A state variable, an inferred perturbation value, or a candidate that no constraint uses is
 unconstrained: it is printed as `0` (or `unperturbed`), and projecting onto it enumerates all its values. For example,
-`*/*` lists every value of a declared state that no constraint mentions.
+`*/*` lists every value of a declared state that no constraint mentions. The same holds for a variable in a space that
+no constraint fixes: it can be `0`, `1`, or `*`, so `#*/*` (in the default projection) reports one solution per value,
+possibly with the same network.
 
 **Soft constraints and optimization.** With `--soft-constraint-strategy=enforced`, every solution is the cheapest
 remaining one, so solutions are enumerated in the order of increasing penalty (shown per solution with

@@ -1,0 +1,41 @@
+# Simple 3-variable PSBN with a full trap space hierarchy forcing one sat solution.
+
+x ->? x
+x ->? y
+y ->? z
+
+#! space : declare : ts1
+#! comparison : equal : `#ts1/x` : 1 :
+#! comparison : equal : `#ts1/y` : `*` :
+#! comparison : equal : `#ts1/z` : `*` :
+#! space : trap_space : ts1 :
+
+#! space : declare : ts2
+#! comparison : equal : `#ts2/x` : 1 :
+#! comparison : equal : `#ts2/y` : 1 :
+#! comparison : equal : `#ts2/z` : `*` :
+#! space : trap_space : ts2 :
+
+#! space : declare : ts3
+#! comparison : equal : `#ts3/x` : 1 :
+#! comparison : equal : `#ts3/y` : 1 :
+#! comparison : equal : `#ts3/z` : 1 :
+#! space : trap_space : ts3 :
+
+#! space : declare : ts4
+#! comparison : equal : `#ts4/x` : 0 :
+#! comparison : equal : `#ts4/y` : `*` :
+#! comparison : equal : `#ts4/z` : `*` :
+#! space : trap_space : ts4 :
+
+#! space : declare : ts5
+#! comparison : equal : `#ts5/x` : 0 :
+#! comparison : equal : `#ts5/y` : 0 :
+#! comparison : equal : `#ts5/z` : `*` :
+#! space : trap_space : ts5 :
+
+#! space : declare : ts6
+#! comparison : equal : `#ts6/x` : 0 :
+#! comparison : equal : `#ts6/y` : 0 :
+#! comparison : equal : `#ts6/z` : 0 :
+#! space : trap_space : ts6 :

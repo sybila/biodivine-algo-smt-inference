@@ -1,16 +1,17 @@
 use crate::bn_inference::constraints::{
     AllFixedPoints, ConstraintStrings, RawConstraint, RegulatorIsEssential, RegulatorIsMonotone,
-    SoftConstraint, StateComparison, StateIsFixedPoint, ValueComparison, check_perturbation_exists,
-    sorted_map,
+    SoftConstraint, SpaceIsTrapSpace, StateComparison, StateIsFixedPoint,
+    check_perturbation_exists, read_comparisons, sorted_map,
 };
 use crate::bn_inference::{
     DynInferenceConstraint, InferenceConstraint, PerturbationEntry, PerturbationMode,
-    PerturbationValue, PerturbedElement,
+    PerturbationValue, PerturbedElement, Space,
 };
 use crate::smt_solver::{AstType, TypedAst};
 use biodivine_lib_param_bn::{
     BooleanNetwork, FnUpdate, ModelAnnotation, RegulatoryGraph, VariableId,
 };
+use log::warn;
 use num_rational::BigRational;
 use num_traits::Zero;
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,6 +26,8 @@ pub struct InferenceProblem {
     /// Collection of "named states" that can be referenced by inference constraints
     /// to assert model properties.
     declared_abstract_states: BTreeSet<String>,
+    /// Named spaces. The two bound states of each space are also declared states.
+    declared_spaces: BTreeMap<String, Space>,
     /// Named perturbations. Each map fixes selected elements (variable outputs, or a regulator
     /// argument of an update function) to a constant or inferred value. Some perturbations may
     /// be candidates: the solver decides whether to apply them.
@@ -158,6 +161,7 @@ impl InferenceProblem {
         InferenceProblem {
             declared_variables: vec![],
             declared_abstract_states: Default::default(),
+            declared_spaces: Default::default(),
             declared_perturbations: Default::default(),
             inference_constraints: vec![],
         }
@@ -210,8 +214,33 @@ impl InferenceProblem {
         (0..self.declared_variables.len()).map(VariableId::from_index)
     }
 
+    /// All declared states, including the bound states of spaces.
     pub fn states(&self) -> impl Iterator<Item = String> {
         self.declared_abstract_states.iter().cloned()
+    }
+
+    /// All states apart from those that were declared as bound states of a space
+    /// (see [`Self::declare_space`]).
+    pub fn non_space_states(&self) -> impl Iterator<Item = String> {
+        self.states().filter(|state| !self.is_space_bound(state))
+    }
+
+    /// Whether `state` was declared as the lower or upper bound state of a
+    /// space (see [`Self::declare_space`]).
+    pub fn is_space_bound(&self, state: &str) -> bool {
+        self.declared_spaces
+            .values()
+            .any(|space| space.low() == state || space.high() == state)
+    }
+
+    /// Get the space with the given name.
+    pub fn get_space(&self, space: &str) -> Option<&Space> {
+        self.declared_spaces.get(space)
+    }
+
+    /// All declared spaces.
+    pub fn spaces(&self) -> impl Iterator<Item = String> {
+        self.declared_spaces.keys().cloned()
     }
 
     pub fn perturbations(&self) -> impl Iterator<Item = String> {
@@ -257,6 +286,49 @@ impl InferenceProblem {
         true
     }
 
+    /// Declare a named space together with its two bound states (see [`Space`]).
+    ///
+    /// # Errors
+    ///
+    /// Fails if `name` is not an identifier (letters, digits, and `_`, in any order), if the space
+    /// is already declared, or if one of its bound states is already a declared state.
+    pub fn declare_space(&mut self, name: &str) -> Result<(), anyhow::Error> {
+        Self::check_identifier("Space", name)?;
+        if self.declared_spaces.contains_key(name) {
+            anyhow::bail!("Space `{name}` is declared more than once");
+        }
+        let space = Space::new(name);
+        for state in [space.low(), space.high()] {
+            if self.has_state(state) {
+                anyhow::bail!(
+                    "State `{state}` is already declared, but space `{name}` needs it as a bound"
+                );
+            }
+        }
+
+        self.declare_state(space.low());
+        self.declare_state(space.high());
+        self.declared_spaces.insert(name.to_string(), space);
+        Ok(())
+    }
+
+    /// Check that a problem with spaces has only Boolean variables (spaces are **Boolean only**).
+    pub fn validate_spaces(&self) -> Result<(), anyhow::Error> {
+        if self.declared_spaces.is_empty() {
+            return Ok(());
+        }
+
+        if let Some(variable) = self.declared_variables.iter().find(|it| !it.is_boolean()) {
+            anyhow::bail!(
+                "Spaces are currently only supported in Boolean models, but variable `{}` has the domain `[{},{}]`",
+                variable.name,
+                variable.domain.0,
+                variable.domain.1
+            );
+        }
+        Ok(())
+    }
+
     /// Declare a named perturbation. Fails if `name` is already declared.
     ///
     /// `perturbation` maps perturbed elements (a variable's update output, or one regulator
@@ -277,19 +349,21 @@ impl InferenceProblem {
         Ok(())
     }
 
-    /// A perturbation name must be an identifier (it is used as an annotation key, in `@`
-    /// projections, and in SMT symbol names), and `declare` is reserved.
-    fn check_perturbation_name(name: &str) -> Result<(), anyhow::Error> {
-        let mut chars = name.chars();
-        let is_identifier = chars
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-        if !is_identifier {
-            anyhow::bail!(
-                "Perturbation name `{name}` must start with a letter or `_` and contain only letters, digits, and `_`"
-            );
+    /// A name of the given `kind` (e.g., `Perturbation`) must be a valid identifier: it is
+    /// used as an annotation key, in projections, and in SMT symbol names.
+    ///
+    /// *Valid identifiers* are non-empty and contain only letters, digits, and `_`, in any order.
+    fn check_identifier(kind: &str, name: &str) -> Result<(), anyhow::Error> {
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            anyhow::bail!("{kind} name `{name}` must contain only letters, digits, and `_`");
         }
+        Ok(())
+    }
+
+    /// A perturbation name must be a valid identifier ([`Self::check_identifier`]), and `declare`
+    /// is reserved.
+    fn check_perturbation_name(name: &str) -> Result<(), anyhow::Error> {
+        Self::check_identifier("Perturbation", name)?;
         if name == ConstraintStrings::DECLARE {
             anyhow::bail!("Perturbation name `declare` is reserved");
         }
@@ -388,24 +462,24 @@ impl InferenceProblem {
 
     /// Same as [`Self::assert_dyn_constraint`], but also applies `perturbation` to that constraint.
     ///
-    /// Regulation constraints ([`RegulatorIsEssential`], [`RegulatorIsMonotone`]) are rejected,
-    /// because they always apply to the unperturbed network.
+    /// Currently, regulation constraints ([`RegulatorIsEssential`], [`RegulatorIsMonotone`]) can
+    /// only be asserted on the unperturbed network, so they are rejected here.
     pub fn assert_perturbed_dyn_constraint(
         &mut self,
         perturbation: &str,
         constraint: DynInferenceConstraint,
     ) -> Result<(), anyhow::Error> {
         check_perturbation_exists(self, perturbation)?;
-        let regulation_constraint = if constraint.downcast_ref::<RegulatorIsEssential>().is_some() {
+        let wild_type_constraint = if constraint.downcast_ref::<RegulatorIsEssential>().is_some() {
             Some("RegulatorIsEssential")
         } else if constraint.downcast_ref::<RegulatorIsMonotone>().is_some() {
             Some("RegulatorIsMonotone")
         } else {
             None
         };
-        if let Some(kind) = regulation_constraint {
+        if let Some(kind) = wild_type_constraint {
             anyhow::bail!(
-                "`{kind}` cannot be asserted under perturbation `{perturbation}`; regulation constraints apply to the unperturbed network"
+                "`{kind}` cannot be asserted under perturbation `{perturbation}`; it applies to the unperturbed network"
             );
         }
         constraint.validate(self)?;
@@ -575,9 +649,15 @@ impl InferenceProblem {
         psbn: &BooleanNetwork,
         annotation: &ModelAnnotation,
     ) -> Result<(), anyhow::Error> {
-        // First, go through all state and perturbation declarations:
+        // Legacy `#! fix` annotations first, then the state, space, and perturbation declarations,
+        // then legacy `#! trap` annotations.
+        // Spaces follow after the states, so that `declare_space` reports a clash with declared
+        // states.
+        self.initialize_json_fixed_points(annotation)?;
         self.initialize_state_declarations(annotation)?;
+        self.initialize_space_declarations(annotation)?;
         self.initialize_perturbation_declarations(annotation)?;
+        self.initialize_json_trap_spaces(annotation)?;
 
         // Then go through different types of constraints, parse them, and assert them
         // (first for the wild type, then for perturbations).
@@ -590,7 +670,11 @@ impl InferenceProblem {
             self.assert_constraint(c)?;
         }
 
-        for (c, _meta) in ValueComparison::read_from(psbn, annotation)? {
+        for (c, meta) in read_comparisons(psbn, annotation)? {
+            self.assert_dyn_constraint(c.into_constraint(meta, false)?)?;
+        }
+
+        for c in SpaceIsTrapSpace::read_from(annotation)? {
             self.assert_constraint(c)?;
         }
 
@@ -614,6 +698,47 @@ impl InferenceProblem {
                 if !self.declare_state(name) {
                     anyhow::bail!("State `{name}` is declared more than once.");
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Read the native space declarations `space : declare : <name>` ([`Self::declare_space`]).
+    /// The other keys of `space` are only `trap_space` (read with the other constraints, see
+    /// [`SpaceIsTrapSpace::read_from`]); variables are bound by space comparisons
+    /// ([`read_comparisons`]).
+    fn initialize_space_declarations(
+        &mut self,
+        annotation: &ModelAnnotation,
+    ) -> Result<(), anyhow::Error> {
+        let Some(root) = annotation.get_child(&[ConstraintStrings::SPACE]) else {
+            return Ok(());
+        };
+
+        // `space` can currently only contain keys `declare` and `trap_space`, nothing else.
+        if let Some(value) = root.value() {
+            anyhow::bail!(
+                "Unexpected value `{value}` in `space`; expected `space : declare : <name>` or `space : trap_space : <name> :`"
+            );
+        }
+        if let Some(key) = sorted_map(root.children())
+            .into_keys()
+            .find(|key| *key != ConstraintStrings::DECLARE && *key != ConstraintStrings::TRAP_SPACE)
+        {
+            anyhow::bail!(
+                "Unexpected `{key}` in `space`; expected `declare` or `trap_space` (bind variables with `comparison : in : `#<space>/<variable>` : <values> :`)"
+            );
+        }
+
+        if let Some(declare) = root.get_child(&[ConstraintStrings::DECLARE]) {
+            // A declaration is `space : declare : <name>`, without a trailing `:` or entries.
+            if let Some(name) = sorted_map(declare.children()).into_keys().next() {
+                anyhow::bail!(
+                    "`space : declare : {name}` must end with the name (no `:` after it); bind variables with `comparison : in : `#{name}/<variable>` : <values> :`"
+                );
+            }
+            for name in declare.value().map(|it| it.lines()).into_iter().flatten() {
+                self.declare_space(name)?;
             }
         }
         Ok(())
@@ -770,8 +895,13 @@ impl InferenceProblem {
         Ok(result)
     }
 
-    /// Read `state` comparison, fixed-point, value-comparison, and `all_fixed_points` constraints under each
-    /// `perturbed / <name>` child and assert them in that perturbation context.
+    /// Assert all constraints that appear under some perturbation (prefixed by
+    /// `perturbed / <name>`) in that perturbation's context.
+    ///
+    /// A perturbation only changes update functions, so it plays no role in a constraint that
+    /// involves none: a state comparison, a value comparison without `$<variable>/<state>`, or a
+    /// space comparison. Such a constraint is the same as for the wild type; it is allowed, with a
+    /// warning.
     fn assert_perturbed_annotations(
         &mut self,
         psbn: &BooleanNetwork,
@@ -785,21 +915,64 @@ impl InferenceProblem {
             else {
                 continue;
             };
-
-            for (c, meta) in StateComparison::read_from(annotation)? {
-                self.assert_parsed_constraint(perturbation.as_str(), c, meta, with_weights)?;
-            }
-            for (c, meta) in StateIsFixedPoint::read_from(annotation)? {
-                self.assert_parsed_constraint(perturbation.as_str(), c, meta, with_weights)?;
-            }
-            for (c, meta) in ValueComparison::read_from(psbn, annotation)? {
-                self.assert_parsed_constraint(perturbation.as_str(), c, meta, with_weights)?;
-            }
-            for c in AllFixedPoints::read_from(psbn, annotation, with_weights)? {
-                self.assert_perturbed_constraint(perturbation.as_str(), c)?;
-            }
+            self.assert_perturbed_block(psbn, &perturbation, annotation, with_weights)
+                .map_err(|err| anyhow::anyhow!("`perturbed : {perturbation}`: {err}"))?;
         }
         Ok(())
+    }
+
+    /// Assert the constraints of one `perturbed : <perturbation>` block (`annotation`).
+    fn assert_perturbed_block(
+        &mut self,
+        psbn: &BooleanNetwork,
+        perturbation: &str,
+        annotation: &ModelAnnotation,
+        with_weights: bool,
+    ) -> Result<(), anyhow::Error> {
+        // Spaces are declared at the top level; under `perturbed`, `space` only has `trap_space`.
+        if let Some(space) = annotation.get_child(&[ConstraintStrings::SPACE]) {
+            let unexpected = space.value().map(String::as_str).or_else(|| {
+                sorted_map(space.children())
+                    .into_keys()
+                    .find(|key| *key != ConstraintStrings::TRAP_SPACE)
+                    .map(String::as_str)
+            });
+            if let Some(unexpected) = unexpected {
+                anyhow::bail!(
+                    "Unexpected `{unexpected}` in `space`; expected `space : trap_space : <name> :` (spaces are declared at the top level)"
+                );
+            }
+        }
+
+        for (c, meta) in StateComparison::read_from(annotation)? {
+            Self::warn_perturbation_plays_no_role(perturbation, &format!("`{c}`"));
+            self.assert_parsed_constraint(perturbation, c, meta, with_weights)?;
+        }
+        for (c, meta) in StateIsFixedPoint::read_from(annotation)? {
+            self.assert_parsed_constraint(perturbation, c, meta, with_weights)?;
+        }
+        for (c, meta) in read_comparisons(psbn, annotation)? {
+            if !c.reads_update_function() {
+                Self::warn_perturbation_plays_no_role(perturbation, &c.describe(self));
+            }
+            let c = c.into_constraint(meta, with_weights)?;
+            self.assert_perturbed_dyn_constraint(perturbation, c)?;
+        }
+        for c in AllFixedPoints::read_from(psbn, annotation, with_weights)? {
+            self.assert_perturbed_constraint(perturbation, c)?;
+        }
+        for c in SpaceIsTrapSpace::read_from(annotation)? {
+            self.assert_perturbed_constraint(perturbation, c)?;
+        }
+        Ok(())
+    }
+
+    /// Warn that this `constraint` under `perturbed : <perturbation>` reads no update function,
+    /// so the `perturbation` plays no role in it.
+    fn warn_perturbation_plays_no_role(perturbation: &str, constraint: &str) {
+        warn!(
+            "`perturbed : {perturbation}`: {constraint} reads no update function, so the perturbation plays no role in it."
+        );
     }
 
     /// Check that every `perturbed : <name>` block names a declared perturbation, so that a
@@ -853,9 +1026,15 @@ impl InferenceProblem {
         psbn: &BooleanNetwork,
         annotation: &ModelAnnotation,
     ) -> Result<(), anyhow::Error> {
-        // First, go through all state and perturbation declarations:
+        // Legacy `#! fix` annotations first, then the state, space, and perturbation declarations,
+        // then legacy `#! trap` annotations.
+        // Spaces follow after the states, so that `declare_space` reports a clash with declared
+        // states.
+        self.initialize_json_fixed_points(annotation)?;
         self.initialize_state_declarations(annotation)?;
+        self.initialize_space_declarations(annotation)?;
         self.initialize_perturbation_declarations(annotation)?;
+        self.initialize_json_trap_spaces(annotation)?;
 
         // Then go through different types of constraints, parse them, and assert them.
 
@@ -867,8 +1046,12 @@ impl InferenceProblem {
             self.assert_dyn_constraint(SoftConstraint::wrap_if_soft(c, meta)?)?;
         }
 
-        for (c, meta) in ValueComparison::read_from(psbn, annotation)? {
-            self.assert_dyn_constraint(SoftConstraint::wrap_if_soft(c, meta)?)?;
+        for (c, meta) in read_comparisons(psbn, annotation)? {
+            self.assert_dyn_constraint(c.into_constraint(meta, true)?)?;
+        }
+
+        for c in SpaceIsTrapSpace::read_from(annotation)? {
+            self.assert_constraint(c)?;
         }
 
         for c in AllFixedPoints::read_from(psbn, annotation, true)? {

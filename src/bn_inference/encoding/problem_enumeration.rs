@@ -24,24 +24,45 @@ impl ProblemEncoder {
         }
 
         // Some atoms can "overlap" (e.g., `*/*` and `x/*`). The repeated terms are harmless,
-        // because the enumeration skips duplicate clauses.
+        // because the blocking clause keeps each disjunct once.
         let mut terms = Vec::new();
         for atom in BTreeSet::from_iter(&options.projection) {
             match atom {
                 BlockingAtom::AllStates => {
-                    for state in self.problem.states() {
+                    for state in self.problem.non_space_states() {
                         self.push_state_terms(&mut terms, &state);
                     }
                 }
                 BlockingAtom::State(state) => self.push_state_terms(&mut terms, state),
                 BlockingAtom::Variable(var_name) => {
                     let variable = self.get_variable(var_name);
-                    for state in self.problem.states() {
+                    for state in self.problem.non_space_states() {
                         terms.push(self.mk_state_term(&state, variable));
                     }
                 }
                 BlockingAtom::VariableInState(state, var_name) => {
                     terms.push(self.mk_state_term(state, self.get_variable(var_name)));
+                }
+                BlockingAtom::AllSpaces => {
+                    for space in self.problem.spaces() {
+                        for variable in self.problem.variables() {
+                            self.push_space_terms(&mut terms, &space, variable);
+                        }
+                    }
+                }
+                BlockingAtom::Space(space) => {
+                    for variable in self.problem.variables() {
+                        self.push_space_terms(&mut terms, space, variable);
+                    }
+                }
+                BlockingAtom::SpaceVariable(var_name) => {
+                    let variable = self.get_variable(var_name);
+                    for space in self.problem.spaces() {
+                        self.push_space_terms(&mut terms, &space, variable);
+                    }
+                }
+                BlockingAtom::VariableInSpace(space, var_name) => {
+                    self.push_space_terms(&mut terms, space, self.get_variable(var_name));
                 }
                 BlockingAtom::AllFunctions => {
                     for variable in self.problem.variables() {
@@ -91,6 +112,18 @@ impl ProblemEncoder {
         for variable in self.problem.variables() {
             terms.push(self.mk_state_term(state, variable));
         }
+    }
+
+    /// The value (`0` = `[0, 0]`, `1` = `[1, 1]`, `*` = `[0, 1]`) of the given variable in
+    /// the given space: the values of both bounds (a space is never empty, so the bounds determine
+    /// the value uniquely).
+    fn push_space_terms(&self, terms: &mut Vec<ProjectionTerm>, space: &str, variable: VariableId) {
+        let space = self
+            .problem
+            .get_space(space)
+            .expect("Correctness violation: Space does not exist.");
+        terms.push(self.mk_state_term(space.low(), variable));
+        terms.push(self.mk_state_term(space.high(), variable));
     }
 
     /// The point-based partial specification of the update function of the given variable.

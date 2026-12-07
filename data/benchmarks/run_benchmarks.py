@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -19,26 +20,38 @@ from config import (
     Suite,
     load_experiments,
 )
+from collect_stats import collect
 from prepare import count_aeon, prepare_experiment
 from run import find_timeout_bin, run_directory
+from summarize_stats import summarize
 
 
 def default_parallel() -> int:
     return max(1, min(16, os.cpu_count() or 1))
 
 
-def resolve_solvers(suite: Suite, requested: list[str] | None) -> list[SolverRun]:
-    by_name = {item.strategy: item for item in suite.solvers}
-    if not requested:
+def resolve_solvers(suite: Suite, strategies: list[str], labels: list[str]) -> list[SolverRun]:
+    """The runs of `suite` selected by `--solver` (every configured run of the strategy, or a
+    plain run if the suite has none) and `--run` (by label); all runs if neither is given."""
+    if not strategies and not labels:
         return list(suite.solvers)
 
-    resolved: list[SolverRun] = []
-    for name in requested:
-        if name in by_name:
-            resolved.append(by_name[name])
-        else:
-            resolved.append(SolverRun(strategy=name))
+    resolved = [run for run in suite.solvers if run.strategy in strategies or run.label in labels]
+    for strategy in strategies:
+        if not any(run.strategy == strategy for run in suite.solvers):
+            resolved.append(SolverRun(strategy=strategy, label=strategy))
     return resolved
+
+
+def git_revision() -> str:
+    """The crate's commit (with `-dirty` if there are uncommitted changes), for the run info."""
+    try:
+        completed = subprocess.run(
+            ["git", "describe", "--always", "--dirty"], cwd=CRATE_ROOT, capture_output=True, text=True
+        )
+    except OSError:
+        return "unknown"
+    return completed.stdout.strip() or "unknown"
 
 
 def build_solver(repo_root: Path) -> Path:
@@ -92,8 +105,21 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--solver",
         action="append",
         dest="solvers",
+        default=[],
         choices=ALL_STRATEGIES,
-        help="Solver strategy (repeatable). Default: strategies listed for each suite.",
+        help="Solver strategy (repeatable): every configured run of it. Default: all configured runs.",
+    )
+    parser.add_argument(
+        "--run",
+        action="append",
+        dest="runs",
+        default=[],
+        help="Configured run label from `experiments.toml` (repeatable).",
+    )
+    parser.add_argument(
+        "--solver-args",
+        default="",
+        help="Extra solver arguments for every run, after the configured ones (one shell-quoted string).",
     )
     parser.add_argument("--timeout", default="10m", help="GNU timeout duration (default: 10m)")
     parser.add_argument(
@@ -106,7 +132,12 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--limit", type=int, help="Run only the first N instances per suite")
     parser.add_argument("--prepare-only", action="store_true", help="Download/unpack, then exit")
     parser.add_argument("--binary", type=Path, help="Path to the solver executable")
-    parser.add_argument("-v", "--verbose", action="store_true", help="Pass --verbose to the solver")
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="Pass --verbose to the solver, and collect and summarize its statistics (`collect_stats.py`, `summarize_stats.py`)",
+    )
     return parser.parse_args(argv)
 
 
@@ -122,6 +153,11 @@ def main(argv: list[str] | None = None) -> int:
         if missing:
             known = ", ".join(suite.id for suite in experiment.suites)
             raise SystemExit(f"Unknown suite(s) {sorted(missing)} for {args.experiment}. Known: {known}")
+    known_labels = {run.label for suite in suites for run in suite.solvers}
+    unknown_labels = sorted(set(args.runs) - known_labels)
+    if unknown_labels:
+        raise SystemExit(f"Unknown run label(s) {unknown_labels}. Known: {', '.join(sorted(known_labels))}")
+    extra_args = shlex.split(args.solver_args)
 
     prepare_experiment(args.experiment, [suite.id for suite in suites])
 
@@ -138,10 +174,24 @@ def main(argv: list[str] | None = None) -> int:
     batch_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"Results batch: {batch_dir}")
+    # The selected runs with their solver arguments, as `experiments.toml` may change later.
+    selected = [(suite, resolve_solvers(suite, args.solvers, args.runs)) for suite in suites]
+    run_lines = [
+        f"run {suite.id}_{run.label}: {shlex.join(['--solver', run.strategy, *run.args, *extra_args])}\n"
+        for suite, runs in selected
+        for run in runs
+    ]
+    (batch_dir / "run_info.txt").write_text(
+        f"command: {shlex.join(sys.argv)}\n"
+        f"binary: {binary}\n"
+        f"crate revision: {git_revision()}\n"
+        f"timeout: {args.timeout}\n"
+        f"parallel: {parallel}\n"
+        f"solver args: {shlex.join(extra_args)}\n" + "".join(run_lines)
+    )
     completed_dirs: list[Path] = []
 
-    for suite in suites:
-        solvers = resolve_solvers(suite, args.solvers)
+    for suite, solvers in selected:
         print(f"\n=== {suite.name} ({suite.id}, {count_aeon(suite.dir)} instances) ===")
         for solver in solvers:
             label = f"{suite.id}_{solver.label}"
@@ -151,6 +201,7 @@ def main(argv: list[str] | None = None) -> int:
 
             def argv_for_input(input_file: Path, _solver: SolverRun = solver) -> list[str]:
                 command = [str(binary), str(input_file), "--solver", _solver.strategy]
+                command += [*_solver.args, *extra_args]
                 if args.verbose:
                     command.append("--verbose")
                 return command
@@ -167,12 +218,18 @@ def main(argv: list[str] | None = None) -> int:
             )
             completed_dirs.append(out_dir)
 
+    if args.verbose:
+        print()
+        collect(batch_dir)
+        summarize(batch_dir)
+
     print("\n========== SUMMARY ==========")
     print(f"Binary: {binary}")
     print(f"Results: {batch_dir}")
     for path in completed_dirs:
         times = next(path.glob("*_times.csv"), None)
         print(f"  {path.relative_to(batch_dir)}" + (f"  ({times.name})" if times else ""))
+    print(f"Run info: {batch_dir / 'run_info.txt'}")
     return 0
 
 

@@ -1,0 +1,24 @@
+# 3-variable PSBN with fully specified update functions and combination of 
+# trap space specification and additional fixed-point contraints declared using value comparisons.
+
+x ->? x
+x ->? y
+y ->? z
+
+$x: x
+$y: x
+$z: y
+
+#! state : declare : fixpoint
+#! comparison : equal : `$x/fixpoint` : `fixpoint/x` :
+#! comparison : equal : `$y/fixpoint` : `fixpoint/y` :
+#! comparison : equal : `$z/fixpoint` : `fixpoint/z` :
+#! comparison : equal : `1` : `fixpoint/x` :
+#! comparison : equal : `1` : `fixpoint/y` :
+#! comparison : equal : `1` : `fixpoint/z` :
+
+#! space : declare : ts_1
+#! comparison : equal : `#ts_1/x` : 0 :
+#! comparison : in : `#ts_1/y` : `{0, *}` :
+#! comparison : equal : `#ts_1/z` : 0 :
+#! space : trap_space : ts_1 :

@@ -5,6 +5,7 @@ use crate::smt_solver::utils::{TypedAst, extract_function_applications};
 use crate::smt_solver::{FunctionDataRegistry, SolverExtension};
 
 use linked_hash_set::LinkedHashSet;
+use log::info;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use z3::Model;
@@ -92,6 +93,12 @@ impl SolverExtension for InstantiatedLazyMonotonicity {
             }
         }
 
+        if !lemmas.is_empty() {
+            info!(
+                "Monotonicity: the model violates {} lemma(s).",
+                lemmas.len()
+            );
+        }
         Ok(lemmas)
     }
 }

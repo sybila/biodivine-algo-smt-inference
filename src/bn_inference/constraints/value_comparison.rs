@@ -1,10 +1,10 @@
 use crate::bn_inference::constraints::{ConstraintStrings, check_variable_domain};
-use crate::bn_inference::constraints::{check_state_exists, check_variable_exists, sorted_map};
+use crate::bn_inference::constraints::{check_state_exists, check_variable_exists};
 use crate::bn_inference::impl_simple_as_inference_constraint;
 use crate::bn_inference::{Encoder, InferenceProblem, SimpleInferenceConstraint};
 use crate::smt_solver::{AstType, TypedAst};
 use anyhow::anyhow;
-use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation, VariableId};
+use biodivine_lib_param_bn::VariableId;
 use std::fmt::{Debug, Display, Formatter};
 use z3::ast::{Ast, Bool, Int};
 
@@ -100,40 +100,6 @@ impl ComparedValue {
                 Ok(encoder.mk_update_function_call(*variable, &args))
             }
         }
-    }
-
-    /// Parse compared value from the annotation string.
-    pub fn read_from_key(key: &str, psbn: &BooleanNetwork) -> Result<Self, anyhow::Error> {
-        if let Ok(constant) = key.parse::<u32>() {
-            return Ok(ComparedValue::Constant(constant));
-        }
-
-        let split = key.split("/").collect::<Vec<_>>();
-
-        if split.len() == 2 {
-            let fst = split[0];
-            let snd = split[1];
-            return if let Some(fst) = fst.strip_prefix("$") {
-                let id = psbn
-                    .as_graph()
-                    .find_variable(fst)
-                    .ok_or_else(|| anyhow!("Variable not found: `{}`", fst))?;
-                Ok(ComparedValue::UpdateFunctionOutputInState(
-                    snd.to_string(),
-                    id,
-                ))
-            } else {
-                let id = psbn
-                    .as_graph()
-                    .find_variable(snd)
-                    .ok_or_else(|| anyhow!("Variable not found: `{}`", snd))?;
-                Ok(ComparedValue::VariableInState(fst.to_string(), id))
-            };
-        }
-
-        Err(anyhow!(
-            "Expected constant value, `state/variable`, or `$variable/state` expression. Got `{key}`."
-        ))
     }
 }
 
@@ -241,33 +207,12 @@ impl ValueComparison {
         Some((state.clone(), *variable, *value))
     }
 
-    /// Read all value comparisons from the given model annotations.
-    ///
-    /// The method returns each constraint together with its metadata (again represented as
-    /// an annotation).
-    pub fn read_from<'a>(
-        psbn: &BooleanNetwork,
-        model_annotation: &'a ModelAnnotation,
-    ) -> Result<Vec<(Self, &'a ModelAnnotation)>, anyhow::Error> {
-        let mut result = Vec::new();
-        let comparisons = model_annotation.get_child(&[ConstraintStrings::COMPARISON]);
-        if let Some(comparisons) = comparisons {
-            for (op, inner) in sorted_map(comparisons.children()) {
-                let op = CmpOp::read_from_key(op)?;
-                for (left, inner) in sorted_map(inner.children()) {
-                    if inner.children().is_empty() {
-                        anyhow::bail!("Malformed value comparison for `{op}` and `{left}`.");
-                    }
-                    for (right, inner) in sorted_map(inner.children()) {
-                        let left = ComparedValue::read_from_key(left, psbn)?;
-                        let right = ComparedValue::read_from_key(right, psbn)?;
-                        result.push((Self::new(left, op, right), inner));
-                    }
-                }
-            }
-        }
-
-        Ok(result)
+    /// Whether an operand is an update function output (`$<variable>/<state>`): the only part of a
+    /// value comparison that is affected by a perturbation.
+    pub fn reads_update_function(&self) -> bool {
+        [&self.left, &self.right]
+            .into_iter()
+            .any(|it| matches!(it, ComparedValue::UpdateFunctionOutputInState(..)))
     }
 }
 

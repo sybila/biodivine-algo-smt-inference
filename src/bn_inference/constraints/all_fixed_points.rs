@@ -289,7 +289,7 @@ impl InferenceConstraint for AllFixedPoints {
         }
 
         info!(
-            "`all_fixed_points : {}` is not asserted, it will be enforced by CEGAR.",
+            "Asserting: nothing for `all_fixed_points : {}`, CEGAR will enforce it while solving.",
             self.name
         );
         Ok(())

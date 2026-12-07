@@ -1,8 +1,10 @@
 use super::{Encoder, ProblemEncoder};
-use crate::bn_inference::{PerturbationValue, PerturbedElement, UpdateFunctionDefinition};
+use crate::bn_inference::{
+    PerturbationValue, PerturbedElement, SpaceValue, UpdateFunctionDefinition,
+};
 use crate::smt_solver::Solver;
 use crate::smt_solver::utils::{
-    FunctionApplications, IntFunction, collect_function_applications, decode_point_function,
+    FunctionApplications, IntFunction, collect_function_applications, decode_function,
     model_eval_bool,
 };
 
@@ -30,6 +32,44 @@ impl ProblemEncoder {
                     .eval_as_constant(model)
                     .expect("Correctness violation: AST does not evaluate to a constant.");
                 (*var, eval)
+            })
+            .collect()
+    }
+
+    /// Extract the value of each variable in the given space: `0` (`[0, 0]`), `1` (`[1, 1]`),
+    /// or `*` (`[0, 1]`), and `None` for a variable that is empty in `model` (`low > high`; this
+    /// cannot happen in a model of the solver, which asserts that no space is empty).
+    ///
+    /// This is *Boolean only* for now.
+    ///
+    /// Perturbations never change the space atoms, so under a perturbation the result is a trap
+    /// space of the decoded update functions with the decoded perturbation applied
+    /// ([`Self::decode_perturbation`]), not necessarily of the unperturbed network.
+    ///
+    /// # Panics
+    ///
+    /// The space must exist in this [`ProblemEncoder`].
+    pub fn decode_space(
+        &self,
+        space: &str,
+        model: &Model,
+    ) -> BTreeMap<VariableId, Option<SpaceValue>> {
+        let space = self
+            .problem
+            .get_space(space)
+            .unwrap_or_else(|| panic!("Unknown space `{space}`."));
+        let low = self.decode_state(space.low(), model);
+        let high = self.decode_state(space.high(), model);
+
+        low.into_iter()
+            .map(|(variable, low)| {
+                let space_value = match (low, high[&variable]) {
+                    (0, 0) => Some(SpaceValue::Zero),
+                    (1, 1) => Some(SpaceValue::One),
+                    (0, 1) => Some(SpaceValue::Any),
+                    _ => None,
+                };
+                (variable, space_value)
             })
             .collect()
     }
@@ -103,17 +143,20 @@ impl ProblemEncoder {
     /// This must be applied after all other post-processing, such as monotonicity extension.
     ///
     /// This clamps arguments to their `argument_domains`, removes the default output level,
-    /// and deduplicates clauses.
+    /// and removes duplicate and subsumed cubes (e.g., the box of a subspace specification
+    /// subsumes the application points inside it). That just cleans up the function expression,
+    /// without changing its semantics.
     fn finalize_int_function(function: &mut IntFunction, argument_domains: &[(u32, u32)]) {
         for (i, domain) in argument_domains.iter().enumerate() {
             function.clamp_argument(i, *domain);
         }
         function.drop_default_output_level();
         function.remove_duplicates();
+        function.remove_subsumed_cubes(argument_domains);
     }
 
-    /// Decode all requested uninterpreted update functions into [`IntFunction`] representations.
-    /// Results are already post-processed, including monotonicity extension and clamping.
+    /// Decode all requested uninterpreted update functions into [`IntFunction`] representations
+    /// ([`decode_function`]). Results are already post-processed (clamping and deduplication).
     ///
     /// The function applications are extracted in one batched pass over solver assertions.
     /// All `variables` must correspond to uninterpreted update functions.
@@ -150,18 +193,17 @@ impl ProblemEncoder {
         }
 
         let mut decoded = BTreeMap::new();
-        for (variable, function) in functions {
+        for (variable, function_data) in functions {
             if decoded.contains_key(&variable) {
                 continue; // `variables` can contain duplicates.
             }
 
-            // Decode the function points, then extend them according to the monotonicity.
-            let mut point_function =
-                decode_point_function(function.symbol(), &applications[function.name()], model)?;
-            point_function.relax_monotone_arguments(function.monotone_arguments());
-            // Apply final post-processing (clamping and deduplication).
-            Self::finalize_int_function(&mut point_function, function.argument_domains());
-            decoded.insert(variable, point_function);
+            // The shared decoding (includes points, monotonicity, specifications), then the
+            // final post-processing (clamping and deduplication).
+            let mut int_function =
+                decode_function(function_data, &applications[function_data.name()], model)?;
+            Self::finalize_int_function(&mut int_function, function_data.argument_domains());
+            decoded.insert(variable, int_function);
         }
 
         Ok(decoded)

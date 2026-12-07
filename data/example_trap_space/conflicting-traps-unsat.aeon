@@ -1,0 +1,19 @@
+# Trap spaces that conflict with each directly on projection of regulators of c.
+# Values for a, b are the same but c varies.
+
+a -?? a
+a -?? b
+b -?? c
+a -?? c
+
+#! space : declare : ts1
+#! comparison : equal : `#ts1/a` : 0 :
+#! comparison : equal : `#ts1/b` : 0 :
+#! comparison : equal : `#ts1/c` : 0 :
+#! space : trap_space : ts1 :
+
+#! space : declare : ts2
+#! comparison : equal : `#ts2/a` : 0 :
+#! comparison : equal : `#ts2/b` : 0 :
+#! comparison : equal : `#ts2/c` : 1 :
+#! space : trap_space : ts2 :

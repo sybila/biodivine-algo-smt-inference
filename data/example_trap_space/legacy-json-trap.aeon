@@ -1,0 +1,10 @@
+# Two trap spaces on a 3-variable PSBN with monotonic (and essential) regulations, in the legacy
+# JSON syntax (`data/convert-json-trap-spaces.py` converts this file to `two-trap-monotone.aeon`).
+
+a -> a
+a -> b
+b -| c
+a -> c
+
+#! trap : ts1 : {"a": 0, "b": [0, "*"], "c": [0, "*"]}
+#! trap : ts2 : {"a": 1, "b": [1, "*"], "c": [1, "*"]}

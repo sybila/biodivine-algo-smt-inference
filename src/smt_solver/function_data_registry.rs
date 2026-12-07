@@ -1,11 +1,13 @@
 use crate::smt_solver::extensions::FunctionName;
 use crate::smt_solver::utils::{Monotonicity, check_is_supported_scalar};
+use crate::smt_solver::{FnSpec, MonotoneFnSpec};
 use anyhow::bail;
+use linked_hash_set::LinkedHashSet;
 use std::collections::BTreeMap;
-use z3::FuncDecl;
+use z3::{FuncDecl, SortKind};
 
 /// Information about one uninterpreted function: its declaration, the domains of its
-/// arguments and output, and its monotone arguments.
+/// arguments and output, its monotone arguments, and its subspace specifications.
 ///
 /// It is complete before the first assertion. Collected function applications change
 /// while solving and are thus tracked separately.
@@ -17,10 +19,14 @@ pub struct FunctionData {
     argument_domains: Vec<(u32, u32)>,
     output_domain: (u32, u32),
     monotone_arguments: BTreeMap<usize, Monotonicity>,
+    // Unique, in insertion order, with the precomputed relaxed variants for
+    // `monotone_arguments` (which cannot change once a specification is added, so two entries
+    // are equal exactly if their original specifications are).
+    specifications: LinkedHashSet<MonotoneFnSpec>,
 }
 
 impl FunctionData {
-    /// Create the data of `symbol`, with no monotone arguments yet.
+    /// Create the data of `symbol`, with no monotone arguments and no specifications yet.
     ///
     /// # Errors
     ///
@@ -55,6 +61,7 @@ impl FunctionData {
             argument_domains,
             output_domain,
             monotone_arguments: BTreeMap::new(),
+            specifications: LinkedHashSet::new(),
         })
     }
 
@@ -83,17 +90,24 @@ impl FunctionData {
 
     /// Mark argument `arg_index` as positively or negatively monotone.
     ///
-    /// Repeating the same polarity is a no-op.
+    /// All monotone arguments must be marked before the first specification is added
+    /// ([`Self::add_specification`]); until then, repeating the same polarity is a no-op.
     ///
     /// # Errors
     ///
-    /// Fails if `arg_index` is not valid for this function, or if the argument is already marked
-    /// with a different polarity.
+    /// Fails if `arg_index` is not valid for this function, if the argument is already marked
+    /// with a different polarity, or if the function already has a specification.
     pub fn set_monotonicity(
         &mut self,
         arg_index: usize,
         monotonicity: Monotonicity,
     ) -> anyhow::Result<()> {
+        if !self.specifications.is_empty() {
+            bail!(
+                "Function `{}` already has a specification: all monotone arguments must be marked first.",
+                self.name
+            );
+        }
         let arity = self.symbol.arity();
         if arg_index >= arity {
             bail!(
@@ -111,6 +125,50 @@ impl FunctionData {
             );
         }
         self.monotone_arguments.insert(arg_index, monotonicity);
+        Ok(())
+    }
+
+    /// The subspace specifications of this function, in insertion order, each with its precomputed
+    /// relaxed variants for the current `monotone_arguments`. This is *Boolean-only*: always empty
+    /// for a function that is not Boolean (see [`Self::add_specification`]).
+    pub fn specifications(&self) -> impl Iterator<Item = &MonotoneFnSpec> {
+        self.specifications.iter()
+    }
+
+    /// Whether this function has at least one subspace specification.
+    pub fn has_specifications(&self) -> bool {
+        !self.specifications.is_empty()
+    }
+
+    /// Add a new function subspace specification. Adding the same specification again is a no-op.
+    ///
+    /// Its relaxed variants ([`MonotoneFnSpec`]) are computed here, once, from the monotone arguments
+    /// marked so far. No monotone argument can be marked afterwards (see [`Self::set_monotonicity`]).
+    ///
+    /// # Errors
+    ///
+    /// Fails if this is not a Boolean function (specifications are currently *Boolean only*: every
+    /// argument and the output must be `Bool`), or if the arity of `specification` is not the arity of
+    /// this function.
+    pub fn add_specification(&mut self, specification: FnSpec) -> anyhow::Result<()> {
+        let arity = self.symbol.arity();
+        let is_boolean = self.symbol.range() == SortKind::Bool
+            && (0..arity).all(|i| self.symbol.domain(i) == Some(SortKind::Bool));
+        if !is_boolean {
+            bail!(
+                "Function `{}` is not Boolean, so it cannot have a subspace specification.",
+                self.name
+            );
+        }
+        if specification.arity() != arity {
+            bail!(
+                "Function `{}` has arity `{arity}`, but the specification has `{}` arguments.",
+                self.name,
+                specification.arity()
+            );
+        }
+        let specification = MonotoneFnSpec::new(specification, &self.monotone_arguments);
+        self.specifications.insert_if_absent(specification);
         Ok(())
     }
 }
@@ -161,5 +219,58 @@ impl FunctionDataRegistry {
     pub fn has_monotone_arguments(&self, name: &str) -> bool {
         self.get(name)
             .is_some_and(|it| !it.monotone_arguments.is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FunctionData;
+    use crate::smt_solver::FnSpec;
+    use crate::smt_solver::utils::Monotonicity;
+    use z3::ast::Bool;
+    use z3::{FuncDecl, Sort};
+
+    /// The data of a function `f` with one argument of the given sort and a `Bool` output.
+    fn mk_function(argument: &Sort) -> FunctionData {
+        let f = FuncDecl::new("f", &[argument], &Sort::bool());
+        FunctionData::new(f, vec![(0, 1)], (0, 1)).unwrap()
+    }
+
+    /// A specification of a function with one argument, over bounds named after `name`.
+    fn mk_spec(name: &str) -> FnSpec {
+        let bound = |kind: &str| Bool::new_const(format!("{name}_{kind}"));
+        FnSpec::new(
+            vec![(bound("low"), bound("high"))],
+            (bound("out_low"), bound("out_high")),
+        )
+    }
+
+    #[test]
+    fn specifications_are_stored_once() {
+        let mut f = mk_function(&Sort::bool());
+        f.add_specification(mk_spec("a")).unwrap();
+        f.add_specification(mk_spec("b")).unwrap();
+        f.add_specification(mk_spec("a")).unwrap();
+        assert_eq!(f.specifications().count(), 2);
+    }
+
+    #[test]
+    fn monotone_arguments_come_before_specifications() {
+        let mut f = mk_function(&Sort::bool());
+        f.set_monotonicity(0, Monotonicity::Positive).unwrap();
+        f.add_specification(mk_spec("a")).unwrap();
+        assert!(f.set_monotonicity(0, Monotonicity::Positive).is_err());
+    }
+
+    #[test]
+    fn invalid_specifications_are_rejected() {
+        // A specification without arguments for a function with one argument.
+        let mut f = mk_function(&Sort::bool());
+        let no_arguments = FnSpec::new(vec![], (Bool::new_const("l"), Bool::new_const("h")));
+        assert!(f.add_specification(no_arguments).is_err());
+
+        // A function with an `Int` argument.
+        let mut g = mk_function(&Sort::int());
+        assert!(g.add_specification(mk_spec("a")).is_err());
     }
 }

@@ -35,6 +35,7 @@ Cargo.lock
 
 _validation_data
 validation_data
+planning
 
 # Ignore Python environments and build artifacts
 venv/

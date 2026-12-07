@@ -1,0 +1,12 @@
+# A trap space of a perturbed network that cannot exist: `a` copies `b` (the only monotone and
+# essential function), and `fix` makes `a` read `b = 0`, so `a` cannot stay on.
+
+a -> b
+b -> a
+
+#! perturbation : declare : fix
+#! perturbation : fix : must : regulation : b : a : 0
+
+#! space : declare : ts
+#! comparison : equal : `#ts/a` : 1 :
+#! perturbed : fix : space : trap_space : ts :

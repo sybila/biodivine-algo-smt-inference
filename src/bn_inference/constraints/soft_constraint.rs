@@ -114,8 +114,8 @@ impl InferenceConstraint for SoftConstraint {
     fn assert_self(&self, encoder: &dyn Encoder, solver: &mut Solver) -> Result<(), Error> {
         let assertion = self.constraint.mk_assertion(encoder)?;
         info!(
-            "Asserting soft constraint `{:?}` with `weight={}` and `priority_class={:?}`",
-            self.constraint, self.weight, self.priority_class
+            "Asserting (soft, weight {}, priority class {}): `{:?}`.",
+            self.weight, self.priority_class, self.constraint
         );
         solver.assert_soft(&assertion, self.priority_class, &self.weight)?;
         Ok(())

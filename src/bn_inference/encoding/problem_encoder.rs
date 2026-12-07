@@ -1,7 +1,11 @@
-use super::{Encoder, PerturbationEncoder, PerturbationSymbol, ProblemEncoder, SidecarChecks};
+use super::{
+    Encoder, PerturbationEncoder, PerturbationSymbol, ProblemEncoder, SidecarChecks,
+    UpdateFunctionSpec,
+};
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{
-    AllFixedPoints, RegulatorIsEssential, RegulatorIsMonotone, ValueComparison,
+    AllFixedPoints, RegulatorIsEssential, RegulatorIsMonotone, SpaceIsTrapSpace,
+    UpdateFunctionOnSpace, space_bounds,
 };
 use crate::bn_inference::{
     BlockingAtom, EnumerationOptions, InferenceProblem, PerturbationMode, PerturbationValue,
@@ -13,8 +17,11 @@ use crate::smt_solver::extensions::bounded_int::BoundedIntExtension;
 use crate::smt_solver::extensions::monotonicity::{
     MonotonicityEncoding, build_monotonicity_extension,
 };
+use crate::smt_solver::extensions::trap_spaces::build_trap_space_extension;
 use crate::smt_solver::utils::{MapDynAst, TypedAst};
-use crate::smt_solver::{FunctionData, FunctionDataRegistry, SoftConstraintStrategy, Solver};
+use crate::smt_solver::{
+    FnSpec, FunctionData, FunctionDataRegistry, SoftConstraintStrategy, Solver,
+};
 
 use anyhow::bail;
 use biodivine_lib_param_bn::VariableId;
@@ -45,6 +52,8 @@ impl Encoder for ProblemEncoder {
             .unwrap_or_else(|| panic!("Variable `{variable:?}` not found."))
     }
 
+    /// An application of the wild-type uninterpreted update function to `args`, or, for a fully
+    /// specified one, its update expression with the regulators replaced by `args`.
     fn mk_update_function_call(&self, variable: VariableId, args: &[TypedAst]) -> TypedAst {
         let function = self.update_function(variable);
 
@@ -88,14 +97,55 @@ impl Encoder for ProblemEncoder {
             }
         }
     }
+
+    /// The wild-type encoding of `spec`:
+    /// - An uninterpreted update function keeps `spec` as it is;
+    /// - A fully specified one has no symbol to attach `spec` to, so it becomes the formula
+    ///   `forall x: x in box -> f_v(x) in out`, with the update expression inlined
+    ///   ([`Encoder::mk_update_function_call`]). That formula has no function symbols: only the
+    ///   bound atoms of `spec` can remain free.
+    fn encode_update_function_spec(
+        &self,
+        variable: VariableId,
+        spec: FnSpec,
+    ) -> UpdateFunctionSpec {
+        match self.update_function(variable) {
+            UpdateFunctionDefinition::Uninterpreted(_) => UpdateFunctionSpec {
+                specification: Some(spec),
+                formula: None,
+            },
+            // TODO: Under the instantiated encodings, this quantified formula is asserted next to
+            //       the instantiation lemmas of the monotonicity and trap-space extensions (which
+            //       only see applications of uninterpreted functions). We should formally prove
+            //       that this combination is correct (this should hold because the quantified
+            //       formula has no function symbols, but the shared atoms may require some
+            //       reasoning).
+            UpdateFunctionDefinition::FullySpecified(_) => UpdateFunctionSpec {
+                specification: None,
+                formula: Some(spec.mk_quantified_with(|inputs| {
+                    let inputs = inputs
+                        .iter()
+                        .cloned()
+                        .map(TypedAst::Bool)
+                        .collect::<Vec<_>>();
+                    self.mk_update_function_call(variable, &inputs)
+                        .as_bool()
+                        .expect("Precondition violation: Specifications are Boolean only.")
+                        .clone()
+                })),
+            },
+        }
+    }
 }
 
 impl ProblemEncoder {
-    /// Create function declarations and state atoms, then internally configure the bounded-int and
-    /// monotonicity extensions. Does not construct a [`Solver`].
+    /// Create function declarations and state atoms, register the specifications of update
+    /// functions, then internally configure the bounded-int, monotonicity, trap-space, and
+    /// `all_fixed_points` CEGAR extensions. Does not construct a [`Solver`].
     ///
     /// If `propagate_observations` is set to `true`, the encoder will try to inline known
-    /// values of atoms that are fully determined by observations.
+    /// values of atoms that are fully determined by observations and bindings of variables in
+    /// spaces (see `propagate_observations`).
     ///
     /// The monotonicity extension is built from `monotonicity` via [`build_monotonicity_extension`].
     /// `optimize_boolean_quantifiers` is forwarded there and is only used by
@@ -113,6 +163,7 @@ impl ProblemEncoder {
         optimize_boolean_quantifiers: bool,
     ) -> Result<Self, anyhow::Error> {
         problem.validate_perturbations()?;
+        problem.validate_spaces()?;
         let mut encoder = ProblemEncoder {
             update_functions: problem
                 .variables()
@@ -137,26 +188,7 @@ impl ProblemEncoder {
         };
 
         if propagate_observations {
-            // For each state, find observations that reason about this state. In these observations,
-            // detect exact observations and use those to replace current free atoms with known
-            // state values. Value propagation fixes shared state atoms, so the perturbation tag
-            // is ignored.
-            for (constraint, _) in encoder.problem.constraints() {
-                let Some(constraint) = constraint.downcast_ref::<ValueComparison>() else {
-                    continue;
-                };
-                let Some((state, var, value)) = constraint.as_assignment() else {
-                    continue;
-                };
-
-                let atoms = encoder
-                    .state_atoms
-                    .get_mut(&state)
-                    .expect("Unreachable: State must exist.");
-                let val_const = encoder.problem[var].ast_type().new_value(value);
-                atoms.insert(var, val_const);
-                info!("Propagated value of `{var:?}` in state `{state}` to `{value}.");
-            }
+            encoder.propagate_observations();
         }
 
         // Declare the uninterpreted update functions with their domains. Their monotone
@@ -271,6 +303,45 @@ impl ProblemEncoder {
             }
         }
 
+        // Subspace specifications of trap spaces and of direct cube-based specs (through the
+        // encoder of their perturbation). Their variants need to already have monotonicity
+        // information, which the loop above registers, so they need to come in a second pass.
+        for (constraint, perturbation) in encoder.problem.constraints() {
+            let trap_space = constraint.downcast_ref::<SpaceIsTrapSpace>();
+            let function_on_space = constraint.downcast_ref::<UpdateFunctionOnSpace>();
+            if trap_space.is_none() && function_on_space.is_none() {
+                continue;
+            }
+            let constraint_encoder: &dyn Encoder = match perturbation {
+                Some(name) => &*perturbation_encoders
+                    .entry(name.as_str())
+                    .or_insert_with(|| encoder.perturbation_encoder(name)),
+                None => &encoder,
+            };
+            let context = match perturbation {
+                Some(name) => format!(" under perturbation `{name}`"),
+                None => String::new(),
+            };
+
+            if let Some(c) = trap_space {
+                info!(
+                    "Configuring: space `{}` is a trap space{context}.",
+                    c.space()
+                );
+                c.register_specifications(&encoder, constraint_encoder, &mut function_data)?;
+            }
+
+            if let Some(c) = function_on_space {
+                info!(
+                    "Configuring: the update of `{}` is {} on space `{}`{context}.",
+                    encoder.problem[c.variable()].name,
+                    u8::from(c.output()),
+                    c.space()
+                );
+                c.register_specification(&encoder, constraint_encoder, &mut function_data)?;
+            }
+        }
+
         // The registry is now complete; from now on it becomes shared and read-only.
         let function_data = Rc::new(function_data);
         encoder.function_data = Rc::clone(&function_data);
@@ -282,13 +353,22 @@ impl ProblemEncoder {
             optimize_boolean_quantifiers,
         );
 
+        // The trap-space extension, only if some function has a specification.
+        // By default, this is added after the monotonicity extension.
+        let trap_spaces_ext = function_data
+            .functions()
+            .any(|it| it.has_specifications())
+            .then(|| build_trap_space_extension(monotonicity, Rc::clone(&function_data)));
+
         // Last: All CEGAR extensions that require model decoding must come after lazy (post-check)
-        // extensions, such as lazy monotonicity (see `AllFixedPointsCegarExtension`).
+        // extensions, such as lazy monotonicity, and after the trap-space extension (see
+        // `AllFixedPointsCegarExtension`).
         let cegar = (!all_fixed_points.is_empty())
             .then(|| AllFixedPointsCegarExtension::new(function_data, all_fixed_points));
 
         let mut extensions: Vec<DynSolverExtension> =
             vec![Box::new(bounded_int_ext), monotonicity_ext];
+        extensions.extend(trap_spaces_ext.map(|it| it as DynSolverExtension));
         extensions.extend(cegar.map(|it| Box::new(it) as DynSolverExtension));
 
         encoder.extensions = Some(extensions);
@@ -452,11 +532,14 @@ impl ProblemEncoder {
         Ok(solver)
     }
 
-    /// Assert every constraint into an already constructed [`Solver`].
+    /// Assert that every declared space is non-empty, then assert every constraint into an already
+    /// constructed [`Solver`].
     ///
     /// A constraint with a perturbation name is asserted through the [`PerturbationEncoder`]
     /// for that name, built once per perturbation. Other constraints use this wild-type encoder.
     pub(crate) fn assert_into(&self, solver: &mut Solver) -> Result<(), anyhow::Error> {
+        self.assert_spaces_not_empty(solver)?;
+
         let encoders = self
             .problem
             .perturbations()
@@ -473,6 +556,61 @@ impl ProblemEncoder {
                 None => self,
             };
             constraint.assert_self(encoder, solver)?;
+        }
+        Ok(())
+    }
+
+    /// Add `spec` of the update function of `variable` to `function_data`, if:
+    /// - the function is uninterpreted, and
+    /// - `spec` stays a specification under `encoder` ([`Encoder::encode_update_function_spec`]),
+    ///   i.e., it is not turned entirely into a formula.
+    ///
+    /// The formula part, if any, is not added here: the constraint asserts it itself.
+    ///
+    /// Arguments:
+    /// - `self` (the wild type) gives the declaration.
+    /// - `encoder` is the constraint's: `self`, or its perturbation encoder.
+    ///
+    /// Used by [`Self::prepare`], after all monotone arguments are registered.
+    pub(crate) fn register_specification(
+        &self,
+        encoder: &dyn Encoder,
+        variable: VariableId,
+        spec: FnSpec,
+        function_data: &mut FunctionDataRegistry,
+    ) -> Result<(), anyhow::Error> {
+        let Some(declaration) = self.update_function(variable).as_uninterpreted() else {
+            return Ok(());
+        };
+        if let Some(spec) = encoder
+            .encode_update_function_spec(variable, spec)
+            .specification
+        {
+            function_data
+                .get_mut(&declaration.name())
+                .expect("Correctness violation: Uninterpreted function must be declared.")
+                .add_specification(spec)?;
+        }
+        Ok(())
+    }
+
+    /// Assert `low <= high` for every variable of every space: spaces cannot be empty (to
+    /// allow for optional spaces, we can use a selector variable).
+    ///
+    /// **Boolean only**, like spaces.
+    fn assert_spaces_not_empty(&self, solver: &mut Solver) -> Result<(), anyhow::Error> {
+        for name in self.problem.spaces() {
+            let conjuncts = self
+                .problem
+                .variables()
+                .map(|variable| {
+                    let (low, high) = space_bounds(self, &name, variable);
+                    low.implies(high)
+                })
+                .collect::<Vec<_>>();
+
+            info!("Asserting: space `{name}` is not empty.");
+            solver.assert(&Bool::and(&conjuncts))?;
         }
         Ok(())
     }
@@ -562,14 +700,14 @@ impl ProblemEncoder {
                 .expect("Correctness violation: Only a candidate can be unperturbed.")
                 .not();
         };
-        let mut clause = Vec::from_iter(selector.cloned());
+        let mut conjuncts = Vec::from_iter(selector.cloned());
         if let Some(atom) = self.perturbation_value_atom(perturbation, element) {
-            clause.push(
+            conjuncts.push(
                 atom.eq(&atom.ast_type().new_value(value))
                     .expect("Correctness violation: Atom and its value are incomparable."),
             );
         }
-        Bool::and(&clause)
+        Bool::and(&conjuncts)
     }
 
     /// Creates the SMT constants of each perturbation: one atom per inferred value, and one

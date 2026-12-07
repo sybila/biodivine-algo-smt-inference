@@ -1,0 +1,10 @@
+# Minimal 3-variable PSBN for testing trap-space inference.
+
+x -?? y
+y -?? z
+
+#! space : declare : box1
+#! comparison : equal : `#box1/x` : 1 :
+#! comparison : equal : `#box1/y` : `*` :
+#! comparison : equal : `#box1/z` : 0 :
+#! space : trap_space : box1 :

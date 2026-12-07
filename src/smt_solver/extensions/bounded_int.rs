@@ -3,6 +3,7 @@ use crate::smt_solver::extensions::FunctionName;
 use crate::smt_solver::utils::extract_int_functions;
 use anyhow::{anyhow, bail};
 use linked_hash_set::LinkedHashSet;
+use log::info;
 use std::collections::BTreeMap;
 use z3::ast::{Ast, Bool, Int};
 use z3::{FuncDecl, SortKind};
@@ -147,6 +148,12 @@ impl SolverExtension for BoundedIntExtension {
                 .entry(name)
                 .or_default()
                 .extend(int_functions);
+        }
+        if !new_bound_assertions.is_empty() {
+            info!(
+                "Bounded ints: {} domain bound(s) asserted.",
+                new_bound_assertions.len()
+            );
         }
         Ok(new_bound_assertions)
     }

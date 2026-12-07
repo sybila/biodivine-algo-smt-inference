@@ -1,6 +1,4 @@
-use biodivine_algo_smt_inference::bn_inference::constraints::{
-    SoftConstraint, StateIsFixedPoint, ValueComparison,
-};
+use biodivine_algo_smt_inference::bn_inference::constraints::SoftConstraint;
 use biodivine_algo_smt_inference::bn_inference::{
     BlockingAtom, EnumerationOptions, InferenceProblem, ProblemEncoder,
 };
@@ -9,8 +7,13 @@ use biodivine_algo_smt_inference::smt_solver::extensions::all_fixed_points_cegar
 };
 use biodivine_algo_smt_inference::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use biodivine_algo_smt_inference::smt_solver::extensions::projection_enumeration::PointBlockingStrategy;
+use biodivine_algo_smt_inference::smt_solver::extensions::trap_spaces::{
+    InstantiatedEagerTrapSpaces, InstantiatedLazyTrapSpaces,
+};
 use biodivine_algo_smt_inference::smt_solver::utils::{IntFunction, model_eval_bool};
-use biodivine_algo_smt_inference::smt_solver::{SoftConstraintStrategy, Solver};
+use biodivine_algo_smt_inference::smt_solver::{
+    DEFAULT_CNF_EXPANSION_CUTOFF, SoftConstraintStrategy, Solver,
+};
 use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation, VariableId};
 use clap::Parser;
 use clap::builder::PossibleValuesParser;
@@ -76,9 +79,30 @@ struct Arguments {
     #[clap(long, default_value = "true")]
     boolean_quantifier_optimization: Option<bool>,
 
-    /// Automatically propagates exact state observations, simplifying the SMT query
+    /// Automatically propagates exact state observations and the space bounds fixed by trap-space
+    /// bindings, simplifying the SMT query
     #[clap(long, default_value = "true")]
     propagate_observations: Option<bool>,
+
+    /// A search heuristic that makes the solver prefer `*` for space values that are not
+    /// directly specified. This can help reduce the number of added trap space lemmas (under
+    /// instantiated strategies). It changes only which solution is found first, not which
+    /// solutions exist.
+    #[clap(long, default_value = "true")]
+    bias_subspaces_to_any: Option<bool>,
+
+    /// When solving a problem involving trap space constraints with the `instantiated-lazy`
+    /// strategy, only add the consistency lemmas between the trap spaces of an update function
+    /// once its other trap-space lemmas hold. Currently enabled by default.
+    #[clap(long, default_value = "true")]
+    defer_lazy_consistency_lemmas: Option<bool>,
+
+    /// When solving a problem involving trap space constraints with an `instantiated-*` strategy,
+    /// a consistency lemma between two trap spaces whose CNF has at most this many clauses is
+    /// asserted as that CNF, a larger one as a single disjunction (`0`: always a single
+    /// disjunction).
+    #[clap(long, default_value_t = DEFAULT_CNF_EXPANSION_CUTOFF)]
+    cnf_expansion_cutoff: u64,
 
     /// If set to `true`, the solver will print the inferred update functions for all variables.
     #[clap(long, default_value = "false")]
@@ -111,7 +135,14 @@ struct Arguments {
 
     /// Log level verbosity. Flag `-v` sets log level to 'info'. Manually, you can specify: 'trace', 'debug', 'info', 'warn', or 'error'.
     /// Settings 'info', 'debug' and 'trace' also enable verbose logging within Z3.
-    #[arg(long, short, num_args = 0..=1, default_missing_value = "info", require_equals = true)]
+    #[arg(
+        long,
+        short,
+        num_args = 0..=1,
+        default_missing_value = "info",
+        require_equals = true,
+        value_parser = ["trace", "debug", "info", "warn", "error"]
+    )]
     verbose: Option<String>,
 
     /// The number of solutions to enumerate (at least 1). May not include all unique solutions
@@ -123,12 +154,15 @@ struct Arguments {
     /// Items in which enumerated solutions must differ (repeatable; see README for details):
     ///   - states: `*/*` all, `state/*` one state, `*/var` one variable in all states,
     ///     `state/var` one variable in one state
+    ///   - spaces: `#*/*` all, `#space/*` one space, `#*/var` one variable in all spaces,
+    ///     `#space/var` one variable in one space (its value: `0` = [0, 0], `1` = [1, 1],
+    ///     or `*` = [0, 1])
     ///   - functions: `$*` all, `$var` the update function of `var`
     ///   - perturbations: `@*/*` all, `@p/*` all of perturbation `p`, `@p/var` variable `var`
     ///     in `p`, `@p/r->t` regulation `r -> t` in `p`
     ///   - soft constraints: `%soft` maximal sets of satisfied soft constraints (requires
     ///     `--soft-constraint-strategy=enforced`)
-    #[clap(long, verbatim_doc_comment, value_parser = parse_blocking_atom, default_values = ["*/*", "$*", "@*/*"])]
+    #[clap(long, verbatim_doc_comment, value_parser = parse_blocking_atom, default_values = ["*/*", "#*/*", "$*", "@*/*"])]
     projection: Vec<BlockingAtom>,
 
     /// Which points of the update functions are blocked during enumeration (for `$` projections).
@@ -216,7 +250,7 @@ fn report_solution(
                 info!("Inferred Boolean network exported to {output_path}.");
             }
             Err(err) => {
-                error!("Unable to decode Boolean network. {err}");
+                error!("Unable to decode the Boolean network: {err}.");
             }
         }
     }
@@ -313,13 +347,27 @@ fn print_details(
 
     if args.print_state_valuations {
         println!("--- States ---");
-        for state in encoder.problem.states() {
+        for state in encoder.problem.non_space_states() {
             let values = encoder
                 .decode_state(&state, model)
                 .into_iter()
                 .map(|(var, value)| format!("{} = {value}", psbn.get_variable_name(var)))
                 .collect::<Vec<_>>();
             println!("{state}: {}", values.join(", "));
+        }
+
+        // A space is one line with the value of each variable (`0` = `[0, 0]`, `1` = `[1, 1]`,
+        // `*` = `[0, 1]`) instead of its two bound states.
+        for space in encoder.problem.spaces() {
+            let values = encoder
+                .decode_space(&space, model)
+                .into_iter()
+                .map(|(var, space_value)| {
+                    let space_value = space_value.map_or("empty".to_string(), |it| it.to_string());
+                    format!("{} = {space_value}", psbn.get_variable_name(var))
+                })
+                .collect::<Vec<_>>();
+            println!("{space}: {}", values.join(", "));
         }
     }
 
@@ -403,7 +451,7 @@ fn print_soft_constraints(
         if !is_satisfied {
             data.violated_constraints += 1;
             data.violated += &constraint.weight;
-            debug!("Violated: `{constraint:?}`");
+            debug!("Violated: `{constraint:?}`.");
         }
     }
 
@@ -495,7 +543,7 @@ fn main() -> Result<(), anyhow::Error> {
             "info" => log::LevelFilter::Info,
             "warn" => log::LevelFilter::Warn,
             "error" => log::LevelFilter::Error,
-            _ => log::LevelFilter::Info,
+            _ => unreachable!("`verbose` only accepts the levels above"),
         };
 
         env_logger::Builder::from_default_env()
@@ -514,24 +562,12 @@ fn main() -> Result<(), anyhow::Error> {
     let psbn = BooleanNetwork::try_from(model_string.as_str()).map_err(anyhow::Error::msg)?;
     let psbn = Rc::new(psbn.name_implicit_parameters());
 
-    info!("Loading observations and collecting fixed-point specification...");
+    info!("Reading the annotations of the model...");
 
     let annotations = ModelAnnotation::from_model_string(&model_string);
 
-    // Legacy `#fix` JSON observations. Keep for backwards compatibility with the old CLI.
-    let mut observations = BTreeMap::new();
-    #[allow(clippy::iter_over_hash_type)]
-    if let Some(fix_node) = annotations.get_child(&["fix"]) {
-        for (fp_id, fp_values) in fix_node.children() {
-            let json_str = fp_values.value().expect("Missing annotation value");
-            let map: BTreeMap<String, u32> =
-                serde_json::from_str(json_str).expect("Failed to parse fixed-point string as JSON");
-            observations.insert(fp_id.to_string(), map);
-        }
-    }
-
     info!(
-        "Building solver using `{}` soft constraint strategy and `{}` monotonicity encoding..",
+        "Building solver using `{}` soft constraint strategy and `{}` monotonicity encoding...",
         args.soft_constraint_strategy, args.solver
     );
 
@@ -550,20 +586,6 @@ fn main() -> Result<(), anyhow::Error> {
     inference_problem.initialize_regulations(psbn.as_graph())?;
     inference_problem.initialize_update_expressions(&psbn)?;
     inference_problem.initialize_regulation_constraints(psbn.as_graph())?;
-
-    for (state_name, observation) in &observations {
-        assert!(inference_problem.declare_state(state_name.as_str()));
-        inference_problem.assert_constraint(StateIsFixedPoint::new(state_name.as_str()))?;
-        for (var_name, value) in observation {
-            let var_id = psbn
-                .as_graph()
-                .find_variable(var_name)
-                .unwrap_or_else(|| panic!("Unknown variable: `{var_name}`"));
-            inference_problem.assert_constraint(ValueComparison::variable_assignment(
-                state_name, var_id, *value,
-            ))?;
-        }
-    }
 
     inference_problem.initialize_constraints_and_weights(&psbn, &annotations)?;
 
@@ -589,9 +611,24 @@ fn main() -> Result<(), anyhow::Error> {
         optimal_only: args.optimal_only,
     });
     let mut solver = encoder.into_solver(soft_strategy, enumeration.as_ref())?;
+
+    // Set configuration flags for the extensions.
     if let Some(all_fixed_points) = solver.find_extension_mut::<AllFixedPointsCegarExtension>() {
         all_fixed_points.set_max_cex_per_prop_per_round(args.cegar_max_cex_per_prop_per_round);
     }
+    if let Some(trap_spaces) = solver.find_extension_mut::<InstantiatedEagerTrapSpaces>() {
+        trap_spaces.set_cnf_expansion_cutoff(args.cnf_expansion_cutoff);
+    }
+    if let Some(trap_spaces) = solver.find_extension_mut::<InstantiatedLazyTrapSpaces>() {
+        trap_spaces
+            .set_defer_consistency_lemmas(args.defer_lazy_consistency_lemmas.unwrap_or(true));
+        trap_spaces.set_cnf_expansion_cutoff(args.cnf_expansion_cutoff);
+    }
+
+    if args.bias_subspaces_to_any.unwrap_or(true) {
+        encoder.bias_subspaces_to_any(&mut solver);
+    }
+
     let encoder = Rc::new(encoder);
 
     // The number of the solution being optimized, and of its intermediate models so far.
@@ -657,7 +694,10 @@ fn main() -> Result<(), anyhow::Error> {
     info!("Checking for solution...");
 
     let sat = if args.solutions > 1 {
-        info!("Enumeration projection: {:?}", args.projection);
+        info!(
+            "Solution enumeration is on: using projection {:?}.",
+            args.projection
+        );
         let found = solver.check_enumerate(|solver, model, index| {
             info!("Found valid solution {index}.");
             report_solution(&encoder, solver, model, &psbn, &args, Some(index))?;
