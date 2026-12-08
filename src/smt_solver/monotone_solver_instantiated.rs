@@ -73,6 +73,10 @@ struct FunctionMonotonicityData {
     specification_lemma_count: usize,
     // Count of consistency lemmas already asserted for this function.
     consistency_lemma_count: usize,
+    // Count of assertions of the consistency lemmas already asserted for this function.
+    // This may differ from the number of consistency lemmas generated, because some lemmas
+    // may be broken down and asserted as multiple assertions (e.g. as CNF clauses).
+    consistency_assertion_count: usize,
 }
 
 impl FunctionMonotonicityData {
@@ -216,26 +220,26 @@ impl FunctionMonotonicityData {
                 && new_spec.up.can_have_disjoint_output(&other_spec.down)
             {
                 // No need to call `handle_assert` here, as these lemmas do not contain any function applications.
-                for lemma in FnSpec::mk_assertion_hybrid(
+                assert_consistency_lemma(
+                    solver,
                     &new_spec.up,
                     &other_spec.down,
                     cnf_expansion_cutoff,
-                ) {
-                    solver.assert(&lemma);
-                    self.consistency_lemma_count += 1;
-                }
+                    &mut self.consistency_lemma_count,
+                    &mut self.consistency_assertion_count,
+                );
             }
             if other_spec.up.can_have_overlap_inputs(&new_spec.down)
                 && other_spec.up.can_have_disjoint_output(&new_spec.down)
             {
-                for lemma in FnSpec::mk_assertion_hybrid(
+                assert_consistency_lemma(
+                    solver,
                     &other_spec.up,
                     &new_spec.down,
                     cnf_expansion_cutoff,
-                ) {
-                    solver.assert(&lemma);
-                    self.consistency_lemma_count += 1;
-                }
+                    &mut self.consistency_lemma_count,
+                    &mut self.consistency_assertion_count,
+                );
             }
             //println!("[{}; arity={}] Lemma count: {}", self.name, self.signature.0.len(), self.consistency_lemma_count);
         }
@@ -343,6 +347,7 @@ impl FunctionMonotonicityData {
                         self.space_specifications.len(),
                         table,
                         cnf_expansion_cutoff,
+                        &mut self.consistency_assertion_count,
                     );
                     self.consistency_lemma_count += count;
                     count
@@ -477,9 +482,33 @@ fn lazily_assert_specification_lemmas(
     created_lemmas
 }
 
+/// Assert the consistency lemma of `a` and `b` (as the assertions of
+/// `FnSpec::mk_assertion_hybrid`), and add to the counts. The lemma counter is
+/// incremented by one if the lemma has any assertions, and the assertion counter
+/// is incremented by the number of assertions for the lemma.
+fn assert_consistency_lemma(
+    solver: &mut impl AbstractSolver,
+    a: &FnSpec,
+    b: &FnSpec,
+    cnf_expansion_cutoff: u64,
+    lemma_count: &mut usize,
+    assertion_count: &mut usize,
+) {
+    let assertions = FnSpec::mk_assertion_hybrid(a, b, cnf_expansion_cutoff);
+    if !assertions.is_empty() {
+        *lemma_count += 1;
+    }
+    for lemma in assertions {
+        solver.assert(&lemma);
+        *assertion_count += 1;
+    }
+}
+
 /// Check all pairs of function space specifications for this function in the given `model`.
 /// If a pair violates any consistency lemma, lazily generate the lemmas necessary to prevent
 /// these breaking cases in future models.
+///
+/// Returns the number of lemmas, and adds the number of their assertions to `assertion_count`.
 ///
 /// Currently, this method only can handle Boolean functions.
 fn lazily_assert_consistency_lemmas(
@@ -487,6 +516,7 @@ fn lazily_assert_consistency_lemmas(
     spec_count: usize,
     spec_table: &EvaluatedSpecTable,
     cnf_expansion_cutoff: u64,
+    assertion_count: &mut usize,
 ) -> usize {
     if spec_count < 2 {
         return 0;
@@ -517,12 +547,14 @@ fn lazily_assert_consistency_lemmas(
                         debug!(
                             "Asserting: Lazy consistency lemma for {one_spec:?} and {zero_spec:?}."
                         );
-                        for lemma in
-                            FnSpec::mk_assertion_hybrid(one_spec, zero_spec, cnf_expansion_cutoff)
-                        {
-                            solver.assert(&lemma);
-                            created_lemmas += 1;
-                        }
+                        assert_consistency_lemma(
+                            solver,
+                            one_spec,
+                            zero_spec,
+                            cnf_expansion_cutoff,
+                            &mut created_lemmas,
+                            assertion_count,
+                        );
                     }
                 }
             }
@@ -623,6 +655,16 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
         self.function_info
             .values()
             .map(|v| v.consistency_lemma_count)
+            .sum()
+    }
+
+    /// Count the number of assertions of the asserted consistency lemmas. This may differ
+    /// from the number of consistency lemmas generated, because some lemmas may be broken
+    /// down and asserted as multiple assertions (e.g. as CNF clauses).
+    pub fn count_used_consistency_assertions(&self) -> usize {
+        self.function_info
+            .values()
+            .map(|v| v.consistency_assertion_count)
             .sum()
     }
 
@@ -731,6 +773,7 @@ impl<INNER: AbstractSolver> InstantiatedMonotoneSolver<INNER> {
                 monotonicity_lemma_count: 0,
                 specification_lemma_count: 0,
                 consistency_lemma_count: 0,
+                consistency_assertion_count: 0,
                 space_specifications: LinkedHashSet::new(),
             }))
     }
@@ -845,10 +888,11 @@ impl<INNER: AbstractSolver> AbstractSolver for InstantiatedMonotoneSolver<INNER>
         loop {
             // We need a loop because in lazy mode, the first result may not be final.
             info!(
-                "Starting the search with {} monotonicity lemmas, {} specification lemmas, and {} consistency lemmas.",
+                "Starting the search with {} monotonicity lemmas, {} specification lemmas, and {} consistency lemmas (broken down as {} assertions).",
                 self.count_used_monotonicity_lemmas(),
                 self.count_used_specification_lemmas(),
-                self.count_used_consistency_lemmas()
+                self.count_used_consistency_lemmas(),
+                self.count_used_consistency_assertions()
             );
 
             let start = Instant::now();
@@ -859,10 +903,11 @@ impl<INNER: AbstractSolver> AbstractSolver for InstantiatedMonotoneSolver<INNER>
                 // If the result is not SAT, the result is always final.
                 // If the lazy lemma creation is turned off, the result is also always final.
                 info!(
-                    "Found exact solution using {} monotonicity lemmas, {} specification lemmas, and {} consistency lemmas.",
+                    "Found exact solution using {} monotonicity lemmas, {} specification lemmas, and {} consistency lemmas (broken down as {} assertions).",
                     self.count_used_monotonicity_lemmas(),
                     self.count_used_specification_lemmas(),
-                    self.count_used_consistency_lemmas()
+                    self.count_used_consistency_lemmas(),
+                    self.count_used_consistency_assertions()
                 );
                 return result;
             } else {
@@ -882,6 +927,7 @@ impl<INNER: AbstractSolver> AbstractSolver for InstantiatedMonotoneSolver<INNER>
             let mut created_mono_lemmas = 0usize;
             let mut created_spec_lemmas = 0usize;
             let mut created_consistency_lemmas = 0usize;
+            let consistency_assertions_before = self.count_used_consistency_assertions();
             for fun_data in self.function_info.values_mut() {
                 let (mono, spec, consistency) = fun_data.lazily_assert_lemmas(
                     &mut self.inner,
@@ -903,18 +949,21 @@ impl<INNER: AbstractSolver> AbstractSolver for InstantiatedMonotoneSolver<INNER>
             if created_lemmas == 0 {
                 // All lazy lemmas are satisfied. We can actually report the SAT result.
                 info!(
-                    "Lazy lemma creation converged with {} monotonicity lemmas, {} specification lemmas, and {} consistency lemmas.",
+                    "Lazy lemma creation converged with {} monotonicity lemmas, {} specification lemmas, and {} consistency lemmas (broken down as {} assertions).",
                     self.count_used_monotonicity_lemmas(),
                     self.count_used_specification_lemmas(),
-                    self.count_used_consistency_lemmas()
+                    self.count_used_consistency_lemmas(),
+                    self.count_used_consistency_assertions()
                 );
                 return result;
             } else {
                 info!(
-                    "Generated {created_mono_lemmas} additional monotonicity lemmas, {created_spec_lemmas} additional specification lemmas, and {created_consistency_lemmas} additional consistency lemmas. Total lemmas: {} monotonicity, {} specification, {} consistency.",
+                    "Generated {created_mono_lemmas} additional monotonicity lemmas, {created_spec_lemmas} additional specification lemmas, and {created_consistency_lemmas} additional consistency lemmas (broken down as {} assertions). Total lemmas: {} monotonicity, {} specification, {} consistency (broken down as {} assertions).",
+                    self.count_used_consistency_assertions() - consistency_assertions_before,
                     self.count_used_monotonicity_lemmas(),
                     self.count_used_specification_lemmas(),
-                    self.count_used_consistency_lemmas()
+                    self.count_used_consistency_lemmas(),
+                    self.count_used_consistency_assertions()
                 );
 
                 if self.force_lazy_reinitialization {
