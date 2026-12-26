@@ -395,7 +395,26 @@ fn check_perturbed_target(
     perturbation: &str,
     target: &[(&str, SpaceValue)],
 ) -> Result<BTreeSet<Vec<SpaceValue>>, anyhow::Error> {
-    check_target_full(aeon, target, true, Some(perturbation))
+    check_target_full(aeon, target, true, Some(perturbation), true)
+}
+
+/// Same as [`check_perturbed_target`], but allows the oracle to find no trap space (e.g. a
+/// target inconsistent with the perturbation).
+fn check_perturbed_target_allowing_empty(
+    aeon: &str,
+    perturbation: &str,
+    target: &[(&str, SpaceValue)],
+) -> Result<BTreeSet<Vec<SpaceValue>>, anyhow::Error> {
+    check_target_full(aeon, target, true, Some(perturbation), false)
+}
+
+/// Same as [`check_perturbed_target`], but with `include_target` set to `false`.
+fn check_perturbed_target_excluding(
+    aeon: &str,
+    perturbation: &str,
+    target: &[(&str, SpaceValue)],
+) -> Result<BTreeSet<Vec<SpaceValue>>, anyhow::Error> {
+    check_target_full(aeon, target, false, Some(perturbation), true)
 }
 
 fn check_target_with(
@@ -403,7 +422,7 @@ fn check_target_with(
     target: &[(&str, SpaceValue)],
     include_target: bool,
 ) -> Result<BTreeSet<Vec<SpaceValue>>, anyhow::Error> {
-    check_target_full(aeon, target, include_target, None)
+    check_target_full(aeon, target, include_target, None, true)
 }
 
 fn check_target_full(
@@ -411,6 +430,7 @@ fn check_target_full(
     target: &[(&str, SpaceValue)],
     include_target: bool,
     perturbation: Option<&str>,
+    require_non_empty: bool,
 ) -> Result<BTreeSet<Vec<SpaceValue>>, anyhow::Error> {
     let oracle_problem = problem_from_aeon(aeon)?;
     let target_values = resolve_target(&oracle_problem, target);
@@ -420,7 +440,7 @@ fn check_target_full(
     };
     let expected = oracle.maximal_trap_spaces_with(&target_values, include_target);
     assert!(
-        !expected.is_empty(),
+        !require_non_empty || !expected.is_empty(),
         "the oracle must find at least one maximal trap space"
     );
 
@@ -846,6 +866,60 @@ fn matches_oracle_with_regulation_perturbation() -> Result<(), anyhow::Error> {
     ] {
         check_perturbed_target(&aeon, "reg_b_c_1", target)?;
     }
+    Ok(())
+}
+
+/// Perturbations that make the target infeasible yield an empty result, excluding the target
+/// works under a perturbation, and a perturbation mixing a variable and a regulation entry is
+/// applied consistently.
+#[test]
+fn perturbation_edge_cases_match_oracle() -> Result<(), anyhow::Error> {
+    let graph = "a -?? a\na -?? b\nb -?? a\nb -?? b\n";
+    let aeon = format!(
+        "{graph}\
+        #! perturbation : declare : ko_a\n\
+        #! perturbation : ko_a : must : variable : a : 0\n\
+        #! perturbation : declare : oe_b\n\
+        #! perturbation : oe_b : must : variable : b : 1\n\
+        #! perturbation : declare : combo\n\
+        #! perturbation : combo : must : variable : a : 1\n\
+        #! perturbation : combo : must : regulation : b : b : 0\n"
+    );
+
+    // A target inconsistent with the perturbation admits no trap space.
+    for (perturbation, target) in [
+        (
+            "ko_a",
+            &[("a", SpaceValue::One), ("b", SpaceValue::Any)][..],
+        ),
+        (
+            "oe_b",
+            &[("a", SpaceValue::Any), ("b", SpaceValue::Zero)][..],
+        ),
+    ] {
+        let expected = check_perturbed_target_allowing_empty(&aeon, perturbation, target)?;
+        assert!(expected.is_empty(), "perturbation {perturbation}");
+    }
+
+    // Excluding the target still works under a perturbation.
+    let expected = check_perturbed_target_excluding(
+        &aeon,
+        "ko_a",
+        &[("a", SpaceValue::Zero), ("b", SpaceValue::Any)],
+    )?;
+    assert!(!expected.contains(&vec![SpaceValue::Zero, SpaceValue::Any]));
+
+    // A perturbation mixing a variable entry and a regulation entry.
+    check_perturbed_target(
+        &aeon,
+        "combo",
+        &[("a", SpaceValue::Any), ("b", SpaceValue::Any)],
+    )?;
+    check_perturbed_target(
+        &aeon,
+        "combo",
+        &[("a", SpaceValue::One), ("b", SpaceValue::Any)],
+    )?;
     Ok(())
 }
 

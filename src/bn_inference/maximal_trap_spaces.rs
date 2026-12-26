@@ -1,11 +1,13 @@
 //! Enumeration of *maximal* trap spaces across all networks satisfying an inference problem.
 //!
-//! Given an [`InferenceProblem`] `P` (with valid networks `N(P)`) and a concrete target space
-//! `S`, [`enumerate_maximal_trap_spaces`] returns
+//! Given an [`InferenceProblem`] `P` (with valid networks `N(P)`), a concrete target space
+//! `S`, and a network context (the wild type by default, or the network under a selected named
+//! concrete fixed perturbation; see [`MaximalTrapSpacesOptions::perturbation`]),
+//! [`enumerate_maximal_trap_spaces`] returns
 //!
 //! ```text
-//! { T ⊆ S | ∃ N ∈ N(P): T is a trap space of N
-//!                       and no U with T ⊊ U ⊆ S is a trap space of N }.
+//! { T ⊆ S | ∃ N ∈ N(P): T is a trap space of N in the selected context
+//!                       and no U with T ⊊ U ⊆ S is a trap space of N in that context }.
 //! ```
 //!
 //! The result is the union over all valid networks: a space is reported if *some* valid network
@@ -15,8 +17,12 @@
 //! # Algorithm
 //!
 //! A fresh candidate space `T` is declared and constrained to be a trap space and a subspace of
-//! `target`. Candidates are then enumerated by an increasing bound `k` on the number of
-//! target-free variables that `T` fixes:
+//! `target`. The candidate trap-space constraint is added in the selected network context: as an
+//! ordinary wild-type constraint by default, or under the selected perturbation via
+//! [`crate::bn_inference::InferenceProblem::assert_perturbed_constraint`], so that trapness uses
+//! the [`crate::bn_inference::PerturbationEncoder`] (perturbed regulator arguments and
+//! perturbed variable outputs). Candidates are then enumerated by an increasing bound `k` on the
+//! number of target-free variables that `T` fixes:
 //!
 //! 1. For `k = 0, 1, ..., number of target-free variables`, solve under the temporary assumption
 //!    "at most `k` target-free variables are fixed by `T`" (see
@@ -33,7 +39,9 @@
 //!    `T != X` reports each distinct space once. The second conjunct excludes subspaces of a
 //!    larger trap space of the same network, while leaving the same `T` available for another
 //!    network in which `X` is not a trap space. `¬TrapSpace(X)` is quantifier-free (see
-//!    [`mk_not_trap_space_formula`]).
+//!    [`mk_not_trap_space_formula`]) and is built with the encoder of the selected context, so
+//!    its witness update-function calls also go through the
+//!    [`crate::bn_inference::PerturbationEncoder`] under a perturbation.
 //! 3. An UNSAT level only finishes the current bound: the loop continues with `k + 1`.
 //!
 //! Use [`for_each_maximal_trap_space`] for a streaming callback API and
@@ -41,9 +49,14 @@
 //!
 //! # Scope
 //!
-//! Boolean, unperturbed problems with hard constraints only. A problem with a perturbation or
-//! with any soft constraint (including a soft `all_fixed_points` property) is rejected, and
-//! non-Boolean models are rejected by the existing space validation.
+//! Boolean models with hard constraints. Trap spaces are evaluated for the wild-type network by
+//! default (`perturbation: None`), even when the inference problem declares perturbations. A
+//! selected perturbation must be concrete fixed: every entry is applied unconditionally (`must`)
+//! with a fixed constant value. Inferred (`?`) values and candidate (`may`) entries are rejected
+//! with an error pointing to issue
+//! <https://github.com/sybila/biodivine-algo-smt-inference/issues/18>. Problems with any soft
+//! constraint (including a soft `all_fixed_points` property) are rejected, and non-Boolean models
+//! are rejected by the existing space validation.
 //!
 //! # Why not a solver extension?
 //!
@@ -126,9 +139,14 @@ impl Default for MaximalTrapSpacesOptions {
 /// This is a convenience wrapper around [`for_each_maximal_trap_space`]; `options.max_solutions`
 /// limits the length of the returned vector.
 ///
-/// The method treats every inference constraint as hard and supports only unperturbed Boolean
-/// problems. An [`Err`] is returned when the problem or the target are invalid or unsupported,
-/// or when the underlying solver / encoder fails.
+/// The method treats every inference constraint as hard and supports Boolean models only. Trap
+/// spaces are evaluated for the wild-type network by default, or for the network under the
+/// selected named perturbation when [`MaximalTrapSpacesOptions::perturbation`] is set; a
+/// perturbation must be declared in the problem and consist only of `must` entries with fixed
+/// constant values (inferred values and candidates are rejected; see issue
+/// <https://github.com/sybila/biodivine-algo-smt-inference/issues/18>). An [`Err`] is returned
+/// when the problem, the target, or the selected perturbation are invalid or unsupported, or when
+/// the underlying solver / encoder fails.
 pub fn enumerate_maximal_trap_spaces(
     problem: InferenceProblem,
     target: &BTreeMap<VariableId, SpaceValue>,
@@ -150,7 +168,12 @@ pub fn enumerate_maximal_trap_spaces(
 /// reported. `options.max_solutions` stops the enumeration early as soon as that many spaces
 /// have been reported.
 ///
-/// Validation and supported problems are the same as for [`enumerate_maximal_trap_spaces`].
+/// Validation, the supported problems, and the perturbation context are the same as for
+/// [`enumerate_maximal_trap_spaces`]: Boolean hard-constraint problems only, wild type by default
+/// (`perturbation: None`), and a selected perturbation must be concrete fixed (`must` with fixed
+/// constant values), with inferred values and candidates rejected (see
+/// [`MaximalTrapSpacesOptions::perturbation`] and issue
+/// <https://github.com/sybila/biodivine-algo-smt-inference/issues/18>).
 pub fn for_each_maximal_trap_space<F>(
     mut problem: InferenceProblem,
     target: &BTreeMap<VariableId, SpaceValue>,
@@ -253,6 +276,9 @@ fn validate_concrete_fixed_perturbation(
             "The inference problem does not declare perturbation `{perturbation}`, which was selected for maximal trap space enumeration."
         );
     };
+    // Validate element references and fixed values first, so the error path below never formats
+    // an invalid element via `element.name(problem)`.
+    problem.validate_perturbations()?;
     for (element, entry) in entries {
         let kind = match (entry.mode, entry.value) {
             (PerturbationMode::Must, PerturbationValue::Fixed(_)) => continue,
