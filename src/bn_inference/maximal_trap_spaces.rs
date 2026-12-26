@@ -103,8 +103,11 @@ use crate::bn_inference::{
     PerturbationValue, ProblemEncoder, SpaceValue,
 };
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
+use crate::smt_solver::extensions::trap_spaces::{
+    InstantiatedEagerTrapSpaces, InstantiatedLazyTrapSpaces,
+};
 use crate::smt_solver::utils::{boolean_box_extremes, is_monotone_argument};
-use crate::smt_solver::{SoftConstraintStrategy, Solver};
+use crate::smt_solver::{DEFAULT_CNF_EXPANSION_CUTOFF, SoftConstraintStrategy, Solver};
 use anyhow::bail;
 use biodivine_lib_param_bn::VariableId;
 use log::info;
@@ -141,6 +144,13 @@ pub struct MaximalTrapSpacesOptions {
     /// regulators take only their worst-case extreme value. Larger expanded boxes keep the
     /// compact fresh-witness encoding. The default is 5 (`2^5 = 32` points per function).
     pub witness_expansion_cutoff: usize,
+    /// Prefer `*` for space values that are not directly specified (a heuristic; see
+    /// [`ProblemEncoder::bias_subspaces_to_any`]).
+    pub bias_subspaces_to_any: bool,
+    /// Forwarded to `InstantiatedLazyTrapSpaces::set_defer_consistency_lemmas`.
+    pub defer_lazy_consistency_lemmas: bool,
+    /// Forwarded to the trap-space extensions' `set_cnf_expansion_cutoff`.
+    pub cnf_expansion_cutoff: u64,
 }
 
 impl Default for MaximalTrapSpacesOptions {
@@ -153,6 +163,9 @@ impl Default for MaximalTrapSpacesOptions {
             max_solutions: None,
             perturbation: None,
             witness_expansion_cutoff: DEFAULT_WITNESS_EXPANSION_CUTOFF,
+            bias_subspaces_to_any: true,
+            defer_lazy_consistency_lemmas: true,
+            cnf_expansion_cutoff: DEFAULT_CNF_EXPANSION_CUTOFF,
         }
     }
 }
@@ -253,6 +266,16 @@ where
     // `FORBIDDEN` is the same strategy used by the explicit soft-constraint check above; it
     // also protects against a soft constraint getting past that check.
     let mut solver = encoder.into_solver(SoftConstraintStrategy::FORBIDDEN, None)?;
+    if let Some(trap_spaces) = solver.find_extension_mut::<InstantiatedEagerTrapSpaces>() {
+        trap_spaces.set_cnf_expansion_cutoff(options.cnf_expansion_cutoff);
+    }
+    if let Some(trap_spaces) = solver.find_extension_mut::<InstantiatedLazyTrapSpaces>() {
+        trap_spaces.set_defer_consistency_lemmas(options.defer_lazy_consistency_lemmas);
+        trap_spaces.set_cnf_expansion_cutoff(options.cnf_expansion_cutoff);
+    }
+    if options.bias_subspaces_to_any {
+        encoder.bias_subspaces_to_any(&mut solver);
+    }
     let perturbation_encoder = options
         .perturbation
         .as_deref()

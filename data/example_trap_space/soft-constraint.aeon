@@ -1,0 +1,7 @@
+# A model with a declared candidate space and a soft constraint, used to check that maximal
+# trap space enumeration rejects soft constraints clearly.
+a -?? a
+
+#! space : declare : M
+#! state : declare : s
+#! state : fixed_point : s : weight : 1

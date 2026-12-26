@@ -4,33 +4,55 @@ This repository implements a prototype tool for inference of logic-based models 
 
 ### Inference solver binaries
 
-The current new-stack binary is `solver_prototype`. It handles both exact and weighted problems via `--soft-constraint-strategy` (default `forbidden`). The previous binaries `inference_problem_solver` (exact) and `inference_problem_solver_weighted` (optimize) still exist on the deprecated stack.
+The current new-stack binary is `solver_prototype`. It handles both exact and weighted problems via `--soft-constraint-strategy` (default `forbidden`) and exposes its operations as commands. The previous binaries `inference_problem_solver` (exact) and `inference_problem_solver_weighted` (optimize) still exist on the deprecated stack.
 
 To build, make sure you have the Rust toolchain installed, then run `cargo build --release --bin solver_prototype`. The resulting binary should be located in `./target/release/`.
 Alternatively, you can also directly run the solver using:
 ```
-cargo run --release --bin solver_prototype -- [OPTIONS] <INPUT_PATH>
+cargo run --release --bin solver_prototype -- [GLOBAL OPTIONS] COMMAND [COMMAND OPTIONS]
 ```
 
-Use `--help` to list the available options. The input file is an `.aeon` model file containing desired regulations of the influence graph, with the constraint language described below.
+The available commands are:
+- `solve` — the existing inference solve/enumeration behaviour, with usage
+  `solver_prototype [GLOBAL OPTIONS] solve [OPTIONS] <INPUT_PATH>`; its options are described below.
+- `maximal-trap-spaces` — enumerate maximal trap spaces of a declared candidate space; see
+  *Maximal trap space enumeration* below.
+
+There is no compatibility shim for the old command-less invocation
+(`solver_prototype [OPTIONS] <INPUT_PATH>`): all in-repository examples, tests, and benchmarks now
+use the `solve` command explicitly. Run `solver_prototype --help` and
+`solver_prototype <COMMAND> --help` for the complete option lists.
+
+Global options are shared by all commands. They may be given before or after `COMMAND`:
+- `--solver` — monotonicity strategy (see *Solver strategy* below);
+- `--boolean-quantifier-optimization`, `--propagate-observations`, `--max-spec-expansion-arity`,
+  `--bias-subspaces-to-any`, `--defer-lazy-consistency-lemmas`, and `--cnf-expansion-cutoff` —
+  encoding and trap-space options (described below);
+- `-v`/`--verbose` — logging verbosity.
+
+The input `.aeon` model (with the constraint language described below) is the positional
+`<INPUT_PATH>` argument of each command. The remaining options described in this section belong
+to `solve`, except where noted.
 
 
-**Reporting and solutions export:** By default, `solver_prototype` prints `0`/`1` to indicate that the query is UNSAT/SAT. If the Z3 engine answers with `UNKNOWN`, it is reported as an error. If the model is Boolean, you can print it to a file using `--output-path` (when enumerating, each solution goes to its own numbered file, e.g., `out.aeon` -> `out.1.aeon`, `out.2.aeon`, …). For Boolean and multivalued models, you can also print the update rules directly using a proprietary format with `--print-update-rules`, and state valuations with `--print-state-valuations`. `--print-perturbations` prints the value of each perturbed variable and regulation (see *Perturbations* section below). The `.aeon` output and the printed update rules always describe the unperturbed network. 
+**Reporting and solutions export (`solve`):** By default, `solve` prints `0`/`1` to indicate that the query is UNSAT/SAT. If the Z3 engine answers with `UNKNOWN`, it is reported as an error. If the model is Boolean, you can print it to a file using `--output-path` (when enumerating, each solution goes to its own numbered file, e.g., `out.aeon` -> `out.1.aeon`, `out.2.aeon`, …). For Boolean and multivalued models, you can also print the update rules directly using a proprietary format with `--print-update-rules`, and state valuations with `--print-state-valuations`. `--print-perturbations` prints the value of each perturbed variable and regulation (see *Perturbations* section below). The `.aeon` output and the printed update rules always describe the unperturbed network. 
 Each reported solution starts with a `=== Solution #n ===` header (without enumeration, only if something is printed), followed by a `--- … ---` section per print option; update rules name their arguments after the regulators.
 
-**Solver strategy:** Use `--solver` to choose a monotonicity strategy: `instantiated-eager` (default), `instantiated-lazy`, `quantified-individual`, or `quantified-merge`. If trap space constraints are present, they are enforced in the same way (eager or lazy instantiation, or quantified formulas).
+**Solver strategy (global):** Use `--solver` to choose a monotonicity strategy: `instantiated-eager` (default), `instantiated-lazy`, `quantified-individual`, or `quantified-merge`. If trap space constraints are present, they are enforced in the same way (eager or lazy instantiation, or quantified formulas).
 
-**Soft constraints:** Use `--soft-constraint-strategy` to choose how soft constraints are treated: `forbidden` (reject a problem that contains any soft constraint; default), `hard` (assert as hard), `ignored` (record but do not enforce), or `enforced` (optimize). 
+**Soft constraints (`solve`):** Use `--soft-constraint-strategy` to choose how soft constraints are treated: `forbidden` (reject a problem that contains any soft constraint; default), `hard` (assert as hard), `ignored` (record but do not enforce), or `enforced` (optimize). 
 `--print-soft-constraints` prints, per priority class, the penalty of every reported solution and the number of soft constraints it violates; under `enforced`, also the penalty bounds reported by Z3's optimization (when enumerating, each solution is optimal among those not yet enumerated, so its penalty can only grow). 
 
-**CEGAR:** `--cegar-max-cex-per-prop-per-round` and `--print-cegar-candidates` currently concern `all_fixed_points` properties (see *All fixed points* section below). 
+**CEGAR (`solve`):** `--cegar-max-cex-per-prop-per-round` and `--print-cegar-candidates` currently concern `all_fixed_points` properties (see *All fixed points* section below). 
 
-**Intermediate optimize solutions:** `--print-intermediate-results` prints incremental optimize models, each under a `=== Intermediate model #k (optimizing solution #n) ===` header (states, perturbations, and softs only; no update-rule decode or `.aeon` save). When enumerating, it applies to every solution, so the intermediate models are interleaved with the solutions.
+**Intermediate optimize solutions (`solve`):** `--print-intermediate-results` prints incremental optimize models, each under a `=== Intermediate model #k (optimizing solution #n) ===` header (states, perturbations, and softs only; no update-rule decode or `.aeon` save). When enumerating, it applies to every solution, so the intermediate models are interleaved with the solutions.
 
-**Trap space optimizations:** 
+**Trap space optimizations (global):** 
 - `--bias-subspaces-to-any` (default `true`): a search heuristic that makes the solver prefer `*` for variables in trap spaces that are not directly specified. This can help reduce the number of added trap space lemmas (under instantiated strategies). It changes only which solution is found first, not which solutions exist (under `--soft-constraint-strategy enforced`, the bias is weaker).
 - When solving problem involving trap space constraints with `instantiated-lazy` strategy, `--defer-lazy-consistency-lemmas` (default `true`) only adds the consistency lemmas between the trap spaces of an update function once its other trap-space lemmas hold. 
 - When solving problem involving trap space constraints with `instantiated-eager` or `instantiated-lazy`, `--cnf-expansion-cutoff` (default `32`) asserts a consistency lemma whose CNF has at most this many clauses directly as that CNF, and a larger one as a single disjunction (`0`: always a single disjunction). 
+- `--max-spec-expansion-arity` (default `16`) sets how many non-monotone arguments of a fully specified update function are expanded into a quantifier-free `2^k`-point specification; larger functions keep a quantified specification. 
+- `--propagate-observations` (default `true`) and `--boolean-quantifier-optimization` (default `true`) enable exact-observation propagation and simple Boolean-quantifier elimination respectively, as in `solve`.
 
 ### Input format
 
@@ -320,3 +342,67 @@ only at such points. `--fn-point-blocking-strategy` selects which points are blo
 
 Unless new function applications are added during the enumeration (e.g., by a lazy solver extension),
 `exclude-blocks` and `first-pre-check` block the same points and report the same solutions.
+
+### Maximal trap space enumeration
+
+The `maximal-trap-spaces` command enumerates the [maximal trap spaces] of the networks satisfying
+the inference problem, for a candidate space declared in the model:
+
+```
+solver_prototype [GLOBAL OPTIONS] maximal-trap-spaces --space <NAME> [OPTIONS] <INPUT_PATH>
+```
+
+The `.aeon` model declares the candidate space (e.g. `space : declare : M`) and any position
+constraints on it (`space : subspace : M : target :`, `space : proper_subspace : M : top :`,
+`space : disjoint : M : avoid :`, …; see *Space position relations* above) or variable bindings.
+The enumerator adds the trap-space requirement for the selected space in the evaluated network
+context and reports the inclusion-maximal spaces that satisfy all hard constraints of the
+problem. A space `T` is reported if some valid network has `T` as a constraint-satisfying trap
+space and no strict superspace `U` of `T` is also a constraint-satisfying trap space of that same
+network. Each distinct space is reported once, and the result is the union over all valid
+networks. Order is unspecified.
+
+**Scope.** Maximal trap space enumeration supports Boolean models with hard constraints only.
+Problems with any soft constraint (including a soft `all_fixed_points` property) and non-Boolean
+models are rejected with an error. By default the wild type is evaluated even when the inference
+problem contains perturbations; `--perturbation <NAME>` selects a concrete fixed perturbation as
+the evaluated network context (all entries must be applied unconditionally with fixed constants;
+candidate `may` entries and inferred `?` values are rejected for now).
+
+**Options.** All global solver and encoding options above apply. Command options:
+
+- `--space NAME` (required): name of the candidate space declared in the input model. A missing or
+  undeclared space is rejected with a clear error. The old target-assignment options (`--target`,
+  `--include-target`) no longer exist and are rejected by the CLI.
+- `--solutions N` (at least 1, unlimited by default) limits the number of reported spaces.
+- `--perturbation NAME`: evaluate trap spaces in the network under the named concrete fixed
+  perturbation declared in the model.
+- `--witness-expansion-cutoff N` (default `5`): for the `¬TrapSpace(X)` blocker, expand boxes with
+  at most this many non-monotonic `*` regulators into explicit input points instead of using a
+  fresh witness constant.
+- `--output-format text|json` (default `text`). `text` prints one line per space as
+  `space: var = value, ...` listing every model variable (`0`, `1`, or `*`). `json` prints one
+  JSON array of objects mapping each variable name to `"0"`, `"1"`, or `"*"`.
+
+For example, `data/example_trap_space/maximal-trap-spaces.aeon` is a minimal 3-variable fully
+specified network where `a` and `b` form a toggle and `c` copies `a`; it declares the candidate
+space `M` as a proper subspace of the universal space and disjoint from an `avoid` space:
+
+```
+cargo run --release --bin solver_prototype -- maximal-trap-spaces \
+    data/example_trap_space/maximal-trap-spaces.aeon --space M
+space: a = 0, b = 0, c = *
+space: a = 1, b = 1, c = *
+
+cargo run --release --bin solver_prototype -- maximal-trap-spaces \
+    data/example_trap_space/maximal-trap-spaces.aeon --space M --output-format json
+[{"a":"0","b":"0","c":"*"},{"a":"1","b":"1","c":"*"}]
+```
+
+The order of the reported spaces is unspecified. Missing/undeclared candidate spaces, the old
+target options, unsupported combinations (soft constraints, abstract/inferred perturbations,
+non-Boolean models) and inapplicable command options exit with a non-zero status and a clear
+error on stderr. Comments on the `.aeon` model are also shown in
+`data/example_trap_space/readme.md`.
+
+[maximal trap spaces]: https://link.springer.com/article/10.1007/s00285-020-01513-7

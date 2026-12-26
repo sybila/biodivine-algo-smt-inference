@@ -48,3 +48,11 @@ Unsatisfiable:
     - 3-variable PSBN with two trap spaces that are conflicting when accounting for monotonicity - when projected on regulators of variable c, one space is "greater" than the other (in terms of monotonicity), but its value for c is "smaller" than the other.
 - `perturbed-trap-unsat.aeon`
     - 2-variable PSBN with a trap space of a perturbed network (a fixed regulation) that is not compatible with the regulation properties.
+
+Maximal trap space enumeration (the `maximal-trap-spaces` command):
+- `maximal-trap-spaces.aeon`
+    - Minimal 3-variable fully specified network (`a` and `b` toggle, `c` copies `a`). It declares the candidate space `M` as a proper subspace of the universal space and disjoint from an `avoid` space. Its maximal trap spaces are `a = 0, b = 0, c = *` and `a = 1, b = 1, c = *`; use `--space M`.
+- `soft-constraint.aeon`
+    - A model with a declared candidate space `M` and a soft fixed-point constraint, used to check that maximal trap space enumeration rejects soft constraints with a clear error.
+- `non-boolean.aeon`
+    - A one-variable model with an integer domain and a declared candidate space `M`, used to check that maximal trap space enumeration rejects non-Boolean models with a clear error.

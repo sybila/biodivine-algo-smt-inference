@@ -13,8 +13,8 @@ Instances are not stored in git. `--experiment` selects a family from `experimen
 - Python 3.11+ (stdlib only), `wget` or `curl`, and `unzip`
 - GNU `timeout` (macOS: `gtimeout` from coreutils) and `/usr/bin/time` (`time -p`)
 - A solver executable, either:
-  - built from this crate (default cargo bin is `DEFAULT_BINARY_NAME` in `config.py`, `solver_prototype`), or
-  - any other build, passed with `--binary`
+  - built from this crate (default cargo bin is `DEFAULT_BINARY_NAME` in `config.py`, `solver_prototype`; runs use its `solve` subcommand by default), or
+  - any other build, passed with `--binary` (for a binary without subcommands, also pass `--solver-subcommand ""`)
 
 No extra Python packages.
 
@@ -76,6 +76,7 @@ Useful flags:
 | `-p N` | Parallel jobs (default `min(16, nproc)`; `0` = sequential). Mind the memory: mainly under the quantified encodings, larger instances can take several GB |
 | `--limit N` | First N instances per suite (smoke runs) |
 | `--binary PATH` | Solver executable to run (any release or variant) |
+| `--solver-subcommand NAME` | Subcommand passed to the solver before the input file (default: `solve`; pass an empty string for binaries without subcommands, e.g. the deprecated `inference_problem_solver`) |
 | `--prepare-only` | Download/unpack instances, then exit (do not run the solver) |
 | `-v` / `--verbose` | Pass `--verbose` to the solver, and collect and summarize its statistics from logs (see *Statistics*) |
 
@@ -90,7 +91,7 @@ solvers = [
 ]
 ```
 
-Labels must be unique within a suite, and the arguments must not make the solver print anything after its result line (see *Output*). For a one-off comparison without editing the file, use `--solver-args`, e.g. `--solver-args="--propagate-observations false"`; the batch's `run_info.txt` records it.
+Labels must be unique within a suite, and the arguments must not make the solver print anything after its result line (see *Output*). Arguments are passed after the input file, so both solver-specific options and the global options of `solve` are accepted in the same way. For a one-off comparison without editing the file, use `--solver-args`, e.g. `--solver-args="--propagate-observations false"`; the batch's `run_info.txt` records it.
 
 ## Experiment: `fixed-points`
 
@@ -117,7 +118,7 @@ Use `--suite` to skip the large `bbm` download, e.g. `--experiment trap-spaces -
 
 ## Output
 
-Each CLI invocation writes `results/_run_<experiment>_<unix>/`, with `run_info.txt` (the command, binary, the crate's git revision, timeout, `--solver-args`, and the solver arguments of every selected run) and one directory per run, `<suite>_<label>_parallel/` (or `<suite>_<label>/` with `-p 0`):
+Each CLI invocation writes `results/_run_<experiment>_<unix>/`, with `run_info.txt` (the command, binary, the crate's git revision, solver subcommand, timeout, `--solver-args`, and the solver arguments of every selected run) and one directory per run, `<suite>_<label>_parallel/` (or `<suite>_<label>/` with `-p 0`):
 
 - `<instance>_out.txt` — solver stdout/stderr plus `time -p`
 - `<suite>_<label>_times.csv` — `Benchmark, Time[s], Result`; a timeout has `FAIL` as its time and the last log line as its result
