@@ -15,7 +15,7 @@ use crate::bn_inference::integration_tests::{
 use crate::bn_inference::maximal_trap_spaces::mk_not_trap_space_formula;
 use crate::bn_inference::{
     Encoder, InferenceProblem, MaximalTrapSpacesOptions, ProblemEncoder, SpaceValue,
-    enumerate_maximal_trap_spaces,
+    enumerate_maximal_trap_spaces, for_each_maximal_trap_space,
 };
 use biodivine_lib_param_bn::{BooleanNetwork, VariableId};
 use num_rational::BigRational;
@@ -571,6 +571,87 @@ fn matches_oracle_for_two_variables() -> Result<(), anyhow::Error> {
     check_target_excluding(aeon, &[("a", SpaceValue::Zero), ("b", SpaceValue::Any)])?;
     let expected = check_target_excluding(aeon, &[("a", SpaceValue::Any), ("b", SpaceValue::Any)])?;
     assert!(!expected.contains(&vec![SpaceValue::Any, SpaceValue::Any]));
+    Ok(())
+}
+
+/// The streaming callback reports the same spaces as the vector API, respects `max_solutions`,
+/// and propagates callback errors.
+#[test]
+fn callback_and_limit() -> Result<(), anyhow::Error> {
+    let aeon = "a -?? a\na -?? b\nb -?? a\nb -?? b\n";
+    let oracle_problem = problem_from_aeon(aeon)?;
+    let target_values = resolve_target(
+        &oracle_problem,
+        &[("a", SpaceValue::Zero), ("b", SpaceValue::Any)],
+    );
+    let oracle = Oracle::new(&oracle_problem);
+    let expected = oracle.maximal_trap_spaces(&target_values);
+    assert!(expected.len() > 1, "the test requires several spaces");
+
+    let options = MaximalTrapSpacesOptions {
+        encoding: MONOTONICITY_ENCODINGS[0],
+        ..Default::default()
+    };
+
+    // Streaming callback reports every expected space exactly once.
+    let problem = problem_from_aeon(aeon)?;
+    let target = target_map(&problem, &target_values);
+    let variables = problem.variables().collect::<Vec<_>>();
+    let mut streamed = Vec::new();
+    let count = for_each_maximal_trap_space(problem, &target, &options, |space| {
+        streamed.push(
+            variables
+                .iter()
+                .map(|variable| space[variable])
+                .collect::<Vec<_>>(),
+        );
+        Ok(())
+    })?;
+    assert_eq!(count, streamed.len());
+    assert_eq!(streamed.len(), expected.len());
+    assert_eq!(streamed.into_iter().collect::<BTreeSet<_>>(), expected);
+
+    // A limit stops the enumeration early in both the callback and vector APIs.
+    for limit in [0, 1, 2] {
+        let problem = problem_from_aeon(aeon)?;
+        let target = target_map(&problem, &target_values);
+        let mut calls = 0;
+        let count = for_each_maximal_trap_space(
+            problem,
+            &target,
+            &MaximalTrapSpacesOptions {
+                max_solutions: Some(limit),
+                ..options.clone()
+            },
+            |_| {
+                calls += 1;
+                Ok(())
+            },
+        )?;
+        assert_eq!(count, calls);
+        assert_eq!(count, limit.min(expected.len()), "limit {limit}");
+
+        let problem = problem_from_aeon(aeon)?;
+        let target = target_map(&problem, &target_values);
+        let result = enumerate_maximal_trap_spaces(
+            problem,
+            &target,
+            &MaximalTrapSpacesOptions {
+                max_solutions: Some(limit),
+                ..options.clone()
+            },
+        )?;
+        assert_eq!(result.len(), count, "limit {limit}");
+    }
+
+    // Callback errors stop the enumeration and are propagated.
+    let problem = problem_from_aeon(aeon)?;
+    let target = target_map(&problem, &target_values);
+    let error = for_each_maximal_trap_space(problem, &target, &options, |_| {
+        Err(anyhow::anyhow!("stop now"))
+    })
+    .expect_err("the callback error must be propagated");
+    assert!(error.to_string().contains("stop now"), "{error}");
     Ok(())
 }
 

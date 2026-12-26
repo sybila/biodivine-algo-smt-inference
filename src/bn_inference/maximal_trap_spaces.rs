@@ -36,6 +36,9 @@
 //!    [`mk_not_trap_space_formula`]).
 //! 3. An UNSAT level only finishes the current bound: the loop continues with `k + 1`.
 //!
+//! Use [`for_each_maximal_trap_space`] for a streaming callback API and
+//! [`MaximalTrapSpacesOptions::max_solutions`] to limit the number of reported spaces.
+//!
 //! # Scope
 //!
 //! Boolean, unperturbed problems with hard constraints only. A problem with a perturbation or
@@ -90,6 +93,9 @@ pub struct MaximalTrapSpacesOptions {
     /// `k = 1` and `T` must be a proper subspace of the target, so maximality is assessed among
     /// proper subspaces of the target.
     pub include_target: bool,
+    /// The maximum number of spaces to report (`None` means no limit). Enumeration stops as soon
+    /// as this many spaces were reported.
+    pub max_solutions: Option<usize>,
 }
 
 impl Default for MaximalTrapSpacesOptions {
@@ -99,6 +105,7 @@ impl Default for MaximalTrapSpacesOptions {
             propagate_observations: true,
             optimize_boolean_quantifiers: true,
             include_target: true,
+            max_solutions: None,
         }
     }
 }
@@ -109,14 +116,43 @@ impl Default for MaximalTrapSpacesOptions {
 /// assignment for each distinct maximal trap space; the order is not significant. If the
 /// inference problem has no valid network, the result is empty.
 ///
+/// This is a convenience wrapper around [`for_each_maximal_trap_space`]; `options.max_solutions`
+/// limits the length of the returned vector.
+///
 /// The method treats every inference constraint as hard and supports only unperturbed Boolean
 /// problems. An [`Err`] is returned when the problem or the target are invalid or unsupported,
 /// or when the underlying solver / encoder fails.
 pub fn enumerate_maximal_trap_spaces(
-    mut problem: InferenceProblem,
+    problem: InferenceProblem,
     target: &BTreeMap<VariableId, SpaceValue>,
     options: &MaximalTrapSpacesOptions,
 ) -> Result<Vec<BTreeMap<VariableId, SpaceValue>>, anyhow::Error> {
+    let mut results = Vec::new();
+    for_each_maximal_trap_space(problem, target, options, |space| {
+        results.push(space.clone());
+        Ok(())
+    })?;
+    Ok(results)
+}
+
+/// Enumerate all maximal trap spaces (within `target`) over all networks satisfying `problem`,
+/// streaming each distinct space to `callback` as soon as it is found.
+///
+/// `callback` is called once per distinct space in discovery order. If it returns an error, the
+/// enumeration stops and that error is returned. The return value is the number of spaces
+/// reported. `options.max_solutions` stops the enumeration early as soon as that many spaces
+/// have been reported.
+///
+/// Validation and supported problems are the same as for [`enumerate_maximal_trap_spaces`].
+pub fn for_each_maximal_trap_space<F>(
+    mut problem: InferenceProblem,
+    target: &BTreeMap<VariableId, SpaceValue>,
+    options: &MaximalTrapSpacesOptions,
+    mut callback: F,
+) -> Result<usize, anyhow::Error>
+where
+    F: FnMut(&BTreeMap<VariableId, SpaceValue>) -> anyhow::Result<()>,
+{
     let variables = validate_problem_and_target(&problem, target)?;
     let candidate_space = fresh_candidate_space_name(&problem);
     problem.declare_space(&candidate_space)?;
@@ -132,7 +168,7 @@ pub fn enumerate_maximal_trap_spaces(
     )?;
     if !encoder.check_sidecars()? {
         // A sidecar check failed, so the inference problem has no valid network.
-        return Ok(Vec::new());
+        return Ok(0);
     }
     // `FORBIDDEN` is the same strategy used by the explicit soft-constraint check above; it
     // also protects against a soft constraint getting past that check.
@@ -142,7 +178,8 @@ pub fn enumerate_maximal_trap_spaces(
         &mut solver,
         &candidate_space,
         &target_free_variables,
-        options.include_target,
+        options,
+        &mut callback,
     )
 }
 
@@ -280,37 +317,52 @@ fn decode_candidate_space(
         .collect::<Result<BTreeMap<_, _>, _>>()
 }
 
-/// Enumerate candidates by increasing level `k`, blocking each found space immediately.
-fn enumerate_levels(
+/// Enumerate candidates by increasing level `k`, streaming each found space and blocking it.
+fn enumerate_levels<F>(
     encoder: &ProblemEncoder,
     solver: &mut Solver,
     candidate_space: &str,
     target_free_variables: &[VariableId],
-    include_target: bool,
-) -> Result<Vec<BTreeMap<VariableId, SpaceValue>>, anyhow::Error> {
-    let mut results = Vec::new();
-    let start_level = usize::from(!include_target);
+    options: &MaximalTrapSpacesOptions,
+    callback: &mut F,
+) -> Result<usize, anyhow::Error>
+where
+    F: FnMut(&BTreeMap<VariableId, SpaceValue>) -> anyhow::Result<()>,
+{
+    let mut count = 0;
+    let max_solutions = options.max_solutions;
+    let start_level = usize::from(!options.include_target);
 
     // For k = start_level..=free count: check with the assumption "at most k target-free
     // variables of T are fixed" (and at least one if the target is excluded). Note that
     // k = free_count admits every space, so after it finishes there is nothing left to
     // enumerate.
     for k in start_level..=target_free_variables.len() {
+        if max_solutions.is_some_and(|limit| count >= limit) {
+            break;
+        }
         let assumption = level_assumption(
             encoder,
             candidate_space,
             target_free_variables,
             k,
-            include_target,
+            options.include_target,
         );
 
         loop {
+            if max_solutions.is_some_and(|limit| count >= limit) {
+                break;
+            }
             let Some(model) = solver.check_with_assumptions(&assumption)? else {
                 break;
             };
             let space = decode_candidate_space(encoder, candidate_space, &model)?;
-            results.push(space.clone());
+            callback(&space)?;
+            count += 1;
 
+            if max_solutions.is_some_and(|limit| count >= limit) {
+                break;
+            }
             // If this blocker is identically `false` (e.g. the universal trap space), Z3
             // handles it and later checks are UNSAT; no special-case early stop is needed.
             let blocker = mk_blocker(encoder, candidate_space, &space);
@@ -318,7 +370,7 @@ fn enumerate_levels(
         }
     }
 
-    Ok(results)
+    Ok(count)
 }
 
 /// The `(low, high)` bound atoms of `variable` in `space`.
