@@ -55,6 +55,21 @@ enum Commands {
     Run(RunArgs),
     /// Run one case in the current process and emit a JSON result.
     Single(SingleArgs),
+    /// Generate a Markdown report from a results directory.
+    Report(ReportArgs),
+}
+
+#[derive(Parser)]
+struct ReportArgs {
+    /// Results directory containing `results.csv` and `run_info.txt`.
+    #[arg(
+        long,
+        default_value = "data/benchmarks/maximal-trap-spaces/results/latest"
+    )]
+    results_dir: PathBuf,
+    /// Output Markdown file (omit to print to stdout).
+    #[arg(long)]
+    out: Option<PathBuf>,
 }
 
 #[derive(Parser)]
@@ -87,6 +102,9 @@ struct RunArgs {
     /// Resident-memory limit per case in MiB.
     #[arg(long, default_value_t = 4096)]
     memory_mb: u64,
+    /// Optional limit on the number of enumerated trap spaces per case (forwarded to `single`).
+    #[arg(long)]
+    max_solutions: Option<usize>,
     /// Number of cases run in parallel (each in its own process).
     #[arg(long, default_value_t = 4)]
     parallel: usize,
@@ -132,6 +150,7 @@ fn main() -> Result<()> {
         Commands::Generate(args) => generate(args),
         Commands::Run(args) => run(args),
         Commands::Single(args) => single(args),
+        Commands::Report(args) => report(args),
     }
 }
 
@@ -465,6 +484,8 @@ fn single(args: SingleArgs) -> Result<()> {
             "free_variables": free_variables,
             "include_target": args.include_target,
             "spaces": spaces,
+            "max_solutions": args.max_solutions,
+            "capped": args.max_solutions.is_some_and(|limit| spaces >= limit),
             "wall_time_s": elapsed,
             "peak_rss_kb": peak_rss_kb(),
             "levels": stats.levels.iter().map(level_json).collect::<Vec<_>>(),
@@ -899,7 +920,8 @@ fn bbm_cases(profile: &str, out_dir: &Path, bbm_dir: &Path) -> Result<Vec<CaseSp
             .and_then(|it| it.as_str())
             .unwrap_or("UNKNOWN")
             .to_string();
-        let fixed_points = if variables <= 15 {
+        let max_unknown_variables = if profile == "quick" { 10 } else { 50 };
+        let fixed_points = if variables <= max_unknown_variables {
             find_fixed_points(&network, FIXED_POINT_LIMIT)
         } else {
             Vec::new()
@@ -922,7 +944,8 @@ fn bbm_cases(profile: &str, out_dir: &Path, bbm_dir: &Path) -> Result<Vec<CaseSp
         // Eight smallest models, so the quick profile stays fast and reproducible.
         infos.iter().take(8).collect()
     } else {
-        infos.iter().collect()
+        // Keep the comprehensive run focused on models up to 50 variables.
+        infos.iter().filter(|info| info.variables <= 50).collect()
     };
 
     let mut cases = Vec::new();
@@ -951,7 +974,7 @@ fn bbm_cases(profile: &str, out_dir: &Path, bbm_dir: &Path) -> Result<Vec<CaseSp
         let unknown_eligible = if profile == "quick" {
             info.variables <= 10
         } else {
-            info.variables <= 15
+            info.variables <= 50
         };
         if !unknown_eligible || info.fixed_points.is_empty() {
             continue;
@@ -1158,12 +1181,14 @@ fn run(args: RunArgs) -> Result<()> {
     fs::create_dir_all(&args.out_dir)?;
     let exe = std::env::current_exe()?;
     let run_info = format!(
-        "command: {:?}\ncases: {}\ntasks: {}\ntimeout_s: {}\nmemory_mb: {}\nparallel: {}\n",
+        "command: {:?}\ncases: {}\ntasks: {}\ntimeout_s: {}\nmemory_mb: {}\nmax_solutions: {}\nparallel: {}\n",
         std::env::args().collect::<Vec<_>>(),
         cases_path.display(),
         tasks.len(),
         args.timeout_s,
         args.memory_mb,
+        args.max_solutions
+            .map_or_else(|| "none".to_string(), |limit| limit.to_string()),
         args.parallel,
     );
     fs::write(args.out_dir.join("run_info.txt"), run_info)?;
@@ -1225,6 +1250,7 @@ fn run(args: RunArgs) -> Result<()> {
                         &args.out_dir,
                         Duration::from_secs(args.timeout_s),
                         args.memory_mb,
+                        args.max_solutions,
                         args.verbose,
                     );
                     results.lock().unwrap().push(result);
@@ -1246,6 +1272,7 @@ fn execute_task(
     out_dir: &Path,
     timeout: Duration,
     memory_mb: u64,
+    max_solutions: Option<usize>,
     verbose: bool,
 ) -> TaskResult {
     let json_path = out_dir.join(format!("{}.json", task.task_id));
@@ -1266,6 +1293,9 @@ fn execute_task(
         .arg(&task.case_id)
         .arg("--output")
         .arg(&json_path);
+    if let Some(limit) = max_solutions {
+        command.arg("--max-solutions").arg(limit.to_string());
+    }
     if verbose {
         command.arg("--verbose");
     }
@@ -1424,10 +1454,13 @@ fn write_results(out_dir: &Path, results: &[TaskResult]) -> Result<()> {
         "encoding",
         "status",
         "wall_time_s",
+        "time_per_space_s",
         "peak_rss_mb",
         "variables",
         "free_variables",
         "spaces",
+        "max_solutions",
+        "capped",
         "levels",
         "checks",
         "z3_checks",
@@ -1453,6 +1486,20 @@ fn write_results(out_dir: &Path, results: &[TaskResult]) -> Result<()> {
             .and_then(|it| it.as_array())
             .map(|it| it.len())
             .unwrap_or(0);
+        let spaces = json_usize(result, "spaces");
+        let time_per_space = if spaces > 0 {
+            format!("{:.6}", result.wall_time_s / spaces as f64)
+        } else {
+            String::new()
+        };
+        let max_solutions = field(result, "max_solutions")
+            .and_then(|it| it.as_u64())
+            .map(|it| it.to_string())
+            .unwrap_or_default();
+        let capped = field(result, "capped")
+            .and_then(|it| it.as_bool())
+            .unwrap_or(false)
+            .to_string();
         let row = [
             result.task.task_id.clone(),
             result.task.case_id.clone(),
@@ -1460,10 +1507,13 @@ fn write_results(out_dir: &Path, results: &[TaskResult]) -> Result<()> {
             result.task.encoding.clone(),
             result.status.clone(),
             format!("{:.6}", result.wall_time_s),
+            time_per_space,
             format!("{:.3}", result.peak_rss_kb as f64 / 1024.0),
             json_usize(result, "variables").to_string(),
             json_usize(result, "free_variables").to_string(),
-            json_usize(result, "spaces").to_string(),
+            spaces.to_string(),
+            max_solutions,
+            capped,
             levels.to_string(),
             json_usize(result, "checks").to_string(),
             json_usize(result, "z3_checks").to_string(),
@@ -1548,7 +1598,7 @@ fn write_group_summary(out_dir: &Path, results: &[TaskResult]) -> Result<()> {
             .push(result);
     }
     let mut text = String::from(
-        "group,encoding,count,ok,timeout,memory,error,finished_time_mean_s,finished_time_median_s,spaces_mean,spaces_median,peak_rss_max_mb,monotonicity_lemmas_mean,trap_space_specification_lemmas_mean,witness_applications_mean\n",
+        "group,encoding,count,ok,timeout,memory,error,capped,finished_time_mean_s,finished_time_median_s,time_per_space_mean_s,time_per_space_median_s,spaces_mean,spaces_median,peak_rss_max_mb,monotonicity_lemmas_mean,trap_space_specification_lemmas_mean,witness_applications_mean\n",
     );
     for ((group, encoding), items) in groups {
         let ok = items
@@ -1558,6 +1608,14 @@ fn write_group_summary(out_dir: &Path, results: &[TaskResult]) -> Result<()> {
         let timeout = items.iter().filter(|it| it.status == "timeout").count();
         let memory = items.iter().filter(|it| it.status == "memory").count();
         let error = items.iter().filter(|it| it.status == "error").count();
+        let capped = items
+            .iter()
+            .filter(|it| {
+                field(it, "capped")
+                    .and_then(|it| it.as_bool())
+                    .unwrap_or(false)
+            })
+            .count();
         let mut times = ok.iter().map(|it| it.wall_time_s).collect::<Vec<_>>();
         times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let mean = |values: &[f64]| {
@@ -1570,8 +1628,10 @@ fn write_group_summary(out_dir: &Path, results: &[TaskResult]) -> Result<()> {
         let median = |values: &[f64]| {
             if values.is_empty() {
                 0.0
-            } else {
+            } else if values.len() % 2 == 1 {
                 values[values.len() / 2]
+            } else {
+                (values[values.len() / 2 - 1] + values[values.len() / 2]) / 2.0
             }
         };
         let spaces = ok
@@ -1580,6 +1640,14 @@ fn write_group_summary(out_dir: &Path, results: &[TaskResult]) -> Result<()> {
             .collect::<Vec<_>>();
         let mut spaces_sorted = spaces.clone();
         spaces_sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let mut time_per_space = ok
+            .iter()
+            .filter_map(|it| {
+                let spaces = json_usize(it, "spaces");
+                (spaces > 0).then_some(it.wall_time_s / spaces as f64)
+            })
+            .collect::<Vec<_>>();
+        time_per_space.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let peak = items.iter().map(|it| it.peak_rss_kb).max().unwrap_or(0);
         let row = [
             group,
@@ -1589,8 +1657,11 @@ fn write_group_summary(out_dir: &Path, results: &[TaskResult]) -> Result<()> {
             timeout.to_string(),
             memory.to_string(),
             error.to_string(),
+            capped.to_string(),
             format!("{:.3}", mean(&times)),
             format!("{:.3}", median(&times)),
+            format!("{:.6}", mean(&time_per_space)),
+            format!("{:.6}", median(&time_per_space)),
             format!("{:.1}", mean(&spaces)),
             format!("{:.1}", median(&spaces_sorted)),
             format!("{:.1}", peak as f64 / 1024.0),
@@ -1656,5 +1727,358 @@ fn print_summary(results: &[TaskResult]) {
             json_usize(result, "trap_space_specification_lemmas"),
             json_usize(result, "witness_applications"),
         );
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Markdown report generation
+// ---------------------------------------------------------------------------------------------
+
+fn report(args: ReportArgs) -> Result<()> {
+    let results_path = args.results_dir.join("results.csv");
+    let mut reader = csv::Reader::from_path(&results_path)
+        .with_context(|| format!("opening {}", results_path.display()))?;
+    let headers = reader.headers()?.clone();
+    let mut rows = Vec::new();
+    for record in reader.records() {
+        let record = record?;
+        let mut row = BTreeMap::new();
+        for (header, value) in headers.iter().zip(record.iter()) {
+            row.insert(header.to_string(), value.to_string());
+        }
+        rows.push(row);
+    }
+
+    let run_info = fs::read_to_string(args.results_dir.join("run_info.txt")).unwrap_or_default();
+    let config = run_info
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .map(|(key, value)| (key.trim(), value.trim()))
+        .collect::<BTreeMap<_, _>>();
+    let cfg = |key: &str| config.get(key).copied().unwrap_or("?");
+
+    let count_status = |status: &str| {
+        rows.iter()
+            .filter(|row| row_str(row, "status") == status)
+            .count()
+    };
+    let mut md = String::new();
+    md.push_str("# Maximal trap space benchmark report\n\n");
+    md.push_str(
+        "Generated from `results.csv` and `run_info.txt` by `bench_maximal_trap_spaces report`; \
+         this file records the last observed run of the internal benchmark harness (not run in CI). \
+         Raw results are gitignored under `results/`.\n\n",
+    );
+    md.push_str("## Run configuration\n\n");
+    md.push_str(&format!(
+        "- Tasks: {} (ok {}, timeout {}, memory limit {}, error {})\n",
+        rows.len(),
+        count_status("ok"),
+        count_status("timeout"),
+        count_status("memory"),
+        count_status("error"),
+    ));
+    md.push_str(&format!(
+        "- Per-case limits: timeout {} s, memory {} MiB, max solutions {}, parallel {}\n",
+        cfg("timeout_s"),
+        cfg("memory_mb"),
+        cfg("max_solutions")
+            .trim_start_matches("Some(")
+            .trim_end_matches(')'),
+        cfg("parallel"),
+    ));
+    md.push_str(
+        "\n`ok` means the enumeration finished (possibly at the configured solution cap; see the \
+         `capped` column in the summary). `timeout` and `memory` were stopped by the per-case \
+         limits. `time per trap space` is wall time divided by the number of reported spaces and \
+         is blank/`-` when no spaces were reported.\n\n",
+    );
+
+    md.push_str("## Synthetic results\n\n");
+    md.push_str(
+        "| Case | Encoding | Status | Vars | Spaces | Time (s) | Time/space (s) | Z3 checks | Mono lemmas | TS spec lemmas | Peak RSS (MB) |\n",
+    );
+    md.push_str("|------|----------|--------|-----:|-------:|---------:|---------------:|----------:|------------:|---------------:|--------------:|\n");
+    for row in rows
+        .iter()
+        .filter(|row| row_str(row, "group") == "synthetic")
+    {
+        md.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            row_str(row, "case_id"),
+            row_str(row, "encoding"),
+            row_str(row, "status"),
+            row_str(row, "variables"),
+            row_str(row, "spaces"),
+            format_time(row),
+            format_time_per_space(row),
+            row_str(row, "z3_checks"),
+            row_str(row, "monotonicity_lemmas"),
+            row_str(row, "trap_space_specification_lemmas"),
+            row_str(row, "peak_rss_mb"),
+        ));
+    }
+
+    for (group, title) in [
+        ("bbm-concrete", "Concrete BBM models"),
+        (
+            "bbm-unknown-fixed-points",
+            "Unknown-function BBM models (topology + fixed points)",
+        ),
+    ] {
+        md.push_str(&format!("\n## {title}\n\n"));
+        md.push_str(
+            "| Encoding | Tasks | ok | timeout | memory | error | capped | Mean time (s) | Median time (s) | Mean spaces | Mean time/space (s) | Mean mono lemmas | Mean TS spec lemmas | Max TS spec lemmas | Max RSS ok (MB) |\n",
+        );
+        md.push_str(
+            "|----------|------:|----:|--------:|-------:|------:|-------:|--------------:|----------------:|------------:|--------------------:|-----------------:|--------------------:|--------------------:|----------------:|\n",
+        );
+        let mut encodings = rows
+            .iter()
+            .filter(|row| row_str(row, "group") == group)
+            .map(|row| row_str(row, "encoding").to_string())
+            .collect::<Vec<_>>();
+        encodings.sort();
+        encodings.dedup();
+        for encoding in encodings {
+            md.push_str(&summary_markdown_row(&rows, group, &encoding));
+        }
+    }
+
+    md.push_str("\n## Non-timeout failures\n\n");
+    let failures = rows
+        .iter()
+        .filter(|row| matches!(row_str(row, "status"), "memory" | "error"))
+        .collect::<Vec<_>>();
+    if failures.is_empty() {
+        md.push_str("No memory-limit or non-timeout errors in this run.\n");
+    } else {
+        md.push_str("| Task | Group | Status | Error |\n|------|-------|--------|-------|\n");
+        for row in failures {
+            md.push_str(&format!(
+                "| {} | {} | {} | {} |\n",
+                row_str(row, "task_id"),
+                row_str(row, "group"),
+                row_str(row, "status"),
+                row_str(row, "error").replace('|', "\\|"),
+            ));
+        }
+    }
+
+    push_top_table(
+        &mut md,
+        &rows,
+        "Slowest successful cases (top 10)",
+        |a, b| {
+            b.1.wall_time
+                .partial_cmp(&a.1.wall_time)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        },
+        false,
+    );
+    push_top_table(
+        &mut md,
+        &rows,
+        "Highest time per trap space (successful, spaces > 0; top 10)",
+        |a, b| {
+            b.1.time_per_space
+                .partial_cmp(&a.1.time_per_space)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        },
+        true,
+    );
+    push_top_table(
+        &mut md,
+        &rows,
+        "Most reported trap spaces (successful; top 10)",
+        |a, b| b.1.spaces.cmp(&a.1.spaces),
+        false,
+    );
+
+    md.push_str(
+        "\n## Short meta analysis\n\n\
+         The tables above are generated directly from the run's `results.csv`. Concrete BBM \
+         models with explicit functions complete quickly and stay output-bound, while the \
+         uninterpreted-function variants generate instantiated trap-space and monotonicity lemmas. \
+         Time per trap space separates genuinely expensive runs from runs that are merely \
+         reporting many spaces; the per-level breakdown for each case is in the gitignored \
+         `<task_id>_levels.csv` files.\n",
+    );
+
+    let text = md.trim_end().to_string() + "\n";
+    if let Some(path) = &args.out {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, text)?;
+    } else {
+        print!("{text}");
+    }
+    Ok(())
+}
+
+fn row_str<'a>(row: &'a BTreeMap<String, String>, key: &str) -> &'a str {
+    row.get(key).map(String::as_str).unwrap_or("")
+}
+
+fn row_u64(row: &BTreeMap<String, String>, key: &str) -> u64 {
+    row_str(row, key).parse().unwrap_or(0)
+}
+
+fn row_f64(row: &BTreeMap<String, String>, key: &str) -> f64 {
+    row_str(row, key).parse().unwrap_or(0.0)
+}
+
+fn format_time(row: &BTreeMap<String, String>) -> String {
+    format!("{:.3}", row_f64(row, "wall_time_s"))
+}
+
+fn format_time_per_space(row: &BTreeMap<String, String>) -> String {
+    if row_str(row, "time_per_space_s").is_empty() {
+        "-".to_string()
+    } else {
+        format!("{:.6}", row_f64(row, "time_per_space_s"))
+    }
+}
+
+fn mean(values: &[f64]) -> f64 {
+    if values.is_empty() {
+        0.0
+    } else {
+        values.iter().sum::<f64>() / values.len() as f64
+    }
+}
+
+fn median(values: &[f64]) -> f64 {
+    if values.is_empty() {
+        0.0
+    } else if values.len() % 2 == 1 {
+        values[values.len() / 2]
+    } else {
+        (values[values.len() / 2 - 1] + values[values.len() / 2]) / 2.0
+    }
+}
+
+fn pushed_sorted(mut values: Vec<f64>) -> Vec<f64> {
+    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    values
+}
+
+fn summary_markdown_row(rows: &[BTreeMap<String, String>], group: &str, encoding: &str) -> String {
+    let items = rows
+        .iter()
+        .filter(|row| row_str(row, "group") == group && row_str(row, "encoding") == encoding)
+        .collect::<Vec<_>>();
+    let ok = items
+        .iter()
+        .copied()
+        .filter(|row| row_str(row, "status") == "ok")
+        .collect::<Vec<_>>();
+    let count = |status: &str| {
+        items
+            .iter()
+            .filter(|row| row_str(row, "status") == status)
+            .count()
+    };
+    let capped = items
+        .iter()
+        .filter(|row| row_str(row, "capped") == "true")
+        .count();
+    let times = pushed_sorted(ok.iter().map(|row| row_f64(row, "wall_time_s")).collect());
+    let spaces = pushed_sorted(ok.iter().map(|row| row_u64(row, "spaces") as f64).collect());
+    let time_per_space = pushed_sorted(
+        ok.iter()
+            .filter_map(|row| {
+                let spaces = row_u64(row, "spaces");
+                (spaces > 0).then_some(row_f64(row, "wall_time_s") / spaces as f64)
+            })
+            .collect(),
+    );
+    let mono = ok
+        .iter()
+        .map(|row| row_u64(row, "monotonicity_lemmas") as f64)
+        .collect::<Vec<_>>();
+    let ts_spec = ok
+        .iter()
+        .map(|row| row_u64(row, "trap_space_specification_lemmas") as f64)
+        .collect::<Vec<_>>();
+    let max_ts = ts_spec.iter().copied().fold(0.0, f64::max);
+    let max_rss = ok
+        .iter()
+        .map(|row| row_f64(row, "peak_rss_mb"))
+        .fold(0.0, f64::max);
+    format!(
+        "| {} | {} | {} | {} | {} | {} | {} | {:.3} | {:.3} | {:.1} | {:.6} | {:.1} | {:.1} | {:.0} | {:.1} |\n",
+        encoding,
+        items.len(),
+        ok.len(),
+        count("timeout"),
+        count("memory"),
+        count("error"),
+        capped,
+        mean(&times),
+        median(&times),
+        mean(&spaces),
+        mean(&time_per_space),
+        mean(&mono),
+        mean(&ts_spec),
+        max_ts,
+        max_rss,
+    )
+}
+
+#[derive(Clone, Copy)]
+struct TopRow<'a> {
+    row: &'a BTreeMap<String, String>,
+    wall_time: f64,
+    time_per_space: f64,
+    spaces: u64,
+}
+
+fn push_top_table(
+    md: &mut String,
+    rows: &[BTreeMap<String, String>],
+    title: &str,
+    order: impl Fn(&(usize, TopRow<'_>), &(usize, TopRow<'_>)) -> std::cmp::Ordering,
+    require_spaces: bool,
+) {
+    let mut filtered = rows
+        .iter()
+        .filter(|row| row_str(row, "status") == "ok")
+        .filter_map(|row| {
+            let spaces = row_u64(row, "spaces");
+            if require_spaces && spaces == 0 {
+                return None;
+            }
+            Some(TopRow {
+                row,
+                wall_time: row_f64(row, "wall_time_s"),
+                time_per_space: row_f64(row, "time_per_space_s"),
+                spaces,
+            })
+        })
+        .enumerate()
+        .collect::<Vec<_>>();
+    filtered.sort_by(order);
+    md.push_str(&format!("\n## {title}\n\n"));
+    md.push_str(
+        "| Task | Encoding | Time (s) | Spaces | Time/space (s) | Z3 checks | Mono lemmas | TS spec lemmas | Peak RSS (MB) |\n",
+    );
+    md.push_str(
+        "|------|----------|---------:|-------:|---------------:|----------:|------------:|---------------:|--------------:|\n",
+    );
+    for (_, item) in filtered.into_iter().take(10) {
+        md.push_str(&format!(
+            "| {} | {} | {:.3} | {} | {} | {} | {} | {} | {} |\n",
+            row_str(item.row, "case_id"),
+            row_str(item.row, "encoding"),
+            item.wall_time,
+            item.spaces,
+            format_time_per_space(item.row),
+            row_str(item.row, "z3_checks"),
+            row_str(item.row, "monotonicity_lemmas"),
+            row_str(item.row, "trap_space_specification_lemmas"),
+            row_str(item.row, "peak_rss_mb"),
+        ));
     }
 }

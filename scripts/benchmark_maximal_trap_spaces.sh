@@ -9,8 +9,9 @@
 #                        data/benchmarks/maximal-trap-spaces/.cache/biodivine-boolean-models,
 #                        cloned on first use).
 #   --synthetic-only     Skip BBM models (no clone/download needed).
-#   --timeout SECONDS    Per-case wall-clock timeout (default: 60 quick, 120 full).
+#   --timeout SECONDS    Per-case wall-clock timeout (default: 60).
 #   --memory-mb MiB      Per-case resident-memory limit (default: 4096).
+#   --max-solutions N    Limit enumerated trap spaces per case (default: 100000; empty = no cap).
 #   --parallel N         Concurrent case processes (default: min(nproc, 4/8)).
 #   --verbose            Keep the solver INFO log of each case in `<task_id>.log`.
 #
@@ -24,11 +25,12 @@ BBM_DIR="${BBM_DIR:-}"
 SYNTHETIC_ONLY=0
 TIMEOUT=""
 MEMORY_MB=4096
+MAX_SOLUTIONS=100000
 PARALLEL=""
 VERBOSE=0
 
 usage() {
-    sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 while [[ $# -gt 0 ]]; do
@@ -53,6 +55,10 @@ while [[ $# -gt 0 ]]; do
             MEMORY_MB="$2"
             shift 2
             ;;
+        --max-solutions)
+            MAX_SOLUTIONS="$2"
+            shift 2
+            ;;
         --parallel)
             PARALLEL="$2"
             shift 2
@@ -74,7 +80,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$TIMEOUT" ]]; then
-    if [[ "$PROFILE" == "quick" ]]; then TIMEOUT=60; else TIMEOUT=120; fi
+    TIMEOUT=60
 fi
 if [[ -z "$PARALLEL" ]]; then
     NPROC="$(nproc 2>/dev/null || echo 4)"
@@ -132,12 +138,18 @@ RUN_ARGS=(
     --memory-mb "$MEMORY_MB"
     --parallel "$PARALLEL"
 )
+if [[ -n "$MAX_SOLUTIONS" ]]; then
+    RUN_ARGS+=(--max-solutions "$MAX_SOLUTIONS")
+fi
 if [[ "$VERBOSE" -eq 1 ]]; then
     RUN_ARGS+=(--verbose)
 fi
 "$BIN" "${RUN_ARGS[@]}"
 
+"$BIN" report --results-dir "$RESULTS_DIR" --out "$RESULTS_DIR/REPORT.md"
+
 echo
 echo "Results directory: $RESULTS_DIR"
 echo "Summary:           $RESULTS_DIR/summary.csv"
 echo "Per-case results:  $RESULTS_DIR/results.csv"
+echo "Generated report:  $RESULTS_DIR/REPORT.md"
