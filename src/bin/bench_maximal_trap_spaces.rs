@@ -1064,7 +1064,7 @@ fn find_fixed_points(network: &BooleanNetwork, limit: usize) -> Vec<Vec<bool>> {
         let differs = variables
             .iter()
             .zip(state.iter())
-            .map(|(variable, value)| atoms[variable].xor(&Bool::from_bool(*value)))
+            .map(|(variable, value)| atoms[variable].xor(Bool::from_bool(*value)))
             .collect::<Vec<_>>();
         fixed_points.push(state);
         solver.assert(Bool::or(&differs));
