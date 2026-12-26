@@ -20,7 +20,10 @@
 //!
 //! 1. For `k = 0, 1, ..., number of target-free variables`, solve under the temporary assumption
 //!    "at most `k` target-free variables are fixed by `T`" (see
-//!    [`crate::smt_solver::Solver::check_with_assumptions`]).
+//!    [`crate::smt_solver::Solver::check_with_assumptions`]). With
+//!    [`MaximalTrapSpacesOptions::include_target`] set to `false`, the target is excluded:
+//!    enumeration starts at `k = 1` and every candidate must fix at least one target-free
+//!    variable, so maximality is assessed among proper subspaces of the target.
 //! 2. After finding a concrete space `T = X`, add the permanent blocking formula
 //!
 //!    ```text
@@ -83,6 +86,10 @@ pub struct MaximalTrapSpacesOptions {
     pub propagate_observations: bool,
     /// Forwarded to [`ProblemEncoder::prepare`]: simplify Boolean universal quantifiers.
     pub optimize_boolean_quantifiers: bool,
+    /// Whether the target space itself is a candidate. If `false`, enumeration starts at level
+    /// `k = 1` and `T` must be a proper subspace of the target, so maximality is assessed among
+    /// proper subspaces of the target.
+    pub include_target: bool,
 }
 
 impl Default for MaximalTrapSpacesOptions {
@@ -91,6 +98,7 @@ impl Default for MaximalTrapSpacesOptions {
             encoding: MonotonicityEncoding::InstantiatedEager,
             propagate_observations: true,
             optimize_boolean_quantifiers: true,
+            include_target: true,
         }
     }
 }
@@ -134,6 +142,7 @@ pub fn enumerate_maximal_trap_spaces(
         &mut solver,
         &candidate_space,
         &target_free_variables,
+        options.include_target,
     )
 }
 
@@ -219,17 +228,16 @@ fn assert_candidate_is_subspace(
     Ok(target_free_variables)
 }
 
-/// Temporary assumption for level `k`: at most `k` target-free variables are fixed by `T`.
-/// At the final level the assumption is vacuous and therefore omitted.
+/// Temporary assumptions for level `k`: at most `k` target-free variables are fixed by `T`.
+/// If `include_target` is `false`, also require at least one target-free variable to be fixed
+/// (i.e. `T != target`). At the final level the cardinality bound is vacuous and omitted.
 fn level_assumption(
     encoder: &ProblemEncoder,
     candidate_space: &str,
     target_free_variables: &[VariableId],
     k: usize,
+    include_target: bool,
 ) -> Vec<Bool> {
-    if k == target_free_variables.len() {
-        return vec![];
-    }
     let fixed_atoms = target_free_variables
         .iter()
         .map(|variable| {
@@ -237,11 +245,19 @@ fn level_assumption(
             low.iff(&high)
         })
         .collect::<Vec<_>>();
-    let values = fixed_atoms.iter().map(|atom| (atom, 1)).collect::<Vec<_>>();
-    vec![Bool::pb_le(
-        &values,
-        i32::try_from(k).expect("the number of variables fits in i32"),
-    )]
+
+    let mut assumptions = Vec::new();
+    if !include_target {
+        assumptions.push(Bool::or(&fixed_atoms));
+    }
+    if k < target_free_variables.len() {
+        let values = fixed_atoms.iter().map(|atom| (atom, 1)).collect::<Vec<_>>();
+        assumptions.push(Bool::pb_le(
+            &values,
+            i32::try_from(k).expect("the number of variables fits in i32"),
+        ));
+    }
+    assumptions
 }
 
 /// Decode the concrete candidate space from `model`; an empty space is an error.
@@ -270,14 +286,23 @@ fn enumerate_levels(
     solver: &mut Solver,
     candidate_space: &str,
     target_free_variables: &[VariableId],
+    include_target: bool,
 ) -> Result<Vec<BTreeMap<VariableId, SpaceValue>>, anyhow::Error> {
     let mut results = Vec::new();
+    let start_level = usize::from(!include_target);
 
-    // For k = 0..=free count: check with the assumption "at most k target-free variables of T
-    // are fixed". Note that k = free_count admits every space, so after it finishes there is
-    // nothing left to enumerate.
-    for k in 0..=target_free_variables.len() {
-        let assumption = level_assumption(encoder, candidate_space, target_free_variables, k);
+    // For k = start_level..=free count: check with the assumption "at most k target-free
+    // variables of T are fixed" (and at least one if the target is excluded). Note that
+    // k = free_count admits every space, so after it finishes there is nothing left to
+    // enumerate.
+    for k in start_level..=target_free_variables.len() {
+        let assumption = level_assumption(
+            encoder,
+            candidate_space,
+            target_free_variables,
+            k,
+            include_target,
+        );
 
         loop {
             let Some(model) = solver.check_with_assumptions(&assumption)? else {

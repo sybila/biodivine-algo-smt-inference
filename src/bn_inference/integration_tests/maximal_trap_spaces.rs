@@ -232,14 +232,29 @@ impl Oracle {
 
     /// The union of the maximal trap spaces of every valid network, within `target`.
     fn maximal_trap_spaces(&self, target: &[SpaceValue]) -> BTreeSet<Vec<SpaceValue>> {
+        self.maximal_trap_spaces_with(target, true)
+    }
+
+    /// Same as [`Oracle::maximal_trap_spaces`], optionally excluding `target` itself from the
+    /// candidates.
+    fn maximal_trap_spaces_with(
+        &self,
+        target: &[SpaceValue],
+        include_target: bool,
+    ) -> BTreeSet<Vec<SpaceValue>> {
         let all_spaces = Self::spaces_in(target);
+        let spaces = all_spaces
+            .iter()
+            .filter(|space| include_target || space.as_slice() != target)
+            .collect::<Vec<_>>();
         let mut result = BTreeSet::new();
         for network in &self.networks {
             if !self.satisfies_properties(network) {
                 continue;
             }
-            let traps = all_spaces
+            let traps = spaces
                 .iter()
+                .copied()
                 .filter(|space| self.is_trap(space, network))
                 .collect::<Vec<_>>();
             for space in &traps {
@@ -300,10 +315,26 @@ fn check_target(
     aeon: &str,
     target: &[(&str, SpaceValue)],
 ) -> Result<BTreeSet<Vec<SpaceValue>>, anyhow::Error> {
+    check_target_with(aeon, target, true)
+}
+
+/// Same as [`check_target`], but with `include_target` set to `false`.
+fn check_target_excluding(
+    aeon: &str,
+    target: &[(&str, SpaceValue)],
+) -> Result<BTreeSet<Vec<SpaceValue>>, anyhow::Error> {
+    check_target_with(aeon, target, false)
+}
+
+fn check_target_with(
+    aeon: &str,
+    target: &[(&str, SpaceValue)],
+    include_target: bool,
+) -> Result<BTreeSet<Vec<SpaceValue>>, anyhow::Error> {
     let oracle_problem = problem_from_aeon(aeon)?;
     let target_values = resolve_target(&oracle_problem, target);
     let oracle = Oracle::new(&oracle_problem);
-    let expected = oracle.maximal_trap_spaces(&target_values);
+    let expected = oracle.maximal_trap_spaces_with(&target_values, include_target);
     assert!(
         !expected.is_empty(),
         "the oracle must find at least one maximal trap space"
@@ -317,12 +348,16 @@ fn check_target(
             &target,
             &MaximalTrapSpacesOptions {
                 encoding,
+                include_target,
                 ..Default::default()
             },
         )?;
         let problem = problem_from_aeon(aeon)?;
         let actual = result_set(&problem, &result);
-        assert_eq!(actual, expected, "encoding `{encoding:?}`");
+        assert_eq!(
+            actual, expected,
+            "encoding `{encoding:?}`, include_target={include_target}"
+        );
         assert_eq!(
             result.len(),
             actual.len(),
@@ -531,6 +566,11 @@ fn matches_oracle_for_two_variables() -> Result<(), anyhow::Error> {
     check_target(aeon, &[("a", SpaceValue::Any), ("b", SpaceValue::Any)])?;
     check_target(aeon, &[("a", SpaceValue::Zero), ("b", SpaceValue::Zero)])?;
     check_target(aeon, &[("a", SpaceValue::One), ("b", SpaceValue::Any)])?;
+
+    // Excluding the target: maximality is assessed among proper subspaces of the target.
+    check_target_excluding(aeon, &[("a", SpaceValue::Zero), ("b", SpaceValue::Any)])?;
+    let expected = check_target_excluding(aeon, &[("a", SpaceValue::Any), ("b", SpaceValue::Any)])?;
+    assert!(!expected.contains(&vec![SpaceValue::Any, SpaceValue::Any]));
     Ok(())
 }
 
@@ -590,6 +630,46 @@ fn all_star_target_reports_only_the_universal_space() -> Result<(), anyhow::Erro
             result[0].values().all(|value| *value == SpaceValue::Any),
             "encoding `{encoding:?}`: {:?}",
             result[0]
+        );
+    }
+    Ok(())
+}
+
+/// With all variables fixed, the target is the only candidate. Including it reports it when
+/// some valid network makes it a trap space; excluding it reports nothing.
+#[test]
+fn excluding_target_with_no_free_variables_returns_empty() -> Result<(), anyhow::Error> {
+    let aeon = "a -?? a\nb -?? b\n";
+    for encoding in MONOTONICITY_ENCODINGS {
+        let problem = problem_from_aeon(aeon)?;
+        let a = problem.find_variable("a").expect("`a` exists");
+        let b = problem.find_variable("b").expect("`b` exists");
+        let target = BTreeMap::from([(a, SpaceValue::Zero), (b, SpaceValue::Zero)]);
+        let including = enumerate_maximal_trap_spaces(
+            problem,
+            &target,
+            &MaximalTrapSpacesOptions {
+                encoding,
+                include_target: true,
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(including.len(), 1, "encoding `{encoding:?}`");
+        assert_eq!(including[0], target, "encoding `{encoding:?}`");
+
+        let problem = problem_from_aeon(aeon)?;
+        let excluding = enumerate_maximal_trap_spaces(
+            problem,
+            &target,
+            &MaximalTrapSpacesOptions {
+                encoding,
+                include_target: false,
+                ..Default::default()
+            },
+        )?;
+        assert!(
+            excluding.is_empty(),
+            "encoding `{encoding:?}`: {excluding:?}"
         );
     }
     Ok(())
