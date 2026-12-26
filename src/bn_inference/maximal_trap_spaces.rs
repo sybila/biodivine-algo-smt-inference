@@ -70,7 +70,9 @@
 //! existing `all_fixed_points` extension, which runs unchanged inside the solver.
 
 use crate::bn_inference::constraints::{SpaceIsTrapSpace, VariableInSpaceBinding};
-use crate::bn_inference::{Encoder, InferenceProblem, ProblemEncoder, SpaceValue};
+use crate::bn_inference::{
+    Encoder, InferenceProblem, PerturbationMode, PerturbationValue, ProblemEncoder, SpaceValue,
+};
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use crate::smt_solver::{SoftConstraintStrategy, Solver};
 use anyhow::bail;
@@ -96,6 +98,10 @@ pub struct MaximalTrapSpacesOptions {
     /// The maximum number of spaces to report (`None` means no limit). Enumeration stops as soon
     /// as this many spaces were reported.
     pub max_solutions: Option<usize>,
+    /// Named perturbation whose perturbed network is used to evaluate trap spaces. `None`
+    /// (the default) uses the wild-type network. The perturbation must be declared in the
+    /// inference problem and consist only of `must` entries with fixed constant values.
+    pub perturbation: Option<String>,
 }
 
 impl Default for MaximalTrapSpacesOptions {
@@ -106,6 +112,7 @@ impl Default for MaximalTrapSpacesOptions {
             optimize_boolean_quantifiers: true,
             include_target: true,
             max_solutions: None,
+            perturbation: None,
         }
     }
 }
@@ -153,10 +160,14 @@ pub fn for_each_maximal_trap_space<F>(
 where
     F: FnMut(&BTreeMap<VariableId, SpaceValue>) -> anyhow::Result<()>,
 {
-    let variables = validate_problem_and_target(&problem, target)?;
+    let variables = validate_problem_and_target(&problem, target, options.perturbation.as_deref())?;
     let candidate_space = fresh_candidate_space_name(&problem);
     problem.declare_space(&candidate_space)?;
-    problem.assert_constraint(SpaceIsTrapSpace::new(&candidate_space))?;
+    match options.perturbation.as_deref() {
+        Some(perturbation) => problem
+            .assert_perturbed_constraint(perturbation, SpaceIsTrapSpace::new(&candidate_space))?,
+        None => problem.assert_constraint(SpaceIsTrapSpace::new(&candidate_space))?,
+    }
     let target_free_variables =
         assert_candidate_is_subspace(&mut problem, &candidate_space, &variables, target)?;
 
@@ -173,8 +184,17 @@ where
     // `FORBIDDEN` is the same strategy used by the explicit soft-constraint check above; it
     // also protects against a soft constraint getting past that check.
     let mut solver = encoder.into_solver(SoftConstraintStrategy::FORBIDDEN, None)?;
+    let perturbation_encoder = options
+        .perturbation
+        .as_deref()
+        .map(|name| encoder.perturbation_encoder(name));
+    let trap_encoder: &dyn Encoder = match &perturbation_encoder {
+        Some(encoder) => encoder,
+        None => &encoder,
+    };
     enumerate_levels(
         &encoder,
+        trap_encoder,
         &mut solver,
         &candidate_space,
         &target_free_variables,
@@ -187,11 +207,10 @@ where
 fn validate_problem_and_target(
     problem: &InferenceProblem,
     target: &BTreeMap<VariableId, SpaceValue>,
+    perturbation: Option<&str>,
 ) -> Result<Vec<VariableId>, anyhow::Error> {
-    if let Some(perturbation) = problem.perturbations().next() {
-        bail!(
-            "Maximal trap space enumeration does not support perturbations yet (the problem declares perturbation `{perturbation}`)."
-        );
+    if let Some(perturbation) = perturbation {
+        validate_concrete_fixed_perturbation(problem, perturbation)?;
     }
     if problem
         .constraints()
@@ -217,6 +236,38 @@ fn validate_problem_and_target(
         );
     }
     Ok(variables)
+}
+
+/// Tracking issue for perturbations that the enumeration does not support yet.
+const ABSTRACT_PERTURBATION_ISSUE: &str =
+    "https://github.com/sybila/biodivine-algo-smt-inference/issues/18";
+
+/// Check that `perturbation` is declared and has only entries that are applied unconditionally
+/// (`must`) with fixed constant values.
+fn validate_concrete_fixed_perturbation(
+    problem: &InferenceProblem,
+    perturbation: &str,
+) -> Result<(), anyhow::Error> {
+    let Some(entries) = problem.get_perturbation(perturbation) else {
+        bail!(
+            "The inference problem does not declare perturbation `{perturbation}`, which was selected for maximal trap space enumeration."
+        );
+    };
+    for (element, entry) in entries {
+        let kind = match (entry.mode, entry.value) {
+            (PerturbationMode::Must, PerturbationValue::Fixed(_)) => continue,
+            (PerturbationMode::May, PerturbationValue::Fixed(_)) => "candidate entry (`may`)",
+            (PerturbationMode::Must, PerturbationValue::Inferred) => "inferred value (`?`)",
+            (PerturbationMode::May, PerturbationValue::Inferred) => {
+                "candidate entry (`may`) with an inferred value (`?`)"
+            }
+        };
+        bail!(
+            "Maximal trap space enumeration only supports concrete fixed perturbations (entries applied unconditionally with fixed constant values), but perturbation `{perturbation}` has a {kind} for `{}`. Abstract/inferred perturbations are not supported yet; see {ABSTRACT_PERTURBATION_ISSUE}.",
+            element.name(problem)
+        );
+    }
+    Ok(())
 }
 
 /// An internal candidate space name that does not clash with a declared space or its bound
@@ -320,6 +371,7 @@ fn decode_candidate_space(
 /// Enumerate candidates by increasing level `k`, streaming each found space and blocking it.
 fn enumerate_levels<F>(
     encoder: &ProblemEncoder,
+    trap_encoder: &dyn Encoder,
     solver: &mut Solver,
     candidate_space: &str,
     target_free_variables: &[VariableId],
@@ -365,7 +417,7 @@ where
             }
             // If this blocker is identically `false` (e.g. the universal trap space), Z3
             // handles it and later checks are UNSAT; no special-case early stop is needed.
-            let blocker = mk_blocker(encoder, candidate_space, &space);
+            let blocker = mk_blocker(encoder, trap_encoder, candidate_space, &space);
             solver.assert(&blocker)?;
         }
     }
@@ -446,10 +498,13 @@ fn mk_subspace(
 /// `∨_v ∃ w violation_v(w)` and at most the highest indegree many constants are needed. Distinct
 /// argument positions of one variable still use distinct constants.
 ///
-/// The result is a formula over the update functions of the wild-type (unperturbed) network;
-/// the fresh witness constants are existentially chosen by the surrounding solver query.
+/// The result is a formula over the update functions of the network encoded by `encoder` (the
+/// wild-type encoder, or the [`crate::bn_inference::PerturbationEncoder`] of a concrete fixed
+/// perturbation); the fresh witness constants are existentially chosen by the surrounding solver
+/// query. Under a perturbation, the update function call replaces perturbed regulator arguments
+/// and perturbed variable outputs, so the witnesses are interpreted in the perturbed network.
 pub(crate) fn mk_not_trap_space_formula(
-    encoder: &ProblemEncoder,
+    encoder: &dyn Encoder,
     assignment: &BTreeMap<VariableId, SpaceValue>,
 ) -> Bool {
     let mut violations = Vec::new();
@@ -463,7 +518,7 @@ pub(crate) fn mk_not_trap_space_formula(
         let required = required_low;
 
         let mut args = Vec::new();
-        for (index, regulator) in encoder.problem[*variable].regulators_iter().enumerate() {
+        for (index, regulator) in encoder.problem()[*variable].regulators_iter().enumerate() {
             let arg = match assignment[&regulator] {
                 SpaceValue::Zero => Bool::from_bool(false),
                 SpaceValue::One => Bool::from_bool(true),
@@ -498,11 +553,12 @@ pub(crate) fn mk_not_trap_space_formula(
 /// `T != X ∧ (¬TrapSpace(X) ∨ ¬(T ⊆ X))`.
 fn mk_blocker(
     encoder: &ProblemEncoder,
+    trap_encoder: &dyn Encoder,
     candidate_space: &str,
     assignment: &BTreeMap<VariableId, SpaceValue>,
 ) -> Bool {
     let not_exact = mk_space_eq(encoder, candidate_space, assignment).not();
     let not_subspace = mk_subspace(encoder, candidate_space, assignment).not();
-    let not_trap = mk_not_trap_space_formula(encoder, assignment);
+    let not_trap = mk_not_trap_space_formula(trap_encoder, assignment);
     Bool::and(&[not_exact, Bool::or(&[not_trap, not_subspace])])
 }
