@@ -38,6 +38,30 @@
 //! Boolean, unperturbed problems with hard constraints only. A problem with a perturbation or
 //! with any soft constraint (including a soft `all_fixed_points` property) is rejected, and
 //! non-Boolean models are rejected by the existing space validation.
+//!
+//! # Why not a solver extension?
+//!
+//! The level loop and blocking clauses superficially resemble an enumeration / CEGAR extension,
+//! but the driver deliberately stays outside the `SolverExtension` architecture:
+//!
+//! - A `SolverExtension` reacts to assertions and to each model inside one solver check. Here
+//!   the outer loop must change the temporary level assumption ("at most `k` target-free
+//!   variables are fixed") between checks, and an UNSAT result under one assumption only ends
+//!   that level; the extension callbacks have no access to the check's assumptions or to that
+//!   loop control.
+//! - The conditional blocker is not a projection block of a decoded solution. It relates the
+//!   hidden candidate space `T` to the found space `X` and is conditional on a property of the
+//!   current network (`TrapSpace(X)`). `ProjectionEnumeration`, which blocks all future models
+//!   agreeing on a fixed projection, cannot express this, and the blocker cannot become a
+//!   static lemma because the same `T` must remain available for a different witness network.
+//! - The candidate space and its trap-space / target-subspace constraints are added before
+//!   `ProblemEncoder::prepare`, so all existing encoders and extensions (monotonicity, trap
+//!   spaces, CEGAR properties) handle them as ordinary constraints. The driver reports spaces,
+//!   not decoded inference solutions, and only uses each model to read `T`.
+//!
+//! In short, this is ordered enumeration driven by temporary assumptions and custom conditional
+//! blockers, not CEGAR refinement of the encoded network theory. The only CEGAR involved is the
+//! existing `all_fixed_points` extension, which runs unchanged inside the solver.
 
 use crate::bn_inference::constraints::{SpaceIsTrapSpace, VariableInSpaceBinding};
 use crate::bn_inference::{Encoder, InferenceProblem, ProblemEncoder, SpaceValue};
