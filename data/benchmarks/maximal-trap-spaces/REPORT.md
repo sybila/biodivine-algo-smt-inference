@@ -12,8 +12,10 @@ in CI.
   check per level, and every blocker stays in the incremental solver.
 - **Concrete networks with fully specified update functions are cheap** (all 8 quick concrete BBM
   models and the concrete OR-hub up to 256 spaces run in milliseconds). Fully specified update
-  functions are inlined as formulas without function symbols, so blockers do not create
-  uninterpreted-function applications or instantiated extension lemmas.
+  functions are inlined as formulas without function symbols, so they generate no monotonicity
+  lemmas. BBM concrete models still keep their free source/input variables as uninterpreted
+  functions, so their blockers generate trap-space specification lemmas — roughly linear in the
+  number of blockers (mean 18.6, max 266 in the full run) — but still zero monotonicity lemmas.
 - **Uninterpreted update functions with many `*` regulators expose the predicted witness
   bottleneck.** Each `¬TrapSpace(X)` disjunct used a fresh witness constant, so every blocker
   introduced new function applications. With the eager instantiated encoding, monotonicity
@@ -130,18 +132,29 @@ the variable count reported by the parsed network, which can include implicit in
 
 ### Concrete BBM models
 
-| Encoding | Tasks | ok | timeout | memory limit | error | Mean time ok (s) | Max RSS ok (MB) | Mean spaces ok |
-|----------|------:|----:|--------:|-------------:|------:|-----------------:|----------------:|---------------:|
-| eager (all) | 328 | 280 | 45 | 2 | 1 | 3.803 | 1,253.6 | 22.6 |
-| lazy (<= 15 vars) | 45 | 45 | 0 | 0 | 0 | 0.084 | 40.0 | 4.7 |
+| Encoding | Tasks | ok | timeout | memory limit | error | Mean time ok (s) | Max RSS ok (MB) | Mean spaces ok | Mean monotonicity lemmas | Mean TS spec lemmas | Max TS spec lemmas |
+|----------|------:|----:|--------:|-------------:|------:|-----------------:|----------------:|---------------:|--------------------------:|--------------------:|-------------------:|
+| eager (all) | 328 | 280 | 45 | 2 | 1 | 3.803 | 1,253.6 | 22.6 | 0.0 | 18.6 | 266 |
+| lazy (<= 15 vars) | 45 | 45 | 0 | 0 | 0 | 0.084 | 40.0 | 4.7 | 0.0 | 2.8 | 12 |
 
 The 45 eager timeouts and two memory-limit kills are large models (the largest successful model
 has 252 variables; several >100-variable models finish in seconds while others hit the timeout).
 The single error is `bbm_304_concrete` (VPR-YEAST-TOP-STRAIN-GOLDSTANDARD, 1,366 variables):
 Z3 returned `UNKNOWN: (incomplete quantifiers)`. On the 45 small models where both encodings ran,
 eager and lazy produced identical space sets, with essentially identical times (mean 0.085 s vs
-0.084 s; max 0.282 s vs 0.275 s). No instantiated monotonicity or trap-space lemmas were
-generated: explicit update functions are inlined.
+0.084 s; max 0.282 s vs 0.275 s).
+
+**Instantiated lemmas on concrete BBM models.** Fully specified update functions are inlined as
+formulas without function symbols, so they produce **zero monotonicity lemmas**. However, BBM
+models keep free source/input variables without an explicit `$` function (uninterpreted 0-ary
+functions), so each blocker still creates function applications for those inputs and the
+trap-space extension adds specification lemmas for them. The number is small and roughly linear in
+the number of blockers: e.g. `bbm_124_concrete` has 267 spaces / 267 blockers / 266 TS spec lemmas
+(2 witness constants), `bbm_195_concrete` 114 spaces / 110 TS spec lemmas (15 witness constants),
+and `bbm_185_concrete` 11 spaces / 6 TS spec lemmas (24 witness constants); the 8 quick concrete
+models average 0.5 TS spec lemmas, and across all 280 successful eager concrete runs the mean is
+18.6 (max 266). Because those uninterpreted input functions have no regulators/monotone arguments,
+no monotonicity lemmas arise.
 
 Successful concrete runs are output-bound: e.g. `bbm_124_concrete` returns 267 spaces after 519
 Z3 checks in 28.2 s; `bbm_195_concrete` returns 114 spaces after 330 checks in 41.6 s. Most small
@@ -173,16 +186,24 @@ hard because they have many spaces or dense update topology:
 | `synthetic_uninterpreted_or_hub_2x6` | 14 | 3,969 | 11.86 | 11,424 | 200 | 58.4 |
 
 For `bbm_181_unknown`, an exploratory lazy run took 44.6 s (6,944 monotonicity lemmas), and a
-quantified-individual run did not finish within 90 s. The 129k eager lemmas are no longer caused
-by fresh witness constants to any meaningful extent (the blocker statistics show only 203 fresh
-witness constants and 160 fresh witness argument positions in total): the dense model's boxes
-contain up to 8 regulators, so witness expansion materialises up to `2^8` concrete application
-points per function, and the eager monotonicity extension still emits a lemma for every comparable
-pair of those points (quadratic in the number of distinct application points). This is the
-remaining trade-off of the expansion cutoff; reducing it below 5 reintroduces fresh-witness growth
-(which was much worse), while increasing it makes the concrete point set larger.
+quantified-individual run did not finish within 90 s. With `WITNESS_EXPANSION_CUTOFF = 5`, witness
+expansion materialises at most `2^5 = 32` concrete application points per function; boxes with
+more than 5 `*` regulators (the dense model has variables with up to 8 regulators) take the
+fresh-witness path instead. That is exactly what the blocker statistics show for this case: only
+203 fresh witness constants and 160 fresh witness argument positions in total. The large eager
+lemma count therefore comes from the finite but already expanded concrete points: the eager
+monotonicity extension emits a lemma for every comparable pair of distinct application points
+(quadratic in their number), even when all points are concrete constants.
 
-## Findings and recommendations
+**The cutoff was a compromise, not tuned to an optimum.** Measured cutoff sensitivity on
+`bbm_181_unknown` eager: cutoff 2 exceeded 85 s and 1.38 GB (killed); cutoff 4 took 53.6 s with
+~201k monotonicity lemmas; cutoff 5 took 25.7 s with 129k in an isolated run (40.4 s in the
+recorded full run under parallel load); cutoff 6 took 16.5 s with 123k and cutoff 7–8 took 15.6 s
+with 121k. Larger cutoffs help this dense model, but hurt lower-arity boxes with many expanded
+points: `bbm_010_unknown` degrades from 0.23 s / 12,786 monotonicity lemmas at cutoff 5 to 0.35 s /
+26,166 at cutoff 8 (while the `2x6` and `3x4` synthetic cases are unchanged at cutoff 8). We kept
+cutoff 5 as a defensible middle ground; changing it should be evaluated on this case set rather
+than assumed to be an improvement.
 
 ## Findings and recommendations
 
@@ -190,11 +211,13 @@ remaining trade-off of the expansion cutoff; reducing it below 5 reintroduces fr
    the cost grows with the number of maximal trap spaces and the number of levels, each of which
    needs solver checks. A solution limit or streaming callback remains the practical control for
    unexpected output explosion.
-2. **The fresh-witness hypothesis is confirmed for uninterpreted functions.** On BBM concrete
-   models the witness applications are harmlessly inlined, but on unknown-function variants they
-   produce instantiated monotonicity and trap-space lemmas. The bounded witness expansion gives an
-   exact, low-complexity improvement with strong measured gains; the existing exhaustive oracle
-   tests pass unchanged (and now exercise both the expanded and fresh-witness paths).
+2. **The fresh-witness hypothesis is confirmed for uninterpreted functions.** On fully specified
+   synthetic models witness applications are inlined without lemmas; on BBM concrete models the
+   uninterpreted input functions produce only a small number of trap-space specification lemmas
+   (no monotonicity lemmas); on unknown-function variants they produce substantial monotonicity
+   and trap-space lemmas. The bounded witness expansion gives an exact, low-complexity improvement
+   with strong measured gains; the existing exhaustive oracle tests pass unchanged (and now
+   exercise both the expanded and fresh-witness paths).
 3. **No guarded `FnSpec` encoding was added.** It would be a larger change across `FnSpec` and
    three trap-space/monotonicity encodings, and the measured low/medium-arity bottleneck is
    already addressed. If future models with high in-degree and many `*` regulators show lemma

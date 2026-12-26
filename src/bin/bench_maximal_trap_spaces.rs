@@ -1614,7 +1614,7 @@ fn print_summary(results: &[TaskResult]) {
         results.len()
     );
     println!(
-        "task_id\tstatus\tspace\ttime_s\tspaces\tz3_checks\tmon_lemmas\tts_spec_lemmas\twitness_apps"
+        "task_id\tstatus\tencoding\ttime_s\tspaces\tz3_checks\tmon_lemmas\tts_spec_lemmas\twitness_apps"
     );
     for result in results {
         println!(
