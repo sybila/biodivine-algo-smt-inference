@@ -90,7 +90,9 @@ use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use crate::smt_solver::{SoftConstraintStrategy, Solver};
 use anyhow::bail;
 use biodivine_lib_param_bn::VariableId;
+use log::info;
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 use z3::Model;
 use z3::ast::Bool;
 
@@ -193,6 +195,15 @@ where
     }
     let target_free_variables =
         assert_candidate_is_subspace(&mut problem, &candidate_space, &variables, target)?;
+
+    info!(
+        "Maximal trap spaces: start variables={} free_variables={} include_target={} encoding={:?} max_solutions={:?}.",
+        variables.len(),
+        target_free_variables.len(),
+        options.include_target,
+        options.encoding,
+        options.max_solutions,
+    );
 
     let mut encoder = ProblemEncoder::prepare(
         problem,
@@ -408,6 +419,13 @@ where
     F: FnMut(&BTreeMap<VariableId, SpaceValue>) -> anyhow::Result<()>,
 {
     let mut count = 0;
+    let mut total_checks = 0usize;
+    let mut total_blockers = 0usize;
+    let mut total_blocker_variables = 0usize;
+    let mut total_witness_applications = 0usize;
+    let mut total_witness_constants = 0usize;
+    let mut total_any_witness_arguments = 0usize;
+    let mut total_formula_terms = 0usize;
     let max_solutions = options.max_solutions;
     let start_level = usize::from(!options.include_target);
 
@@ -419,6 +437,17 @@ where
         if max_solutions.is_some_and(|limit| count >= limit) {
             break;
         }
+        let level_start = Instant::now();
+        info!("Maximal trap spaces: level_start level={k}");
+        let mut level_checks = 0usize;
+        let mut level_spaces = 0usize;
+        let mut level_blockers = 0usize;
+        let mut level_blocker_variables = 0usize;
+        let mut level_witness_applications = 0usize;
+        let mut level_witness_constants = 0usize;
+        let mut level_any_witness_arguments = 0usize;
+        let mut level_formula_terms = 0usize;
+
         let assumption = level_assumption(
             encoder,
             candidate_space,
@@ -431,22 +460,47 @@ where
             if max_solutions.is_some_and(|limit| count >= limit) {
                 break;
             }
+            level_checks += 1;
+            total_checks += 1;
             let Some(model) = solver.check_with_assumptions(&assumption)? else {
                 break;
             };
             let space = decode_candidate_space(encoder, candidate_space, &model)?;
             callback(&space)?;
             count += 1;
+            level_spaces += 1;
 
             if max_solutions.is_some_and(|limit| count >= limit) {
                 break;
             }
             // If this blocker is identically `false` (e.g. the universal trap space), Z3
             // handles it and later checks are UNSAT; no special-case early stop is needed.
-            let blocker = mk_blocker(encoder, trap_encoder, candidate_space, &space);
+            let (blocker, stats) =
+                mk_blocker_with_stats(encoder, trap_encoder, candidate_space, &space);
             solver.assert(&blocker)?;
+            level_blockers += 1;
+            total_blockers += 1;
+            level_blocker_variables += stats.variables;
+            total_blocker_variables += stats.variables;
+            level_witness_applications += stats.witness_applications;
+            total_witness_applications += stats.witness_applications;
+            level_witness_constants += stats.witness_constants;
+            total_witness_constants += stats.witness_constants;
+            level_any_witness_arguments += stats.any_witness_arguments;
+            total_any_witness_arguments += stats.any_witness_arguments;
+            level_formula_terms += stats.formula_terms;
+            total_formula_terms += stats.formula_terms;
         }
+
+        info!(
+            "Maximal trap spaces: level_done level={k} checks={level_checks} spaces={level_spaces} blockers={level_blockers} blocker_variables={level_blocker_variables} witness_applications={level_witness_applications} witness_constants={level_witness_constants} any_witness_arguments={level_any_witness_arguments} formula_terms={level_formula_terms} elapsed_ms={}",
+            level_start.elapsed().as_millis()
+        );
     }
+
+    info!(
+        "Maximal trap spaces: done spaces={count} checks={total_checks} blockers={total_blockers} blocker_variables={total_blocker_variables} witness_applications={total_witness_applications} witness_constants={total_witness_constants} any_witness_arguments={total_any_witness_arguments} formula_terms={total_formula_terms}."
+    );
 
     Ok(count)
 }
@@ -509,6 +563,10 @@ fn mk_subspace(
     Bool::and(&terms)
 }
 
+/// Maximum number of `*` regulators for which `¬TrapSpace(X)` enumerates the box's input points
+/// concretely (`2^k` applications) instead of using a fresh witness constant.
+const WITNESS_EXPANSION_CUTOFF: usize = 5;
+
 /// The Boolean formula `¬TrapSpace(X)` for a concrete Boolean space assignment `X` of the
 /// problem's variables.
 ///
@@ -524,6 +582,13 @@ fn mk_subspace(
 /// `∨_v ∃ w violation_v(w)` and at most the highest indegree many constants are needed. Distinct
 /// argument positions of one variable still use distinct constants.
 ///
+/// For an uninterpreted update function whose box has at most [`WITNESS_EXPANSION_CUTOFF`] `*`
+/// regulators, the violating input is enumerated concretely (`2^k` applications of the function
+/// to constants) instead of being represented by a fresh witness constant. This keeps the formula
+/// exact while reusing the same function applications across blockers, so the instantiated
+/// monotonicity and trap-space extensions do not keep generating lemmas for fresh witness points.
+/// Larger boxes keep the compact fresh-witness encoding (`2^k` would be too large).
+///
 /// The result is a formula over the update functions of the network encoded by `encoder` (the
 /// wild-type encoder, or the [`crate::bn_inference::PerturbationEncoder`] of a concrete fixed
 /// perturbation); the fresh witness constants are existentially chosen by the surrounding solver
@@ -532,6 +597,16 @@ fn mk_subspace(
 pub(crate) fn mk_not_trap_space_formula(
     encoder: &dyn Encoder,
     assignment: &BTreeMap<VariableId, SpaceValue>,
+) -> Bool {
+    mk_not_trap_space_formula_with_cutoff(encoder, assignment, WITNESS_EXPANSION_CUTOFF)
+}
+
+/// [`mk_not_trap_space_formula`] with an explicit witness-expansion cutoff (used by tests to
+/// exercise both the expanded and the fresh-witness paths).
+pub(crate) fn mk_not_trap_space_formula_with_cutoff(
+    encoder: &dyn Encoder,
+    assignment: &BTreeMap<VariableId, SpaceValue>,
+    expansion_cutoff: usize,
 ) -> Bool {
     let mut violations = Vec::new();
     let mut witnesses: Vec<Bool> = Vec::new();
@@ -542,9 +617,52 @@ pub(crate) fn mk_not_trap_space_formula(
             continue;
         }
         let required = required_low;
+        let regulators = encoder.problem()[*variable]
+            .regulators_iter()
+            .collect::<Vec<_>>();
+        let is_uninterpreted = encoder.problem()[*variable].update_expression().is_none();
+        let any_regulators = regulators
+            .iter()
+            .filter(|regulator| assignment[regulator] == SpaceValue::Any)
+            .count();
+
+        if is_uninterpreted && any_regulators <= expansion_cutoff {
+            // Enumerate the concrete input points of the box. Applications are then reused
+            // between blockers, instead of creating fresh witness constants every time.
+            let mut inputs = vec![Vec::<Bool>::new()];
+            for regulator in &regulators {
+                let choices: Vec<Bool> = match assignment[regulator] {
+                    SpaceValue::Zero => vec![Bool::from_bool(false)],
+                    SpaceValue::One => vec![Bool::from_bool(true)],
+                    SpaceValue::Any => vec![Bool::from_bool(false), Bool::from_bool(true)],
+                };
+                let mut expanded = Vec::with_capacity(inputs.len() * choices.len());
+                for input in &inputs {
+                    for choice in &choices {
+                        let mut next = input.clone();
+                        next.push(choice.clone());
+                        expanded.push(next);
+                    }
+                }
+                inputs = expanded;
+            }
+            for args in inputs {
+                let output = encoder
+                    .mk_update_function_call(
+                        *variable,
+                        &args.iter().cloned().map(Into::into).collect::<Vec<_>>(),
+                    )
+                    .as_bool()
+                    .expect("Correctness violation: Trap spaces are Boolean only.")
+                    .clone();
+                let violation = if required { output.not() } else { output };
+                violations.push(violation);
+            }
+            continue;
+        }
 
         let mut args = Vec::new();
-        for (index, regulator) in encoder.problem()[*variable].regulators_iter().enumerate() {
+        for (index, regulator) in regulators.into_iter().enumerate() {
             let arg = match assignment[&regulator] {
                 SpaceValue::Zero => Bool::from_bool(false),
                 SpaceValue::One => Bool::from_bool(true),
@@ -575,16 +693,94 @@ pub(crate) fn mk_not_trap_space_formula(
     Bool::or(&violations)
 }
 
+/// Size statistics of the `¬TrapSpace(X)` part of one blocker.
+#[derive(Clone, Copy, Debug, Default)]
+struct WitnessStats {
+    /// Number of function applications in the formula (including concretely expanded inputs).
+    witness_applications: usize,
+    /// Number of fresh witness constants allocated (the length of the shared witness vector).
+    witness_constants: usize,
+    /// Total number of argument positions filled with a fresh witness constant.
+    any_witness_arguments: usize,
+}
+
+/// Size statistics of `¬TrapSpace(X)`, matching [`mk_not_trap_space_formula`].
+fn witness_stats(
+    encoder: &dyn Encoder,
+    assignment: &BTreeMap<VariableId, SpaceValue>,
+) -> WitnessStats {
+    let mut witness_applications = 0usize;
+    let mut witness_constants = 0usize;
+    let mut any_witness_arguments = 0usize;
+    for (variable, output_value) in assignment {
+        if *output_value == SpaceValue::Any {
+            continue;
+        }
+        let regulators = encoder.problem()[*variable]
+            .regulators_iter()
+            .collect::<Vec<_>>();
+        let is_uninterpreted = encoder.problem()[*variable].update_expression().is_none();
+        let any_regulators = regulators
+            .iter()
+            .filter(|regulator| assignment[regulator] == SpaceValue::Any)
+            .count();
+        if is_uninterpreted && any_regulators <= WITNESS_EXPANSION_CUTOFF {
+            witness_applications += 1usize << any_regulators;
+            continue;
+        }
+        witness_applications += 1;
+        for (index, regulator) in regulators.into_iter().enumerate() {
+            if assignment[&regulator] == SpaceValue::Any {
+                witness_constants = witness_constants.max(index + 1);
+                any_witness_arguments += 1;
+            }
+        }
+    }
+    WitnessStats {
+        witness_applications,
+        witness_constants,
+        any_witness_arguments,
+    }
+}
+
+/// Size statistics of one blocker formula.
+#[derive(Clone, Copy, Debug, Default)]
+struct BlockerStats {
+    /// Number of variables in the concrete space `X`.
+    variables: usize,
+    /// Number of function applications in `¬TrapSpace(X)` (including concretely expanded
+    /// input points for small boxes).
+    witness_applications: usize,
+    /// Number of fresh witness constants used by `¬TrapSpace(X)`.
+    witness_constants: usize,
+    /// Total number of argument positions filled with a fresh witness constant.
+    any_witness_arguments: usize,
+    /// Approximate number of leaf terms in the blocker: `T != X` (2 per variable),
+    /// `T ⊆ X` (2 per variable), and the `¬TrapSpace(X)` application terms.
+    formula_terms: usize,
+}
+
 /// The blocking formula added after finding the concrete space `X`:
-/// `T != X ∧ (¬TrapSpace(X) ∨ ¬(T ⊆ X))`.
-fn mk_blocker(
+/// `T != X ∧ (¬TrapSpace(X) ∨ ¬(T ⊆ X))`, with its size statistics.
+fn mk_blocker_with_stats(
     encoder: &ProblemEncoder,
     trap_encoder: &dyn Encoder,
     candidate_space: &str,
     assignment: &BTreeMap<VariableId, SpaceValue>,
-) -> Bool {
+) -> (Bool, BlockerStats) {
     let not_exact = mk_space_eq(encoder, candidate_space, assignment).not();
     let not_subspace = mk_subspace(encoder, candidate_space, assignment).not();
     let not_trap = mk_not_trap_space_formula(trap_encoder, assignment);
-    Bool::and(&[not_exact, Bool::or(&[not_trap, not_subspace])])
+    let witness = witness_stats(trap_encoder, assignment);
+    let stats = BlockerStats {
+        variables: assignment.len(),
+        witness_applications: witness.witness_applications,
+        witness_constants: witness.witness_constants,
+        any_witness_arguments: witness.any_witness_arguments,
+        formula_terms: 4 * assignment.len() + witness.witness_applications,
+    };
+    (
+        Bool::and(&[not_exact, Bool::or(&[not_trap, not_subspace])]),
+        stats,
+    )
 }

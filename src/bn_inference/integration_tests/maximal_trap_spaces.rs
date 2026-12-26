@@ -12,7 +12,9 @@ use crate::bn_inference::constraints::{
 use crate::bn_inference::integration_tests::{
     MONOTONICITY_ENCODINGS, problem_from_aeon, problem_from_aeon_with,
 };
-use crate::bn_inference::maximal_trap_spaces::mk_not_trap_space_formula;
+use crate::bn_inference::maximal_trap_spaces::{
+    mk_not_trap_space_formula, mk_not_trap_space_formula_with_cutoff,
+};
 use crate::bn_inference::{
     Encoder, InferenceProblem, MaximalTrapSpacesOptions, PerturbationEntry, PerturbationValue,
     PerturbedElement, ProblemEncoder, SpaceValue, enumerate_maximal_trap_spaces,
@@ -642,21 +644,37 @@ fn check_not_trap_formula(
     };
 
     for assignment in all_assignments(&variables) {
-        let solver = z3::Solver::new();
-        pin_network(&solver, &encoder, &regulator_map, tables);
-        solver.assert(mk_not_trap_space_formula(trap_encoder, &assignment));
-        let result = solver.check();
-        assert!(
-            matches!(result, z3::SatResult::Sat | z3::SatResult::Unsat),
-            "the query must be decided, got {result:?}"
-        );
-        let formula_says_not_trap = matches!(result, z3::SatResult::Sat);
-        let expected_not_trap =
-            !expected_is_trap_space(&regulator_map, &expected_tables, &assignment);
-        assert_eq!(
-            formula_says_not_trap, expected_not_trap,
-            "assignment {assignment:?} (fully_specified={fully_specified}, perturbation={perturbation:?})"
-        );
+        let formulas = [
+            (
+                "default",
+                mk_not_trap_space_formula(trap_encoder, &assignment),
+            ),
+            (
+                "fresh-witness",
+                mk_not_trap_space_formula_with_cutoff(trap_encoder, &assignment, 0),
+            ),
+            (
+                "expanded",
+                mk_not_trap_space_formula_with_cutoff(trap_encoder, &assignment, 2),
+            ),
+        ];
+        for (mode, formula) in formulas {
+            let solver = z3::Solver::new();
+            pin_network(&solver, &encoder, &regulator_map, tables);
+            solver.assert(&formula);
+            let result = solver.check();
+            assert!(
+                matches!(result, z3::SatResult::Sat | z3::SatResult::Unsat),
+                "the query must be decided, got {result:?}"
+            );
+            let formula_says_not_trap = matches!(result, z3::SatResult::Sat);
+            let expected_not_trap =
+                !expected_is_trap_space(&regulator_map, &expected_tables, &assignment);
+            assert_eq!(
+                formula_says_not_trap, expected_not_trap,
+                "assignment {assignment:?} (fully_specified={fully_specified}, perturbation={perturbation:?}, mode={mode})"
+            );
+        }
     }
     Ok(())
 }

@@ -1,0 +1,1633 @@
+//! Internal, manual benchmark harness for maximal trap space enumeration.
+//!
+//! This binary is not used by CI. It has three subcommands:
+//!
+//! * `generate` writes synthetic and (optionally) BBM-derived `.aeon` benchmark cases plus a
+//!   `cases.tsv` manifest.
+//! * `run` executes the cases in separate processes, enforcing a wall-clock timeout and a
+//!   resident-memory limit, and writes per-case logs, JSON, per-level CSV and a summary CSV.
+//! * `single` runs one case in the current process and prints (or writes) a JSON result.
+//!
+//! `scripts/benchmark_maximal_trap_spaces.sh` builds the binary and wraps the `quick` and
+//! `full` profiles. See `data/benchmarks/maximal-trap-spaces/README.md`.
+
+use anyhow::{Context, Result, bail};
+use biodivine_algo_smt_inference::bn_inference::{
+    InferenceProblem, MaximalTrapSpacesOptions, SpaceValue, for_each_maximal_trap_space,
+};
+use biodivine_algo_smt_inference::smt_solver::extensions::monotonicity::MonotonicityEncoding;
+use biodivine_lib_param_bn::{BinaryOp, BooleanNetwork, FnUpdate, ModelAnnotation, VariableId};
+use clap::{Parser, Subcommand};
+use log::{LevelFilter, Log, Metadata, Record};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const ALL_ENCODINGS: &[&str] = &[
+    "instantiated-eager",
+    "instantiated-lazy",
+    "quantified-individual",
+    "quantified-merge",
+];
+
+#[derive(Parser)]
+#[command(about = "Internal benchmarks for maximal trap space enumeration.")]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Generate `.aeon` benchmark cases and a `cases.tsv` manifest.
+    Generate(GenerateArgs),
+    /// Run all cases in a manifest as isolated child processes.
+    Run(RunArgs),
+    /// Run one case in the current process and emit a JSON result.
+    Single(SingleArgs),
+}
+
+#[derive(Parser)]
+struct GenerateArgs {
+    /// Profile: `quick` (small, smoke-sized) or `full` (comprehensive).
+    #[arg(long, default_value = "quick")]
+    profile: String,
+    /// Directory to write generated cases into (it is replaced).
+    #[arg(long, default_value = "data/benchmarks/maximal-trap-spaces/cases")]
+    out_dir: PathBuf,
+    /// Root of a Biodivine Boolean Models checkout (contains `models/`).
+    #[arg(long)]
+    bbm_dir: Option<PathBuf>,
+    /// Generate synthetic cases only, even when `--bbm-dir` is given.
+    #[arg(long)]
+    synthetic_only: bool,
+}
+
+#[derive(Parser)]
+struct RunArgs {
+    /// Directory containing `cases.tsv` and the generated models.
+    #[arg(long, default_value = "data/benchmarks/maximal-trap-spaces/cases")]
+    cases_dir: PathBuf,
+    /// Directory for result files.
+    #[arg(long, default_value = "data/benchmarks/maximal-trap-spaces/results")]
+    out_dir: PathBuf,
+    /// Wall-clock timeout per case in seconds.
+    #[arg(long, default_value_t = 60)]
+    timeout_s: u64,
+    /// Resident-memory limit per case in MiB.
+    #[arg(long, default_value_t = 4096)]
+    memory_mb: u64,
+    /// Number of cases run in parallel (each in its own process).
+    #[arg(long, default_value_t = 4)]
+    parallel: usize,
+    /// Skip tasks whose `<task_id>.json` already exists in `--out-dir`.
+    #[arg(long)]
+    resume: bool,
+    /// Pass `--verbose` to each child and keep its solver INFO log in `<task_id>.log`.
+    #[arg(long)]
+    verbose: bool,
+}
+
+#[derive(Parser)]
+struct SingleArgs {
+    /// Path to the `.aeon` model.
+    #[arg(long)]
+    model: PathBuf,
+    /// Target space: `-` for all `*`, or one character (`0`, `1`, `*`) per variable in model order.
+    #[arg(long, default_value = "-")]
+    target: String,
+    /// Monotonicity encoding.
+    #[arg(long, default_value = "instantiated-eager")]
+    encoding: String,
+    /// Whether the target itself is a candidate.
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+    include_target: bool,
+    /// Optional solution limit.
+    #[arg(long)]
+    max_solutions: Option<usize>,
+    /// Write the JSON result here instead of stdout.
+    #[arg(long)]
+    output: Option<PathBuf>,
+    /// Case identifier copied into the JSON result.
+    #[arg(long)]
+    case_id: Option<String>,
+    /// Also mirror solver INFO logs to stderr.
+    #[arg(long)]
+    verbose: bool,
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.command {
+        Commands::Generate(args) => generate(args),
+        Commands::Run(args) => run(args),
+        Commands::Single(args) => single(args),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Single-case execution and statistics collection
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default)]
+struct LevelStats {
+    level: usize,
+    checks: usize,
+    z3_checks: usize,
+    z3_time_ms: f64,
+    spaces: usize,
+    blockers: usize,
+    blocker_variables: usize,
+    witness_applications: usize,
+    witness_constants: usize,
+    any_witness_arguments: usize,
+    formula_terms: usize,
+    elapsed_ms: u128,
+}
+
+#[derive(Clone, Debug, Default)]
+struct LogStats {
+    levels: Vec<LevelStats>,
+    current_level: Option<LevelStats>,
+    z3_checks: usize,
+    z3_time_ms: f64,
+    mon_lemmas: usize,
+    mon_quantified: usize,
+    ts_spec_lemmas: usize,
+    ts_consistency_lemmas: usize,
+    ts_consistency_assertions: usize,
+    ts_quantified: usize,
+}
+
+impl LogStats {
+    fn total_checks(&self) -> usize {
+        self.levels.iter().map(|it| it.checks).sum()
+    }
+    fn total_z3_checks(&self) -> usize {
+        self.z3_checks
+            .max(self.levels.iter().map(|it| it.z3_checks).sum())
+    }
+    fn total_blockers(&self) -> usize {
+        self.levels.iter().map(|it| it.blockers).sum()
+    }
+    fn total_blocker_variables(&self) -> usize {
+        self.levels.iter().map(|it| it.blocker_variables).sum()
+    }
+    fn total_witness_applications(&self) -> usize {
+        self.levels.iter().map(|it| it.witness_applications).sum()
+    }
+    fn total_witness_constants(&self) -> usize {
+        self.levels.iter().map(|it| it.witness_constants).sum()
+    }
+    fn total_any_witness_arguments(&self) -> usize {
+        self.levels.iter().map(|it| it.any_witness_arguments).sum()
+    }
+    fn total_formula_terms(&self) -> usize {
+        self.levels.iter().map(|it| it.formula_terms).sum()
+    }
+}
+
+struct BenchLogger {
+    stats: Arc<Mutex<LogStats>>,
+    write_stderr: bool,
+}
+
+impl Log for BenchLogger {
+    fn enabled(&self, metadata: &Metadata) -> bool {
+        metadata.level() <= log::Level::Info
+    }
+
+    fn log(&self, record: &Record) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let message = format!("{}", record.args());
+        {
+            let mut stats = self.stats.lock().expect("benchmark logger lock poisoned");
+            collect_log_stats(&mut stats, &message);
+        }
+        if self.write_stderr {
+            eprintln!("[{}] {}", record.level(), message);
+        }
+    }
+
+    fn flush(&self) {
+        let _ = std::io::stderr().flush();
+    }
+}
+
+fn collect_log_stats(stats: &mut LogStats, message: &str) {
+    if message.starts_with("Calling the Z3 solver") {
+        stats.z3_checks += 1;
+        if let Some(level) = stats.current_level.as_mut() {
+            level.z3_checks += 1;
+        }
+        return;
+    }
+    if let Some(rest) = message.strip_prefix("Z3 returned `")
+        && let Some(index) = rest.find(" in ")
+    {
+        let token = rest[index + 4..]
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('.');
+        if let Some(ms) = parse_duration_ms(token) {
+            stats.z3_time_ms += ms;
+            if let Some(level) = stats.current_level.as_mut() {
+                level.z3_time_ms += ms;
+            }
+        }
+        return;
+    }
+    if let Some(rest) = message.strip_prefix("Maximal trap spaces: level_start ") {
+        let fields = parse_kv(rest);
+        let level = fields
+            .get("level")
+            .and_then(|it| it.parse().ok())
+            .unwrap_or(0);
+        stats.current_level = Some(LevelStats {
+            level,
+            ..LevelStats::default()
+        });
+        return;
+    }
+    if let Some(rest) = message.strip_prefix("Maximal trap spaces: level_done ") {
+        let fields = parse_kv(rest);
+        let previous = stats.current_level.take().unwrap_or_default();
+        let number = |key: &str| {
+            fields
+                .get(key)
+                .and_then(|it| it.parse::<usize>().ok())
+                .unwrap_or(0)
+        };
+        let level = LevelStats {
+            level: number("level"),
+            checks: number("checks"),
+            z3_checks: previous.z3_checks,
+            z3_time_ms: previous.z3_time_ms,
+            spaces: number("spaces"),
+            blockers: number("blockers"),
+            blocker_variables: number("blocker_variables"),
+            witness_applications: number("witness_applications"),
+            witness_constants: number("witness_constants"),
+            any_witness_arguments: number("any_witness_arguments"),
+            formula_terms: number("formula_terms"),
+            elapsed_ms: number("elapsed_ms") as u128,
+        };
+        stats.levels.push(level);
+        return;
+    }
+
+    let Some(rest) = message
+        .strip_prefix("Monotonicity: ")
+        .or_else(|| message.strip_prefix("Trap spaces: "))
+    else {
+        return;
+    };
+    let is_monotonicity = message.starts_with("Monotonicity: ");
+    let first = rest
+        .split_whitespace()
+        .next()
+        .and_then(|it| it.parse::<usize>().ok());
+    let violated = rest.strip_prefix("the model violates ");
+    let violated_first = violated
+        .and_then(|it| it.split_whitespace().next())
+        .and_then(|it| it.parse::<usize>().ok());
+
+    if is_monotonicity {
+        if rest.contains("quantified formula") {
+            stats.mon_quantified += first.unwrap_or(0);
+        } else if rest.contains("lemma(s) generated") {
+            stats.mon_lemmas += first.unwrap_or(0);
+        } else if rest.contains("lemma(s)") && violated_first.is_some() {
+            stats.mon_lemmas += violated_first.unwrap_or(0);
+        }
+    } else if rest.contains("quantified specification") {
+        stats.ts_quantified += first.unwrap_or(0);
+    } else if rest.contains("specification lemma") {
+        if let Some(count) = first {
+            stats.ts_spec_lemmas += count;
+        } else if let Some(count) = violated_first {
+            stats.ts_spec_lemmas += count;
+        }
+    } else if rest.contains("consistency lemma") {
+        if let Some(count) = first.or(violated_first) {
+            stats.ts_consistency_lemmas += count;
+        }
+        if let Some(assertions) = rest
+            .split(", as ")
+            .nth(1)
+            .and_then(|it| it.split_whitespace().next())
+            .and_then(|it| it.parse::<usize>().ok())
+        {
+            stats.ts_consistency_assertions += assertions;
+        }
+    }
+}
+
+fn parse_duration_ms(token: &str) -> Option<f64> {
+    let token = token.trim_end_matches('.');
+    for (suffix, scale) in [
+        ("ms", 1.0),
+        ("µs", 1e-3),
+        ("us", 1e-3),
+        ("ns", 1e-6),
+        ("s", 1e3),
+    ] {
+        if let Some(number) = token.strip_suffix(suffix)
+            && let Ok(value) = number.parse::<f64>()
+        {
+            return Some(value * scale);
+        }
+    }
+    None
+}
+
+fn parse_kv(input: &str) -> BTreeMap<&str, &str> {
+    input
+        .split_whitespace()
+        .filter_map(|token| token.split_once('='))
+        .collect()
+}
+
+fn parse_encoding(name: &str) -> Result<MonotonicityEncoding> {
+    match name {
+        "instantiated-eager" => Ok(MonotonicityEncoding::InstantiatedEager),
+        "instantiated-lazy" => Ok(MonotonicityEncoding::InstantiatedLazy),
+        "quantified-individual" => Ok(MonotonicityEncoding::QuantifiedIndividual),
+        "quantified-merge" => Ok(MonotonicityEncoding::QuantifiedAggregated),
+        other => bail!("Unknown encoding `{other}` (expected one of {ALL_ENCODINGS:?})"),
+    }
+}
+
+fn load_problem(model_path: &Path) -> Result<(InferenceProblem, BooleanNetwork, Vec<VariableId>)> {
+    let model_string = fs::read_to_string(model_path)
+        .with_context(|| format!("reading model {}", model_path.display()))?;
+    let parsed = BooleanNetwork::try_from(model_string.as_str()).map_err(anyhow::Error::msg)?;
+    let psbn = parsed.name_implicit_parameters();
+    let annotations = ModelAnnotation::from_model_string(&model_string);
+
+    let mut problem = InferenceProblem::new();
+    for var in psbn.variables() {
+        let name = psbn.get_variable_name(var);
+        let max_value = annotations
+            .get_value(&["variable", name.as_str(), "max_value"])
+            .and_then(|it| it.parse::<u32>().ok())
+            .unwrap_or(1);
+        let declared = problem.declare_variable(name.as_str(), (0, max_value));
+        if declared != var {
+            bail!(
+                "variable order mismatch while reading {}",
+                model_path.display()
+            );
+        }
+    }
+    problem.initialize_regulations(psbn.as_graph())?;
+    problem.initialize_update_expressions(&psbn)?;
+    problem.initialize_regulation_constraints(psbn.as_graph())?;
+    problem.initialize_constraints_and_weights(&psbn, &annotations)?;
+    let variables = problem.variables().collect::<Vec<_>>();
+    Ok((problem, psbn, variables))
+}
+
+fn parse_target(variables: &[VariableId], spec: &str) -> Result<BTreeMap<VariableId, SpaceValue>> {
+    let values: Vec<SpaceValue> = if spec == "-" {
+        vec![SpaceValue::Any; variables.len()]
+    } else {
+        let chars = spec.chars().collect::<Vec<_>>();
+        if chars.len() != variables.len() {
+            bail!(
+                "target space `{spec}` must be `-` or exactly {} characters (one per variable, in model order)",
+                variables.len()
+            );
+        }
+        chars
+            .into_iter()
+            .map(|ch| match ch {
+                '0' => Ok(SpaceValue::Zero),
+                '1' => Ok(SpaceValue::One),
+                '*' => Ok(SpaceValue::Any),
+                other => bail!("invalid target character `{other}` (expected 0, 1 or *)"),
+            })
+            .collect::<Result<Vec<_>>>()?
+    };
+    Ok(variables
+        .iter()
+        .zip(values)
+        .map(|(variable, value)| (*variable, value))
+        .collect::<BTreeMap<_, _>>())
+}
+
+fn peak_rss_kb() -> u64 {
+    let Ok(status) = fs::read_to_string("/proc/self/status") else {
+        return 0;
+    };
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("VmHWM:") {
+            return rest
+                .split_whitespace()
+                .next()
+                .and_then(|it| it.parse().ok())
+                .unwrap_or(0);
+        }
+    }
+    0
+}
+
+fn single(args: SingleArgs) -> Result<()> {
+    let stats = Arc::new(Mutex::new(LogStats::default()));
+    let logger = BenchLogger {
+        stats: stats.clone(),
+        write_stderr: args.verbose,
+    };
+    log::set_boxed_logger(Box::new(logger))
+        .map_err(|err| anyhow::anyhow!("failed to install benchmark logger: {err}"))?;
+    log::set_max_level(LevelFilter::Info);
+
+    let result = run_single_inner(&args, &stats);
+    let value = match result {
+        Ok((variables, free_variables, spaces, elapsed, stats)) => json!({
+            "status": "ok",
+            "case_id": args.case_id,
+            "encoding": args.encoding,
+            "variables": variables,
+            "free_variables": free_variables,
+            "include_target": args.include_target,
+            "spaces": spaces,
+            "wall_time_s": elapsed,
+            "peak_rss_kb": peak_rss_kb(),
+            "levels": stats.levels.iter().map(level_json).collect::<Vec<_>>(),
+            "checks": stats.total_checks(),
+            "z3_checks": stats.total_z3_checks(),
+            "z3_time_ms": stats.z3_time_ms,
+            "blockers": stats.total_blockers(),
+            "blocker_variables": stats.total_blocker_variables(),
+            "witness_applications": stats.total_witness_applications(),
+            "witness_constants": stats.total_witness_constants(),
+            "any_witness_arguments": stats.total_any_witness_arguments(),
+            "formula_terms": stats.total_formula_terms(),
+            "monotonicity_lemmas": stats.mon_lemmas,
+            "monotonicity_quantified": stats.mon_quantified,
+            "trap_space_specification_lemmas": stats.ts_spec_lemmas,
+            "trap_space_consistency_lemmas": stats.ts_consistency_lemmas,
+            "trap_space_consistency_assertions": stats.ts_consistency_assertions,
+            "trap_space_quantified_specifications": stats.ts_quantified,
+        }),
+        Err(err) => json!({
+            "status": "error",
+            "case_id": args.case_id,
+            "encoding": args.encoding,
+            "wall_time_s": 0.0,
+            "peak_rss_kb": peak_rss_kb(),
+            "error": format!("{err:#}"),
+        }),
+    };
+
+    let text = serde_json::to_string_pretty(&value)?;
+    if let Some(path) = &args.output {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, text)?;
+    } else {
+        println!("{text}");
+    }
+    if value["status"] == "error" {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn level_json(level: &LevelStats) -> Value {
+    json!({
+        "level": level.level,
+        "checks": level.checks,
+        "z3_checks": level.z3_checks,
+        "z3_time_ms": level.z3_time_ms,
+        "spaces": level.spaces,
+        "blockers": level.blockers,
+        "blocker_variables": level.blocker_variables,
+        "witness_applications": level.witness_applications,
+        "witness_constants": level.witness_constants,
+        "any_witness_arguments": level.any_witness_arguments,
+        "formula_terms": level.formula_terms,
+        "elapsed_ms": level.elapsed_ms,
+    })
+}
+
+fn run_single_inner(
+    args: &SingleArgs,
+    stats: &Arc<Mutex<LogStats>>,
+) -> Result<(usize, usize, usize, f64, LogStats)> {
+    let encoding = parse_encoding(&args.encoding)?;
+    let (problem, _model, variables) = load_problem(&args.model)?;
+    let target = parse_target(&variables, &args.target)?;
+    let free_variables = target
+        .values()
+        .filter(|value| **value == SpaceValue::Any)
+        .count();
+    let options = MaximalTrapSpacesOptions {
+        encoding,
+        include_target: args.include_target,
+        max_solutions: args.max_solutions,
+        ..MaximalTrapSpacesOptions::default()
+    };
+    let start = Instant::now();
+    let mut spaces = 0usize;
+    let run = for_each_maximal_trap_space(problem, &target, &options, |_space| {
+        spaces += 1;
+        Ok(())
+    });
+    let elapsed = start.elapsed().as_secs_f64();
+    let snapshot = stats
+        .lock()
+        .expect("benchmark logger lock poisoned")
+        .clone();
+    run?;
+    Ok((variables.len(), free_variables, spaces, elapsed, snapshot))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Case generation
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct CaseSpec {
+    id: String,
+    group: String,
+    model: String,
+    target: String,
+    include_target: bool,
+    encodings: String,
+    description: String,
+}
+
+fn generate(args: GenerateArgs) -> Result<()> {
+    if args.profile != "quick" && args.profile != "full" {
+        bail!("--profile must be `quick` or `full`");
+    }
+    if args.out_dir.exists() {
+        fs::remove_dir_all(&args.out_dir)
+            .with_context(|| format!("clearing {}", args.out_dir.display()))?;
+    }
+    fs::create_dir_all(&args.out_dir)?;
+
+    let mut cases = Vec::new();
+    let synthetic = synthetic_cases(&args.profile);
+    for case in &synthetic {
+        fs::write(args.out_dir.join(&case.case.model), &case.model_text)?;
+    }
+    cases.extend(synthetic.into_iter().map(|it| it.case));
+
+    let bbm_dir = args.bbm_dir.filter(|_| !args.synthetic_only);
+    if let Some(bbm_dir) = &bbm_dir {
+        cases.extend(bbm_cases(&args.profile, &args.out_dir, bbm_dir)?);
+    } else if !args.synthetic_only {
+        eprintln!("warning: no --bbm-dir; only synthetic cases were generated");
+    }
+
+    let mut manifest =
+        String::from("id\tgroup\tmodel\ttarget\tinclude_target\tencodings\tdescription\n");
+    for case in &cases {
+        manifest.push_str(&format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            case.id,
+            case.group,
+            case.model,
+            case.target,
+            case.include_target,
+            case.encodings,
+            case.description.replace(['\t', '\n'], " "),
+        ));
+    }
+    fs::write(args.out_dir.join("cases.tsv"), manifest)?;
+    println!(
+        "Generated {} case(s) for profile `{}` in {} ({} with BBM).",
+        cases.len(),
+        args.profile,
+        args.out_dir.display(),
+        if bbm_dir.is_some() {
+            "including"
+        } else {
+            "none"
+        }
+    );
+    Ok(())
+}
+
+struct SyntheticFile {
+    model_text: String,
+    case: CaseSpec,
+}
+
+fn synthetic_case(
+    id: &str,
+    group: &str,
+    model_text: String,
+    target: String,
+    include_target: bool,
+    encodings: &str,
+    description: &str,
+) -> SyntheticFile {
+    SyntheticFile {
+        model_text,
+        case: CaseSpec {
+            id: id.to_string(),
+            group: group.to_string(),
+            model: format!("{id}.aeon"),
+            target,
+            include_target,
+            encodings: encodings.to_string(),
+            description: description.to_string(),
+        },
+    }
+}
+
+fn or_hub_model(groups: usize, choices: usize, concrete: bool) -> (String, String) {
+    let mut names = Vec::new();
+    for group in 0..groups {
+        names.push(format!("h_{group}"));
+        for choice in 1..=choices {
+            names.push(format!("y_{group}_{choice}"));
+        }
+    }
+
+    let mut lines = Vec::new();
+    for group in 0..groups {
+        for choice in 1..=choices {
+            lines.push(format!("y_{group}_{choice} -> h_{group}"));
+            lines.push(format!("y_{group}_{choice} -> y_{group}_{choice}"));
+        }
+        if concrete {
+            let conjunction = (1..=choices)
+                .map(|choice| format!("y_{group}_{choice}"))
+                .collect::<Vec<_>>()
+                .join(" & ");
+            lines.push(format!("$h_{group}: {conjunction}"));
+            for choice in 1..=choices {
+                lines.push(format!("$y_{group}_{choice}: y_{group}_{choice}"));
+            }
+        }
+    }
+
+    if !concrete {
+        // Two fixed points (all-zero and all-one) keep the problem non-trivial without
+        // specifying the update functions.
+        for (state, value) in [("bench_fp_zero", 0), ("bench_fp_one", 1)] {
+            lines.push(format!("#! state : declare : {state}"));
+            lines.push(format!("#! state : fixed_point : {state} :"));
+            for name in &names {
+                lines.push(format!(
+                    "#! comparison : equal : `{state}/{name}` : {value} :"
+                ));
+            }
+        }
+    }
+
+    let model = lines.join("\n") + "\n";
+    let network =
+        BooleanNetwork::try_from(model.as_str()).expect("generated synthetic model must parse");
+    let target = network
+        .variables()
+        .map(|variable| {
+            let name = network.get_variable_name(variable);
+            if name.starts_with("h_") { '0' } else { '*' }
+        })
+        .collect::<String>();
+    (model, target)
+}
+
+fn identity_model(n: usize) -> String {
+    let mut lines = Vec::new();
+    for i in 0..n {
+        lines.push(format!("x_{i} -> x_{i}"));
+    }
+    for i in 0..n {
+        lines.push(format!("$x_{i}: x_{i}"));
+    }
+    lines.join("\n") + "\n"
+}
+
+fn synthetic_cases(profile: &str) -> Vec<SyntheticFile> {
+    let mut cases = Vec::new();
+    let add_or_hub = |cases: &mut Vec<SyntheticFile>,
+                      id_suffix: &str,
+                      groups: usize,
+                      choices: usize,
+                      concrete: bool,
+                      encodings: &str| {
+        let (model, target) = or_hub_model(groups, choices, concrete);
+        let kind = if concrete {
+            "concrete"
+        } else {
+            "uninterpreted"
+        };
+        let id = format!("synthetic_{kind}_or_hub_{id_suffix}");
+        let spaces = choices.pow(u32::try_from(groups).expect("group count fits in u32"));
+        let description = format!(
+            "{kind} OR-hub: {groups} independent groups of {choices} choices; {spaces} maximal trap spaces, {} variables",
+            groups * (choices + 1)
+        );
+        cases.push(synthetic_case(
+            &id,
+            "synthetic",
+            model,
+            target,
+            true,
+            encodings,
+            &description,
+        ));
+    };
+
+    if profile == "quick" {
+        add_or_hub(
+            &mut cases,
+            "2x3",
+            2,
+            3,
+            true,
+            "instantiated-eager,instantiated-lazy",
+        );
+        add_or_hub(&mut cases, "3x3", 3, 3, true, "instantiated-eager");
+        add_or_hub(
+            &mut cases,
+            "2x3",
+            2,
+            3,
+            false,
+            "instantiated-eager,instantiated-lazy",
+        );
+        let n = 30;
+        cases.push(synthetic_case(
+            &format!("synthetic_identity_levels_n{n}"),
+            "synthetic",
+            identity_model(n),
+            "-".to_string(),
+            false,
+            "instantiated-eager,instantiated-lazy",
+            &format!("identity network with {n} variables; 2*{n} maximal proper trap spaces at level 1 and {n} levels"),
+        ));
+    } else {
+        add_or_hub(&mut cases, "2x3", 2, 3, true, &ALL_ENCODINGS.join(","));
+        add_or_hub(&mut cases, "3x3", 3, 3, true, &ALL_ENCODINGS.join(","));
+        add_or_hub(
+            &mut cases,
+            "3x4",
+            3,
+            4,
+            true,
+            "instantiated-eager,instantiated-lazy",
+        );
+        add_or_hub(
+            &mut cases,
+            "4x4",
+            4,
+            4,
+            true,
+            "instantiated-eager,instantiated-lazy",
+        );
+        add_or_hub(&mut cases, "2x3", 2, 3, false, &ALL_ENCODINGS.join(","));
+        add_or_hub(
+            &mut cases,
+            "3x3",
+            3,
+            3,
+            false,
+            "instantiated-eager,instantiated-lazy",
+        );
+        add_or_hub(
+            &mut cases,
+            "2x6",
+            2,
+            6,
+            false,
+            "instantiated-eager,instantiated-lazy",
+        );
+        add_or_hub(
+            &mut cases,
+            "3x4",
+            3,
+            4,
+            false,
+            "instantiated-eager,instantiated-lazy",
+        );
+        for n in [30usize, 50] {
+            cases.push(synthetic_case(
+                &format!("synthetic_identity_levels_n{n}"),
+                "synthetic",
+                identity_model(n),
+                "-".to_string(),
+                false,
+                "instantiated-eager,instantiated-lazy",
+                &format!("identity network with {n} variables; 2*{n} maximal proper trap spaces at level 1 and {n} levels"),
+            ));
+        }
+    }
+    cases
+}
+
+struct BbmInfo {
+    id: String,
+    name: String,
+    variables: usize,
+    model_text: String,
+    network: BooleanNetwork,
+    fixed_points: Vec<Vec<bool>>,
+}
+
+fn bbm_cases(profile: &str, out_dir: &Path, bbm_dir: &Path) -> Result<Vec<CaseSpec>> {
+    let models_dir = bbm_dir.join("models");
+    if !models_dir.is_dir() {
+        bail!(
+            "{} is not a BBM checkout (missing models/)",
+            bbm_dir.display()
+        );
+    }
+    let mut infos = Vec::new();
+    for entry in fs::read_dir(&models_dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let dir = entry.path();
+        let model_path = dir.join("model.aeon");
+        if !model_path.is_file() {
+            continue;
+        }
+        let model_text = match fs::read_to_string(&model_path) {
+            Ok(text) => text,
+            Err(_) => continue,
+        };
+        let Ok(network) = BooleanNetwork::try_from(model_text.as_str()) else {
+            continue;
+        };
+        let variables = network.variables().count();
+        let metadata = fs::read_to_string(dir.join("metadata.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        let raw_id = metadata
+            .as_ref()
+            .and_then(|it| it.get("id"))
+            .and_then(|it| {
+                it.as_u64()
+                    .map(|n| format!("{n:03}"))
+                    .or_else(|| it.as_str().map(str::to_string))
+            })
+            .unwrap_or_else(|| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .trim_start_matches("[id-")
+                    .chars()
+                    .take_while(|ch| ch.is_ascii_alphanumeric())
+                    .collect()
+            });
+        let name = metadata
+            .as_ref()
+            .and_then(|it| it.get("name"))
+            .and_then(|it| it.as_str())
+            .unwrap_or("UNKNOWN")
+            .to_string();
+        let fixed_points = if variables <= 15 {
+            find_fixed_points(&network, 2)
+        } else {
+            Vec::new()
+        };
+        infos.push(BbmInfo {
+            id: raw_id,
+            name,
+            variables,
+            model_text,
+            network,
+            fixed_points,
+        });
+    }
+    infos.sort_by(|a, b| a.variables.cmp(&b.variables).then(a.id.cmp(&b.id)));
+    if infos.is_empty() {
+        bail!("no parseable BBM models in {}", models_dir.display());
+    }
+
+    let selected: Vec<&BbmInfo> = if profile == "quick" {
+        // Eight smallest models, so the quick profile stays fast and reproducible.
+        infos.iter().take(8).collect()
+    } else {
+        infos.iter().collect()
+    };
+
+    let mut cases = Vec::new();
+    for info in selected {
+        let base = format!("bbm_{}", info.id);
+        let concrete_file = format!("{base}_concrete.aeon");
+        fs::write(out_dir.join(&concrete_file), &info.model_text)?;
+        let encodings = if profile == "full" && info.variables > 15 {
+            "instantiated-eager"
+        } else {
+            "instantiated-eager,instantiated-lazy"
+        };
+        cases.push(CaseSpec {
+            id: format!("{base}_concrete"),
+            group: "bbm-concrete".to_string(),
+            model: concrete_file,
+            target: "-".to_string(),
+            include_target: false,
+            encodings: encodings.to_string(),
+            description: format!(
+                "BBM {} {} ({} variables), concrete model; universal target excluded",
+                info.id, info.name, info.variables
+            ),
+        });
+
+        let unknown_eligible = if profile == "quick" {
+            info.variables <= 10
+        } else {
+            info.variables <= 15
+        };
+        if !unknown_eligible || info.fixed_points.is_empty() {
+            continue;
+        }
+        let names = info
+            .network
+            .variables()
+            .map(|var| info.network.get_variable_name(var).clone())
+            .collect::<Vec<_>>();
+        if names.iter().any(|name| !safe_variable_name(name)) {
+            continue;
+        }
+        let stripped = info
+            .model_text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('$'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut derived = stripped;
+        derived.push('\n');
+        for (index, fixed_point) in info.fixed_points.iter().enumerate() {
+            let state = format!("bench_fp_{index}");
+            derived.push_str(&format!("#! state : declare : {state}\n"));
+            derived.push_str(&format!("#! state : fixed_point : {state} :\n"));
+            for (name, value) in names.iter().zip(fixed_point) {
+                derived.push_str(&format!(
+                    "#! comparison : equal : `{state}/{name}` : {} :\n",
+                    u8::from(*value)
+                ));
+            }
+        }
+        let unknown_file = format!("{base}_unknown.aeon");
+        fs::write(out_dir.join(&unknown_file), derived)?;
+        let unknown_encodings = if profile == "full" && info.variables <= 10 {
+            "instantiated-eager,instantiated-lazy"
+        } else {
+            "instantiated-eager"
+        };
+        cases.push(CaseSpec {
+            id: format!("{base}_unknown"),
+            group: "bbm-unknown-fixed-points".to_string(),
+            model: unknown_file,
+            target: "-".to_string(),
+            include_target: false,
+            encodings: unknown_encodings.to_string(),
+            description: format!(
+                "BBM {} {} ({} variables), unknown functions with topology and {} fixed point(s); universal target excluded",
+                info.id,
+                info.name,
+                info.variables,
+                info.fixed_points.len()
+            ),
+        });
+    }
+    Ok(cases)
+}
+
+fn safe_variable_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+}
+
+fn find_fixed_points(network: &BooleanNetwork, limit: usize) -> Vec<Vec<bool>> {
+    let variables = network.variables().collect::<Vec<_>>();
+    let n = variables.len();
+    if n > 20 {
+        return Vec::new();
+    }
+    let functions = variables
+        .iter()
+        .map(|var| network.get_update_function(*var).clone())
+        .collect::<Vec<_>>();
+    let mut fixed_points = Vec::new();
+    for bits in 0..(1usize << n) {
+        let state = (0..n)
+            .map(|index| (bits >> index) & 1 == 1)
+            .collect::<Vec<_>>();
+        let mut is_fixed = true;
+        for (index, function) in functions.iter().enumerate() {
+            if let Some(function) = function
+                && eval_fn(function, &state) != state[index]
+            {
+                is_fixed = false;
+                break;
+            }
+        }
+        if is_fixed {
+            fixed_points.push(state);
+            if fixed_points.len() >= limit {
+                break;
+            }
+        }
+    }
+    fixed_points
+}
+
+fn eval_fn(function: &FnUpdate, values: &[bool]) -> bool {
+    match function {
+        FnUpdate::Const(value) => *value,
+        FnUpdate::Var(variable) => values[variable.to_index()],
+        FnUpdate::Not(inner) => !eval_fn(inner, values),
+        FnUpdate::Binary(operator, left, right) => {
+            let left = eval_fn(left, values);
+            let right = eval_fn(right, values);
+            match operator {
+                BinaryOp::And => left && right,
+                BinaryOp::Or => left || right,
+                BinaryOp::Xor => left ^ right,
+                BinaryOp::Iff => left == right,
+                BinaryOp::Imp => !left || right,
+            }
+        }
+        FnUpdate::Param(_, _) => false,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Run driver: isolated processes, timeouts, memory limits, summaries
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct Task {
+    task_id: String,
+    case_id: String,
+    group: String,
+    encoding: String,
+    model: PathBuf,
+    target: String,
+    include_target: bool,
+}
+
+#[derive(Clone, Debug)]
+struct TaskResult {
+    task: Task,
+    status: String,
+    wall_time_s: f64,
+    peak_rss_kb: u64,
+    json: Option<Value>,
+    error: Option<String>,
+}
+
+fn run(args: RunArgs) -> Result<()> {
+    let cases_path = args.cases_dir.join("cases.tsv");
+    let manifest = fs::read_to_string(&cases_path)
+        .with_context(|| format!("reading manifest {}", cases_path.display()))?;
+    let mut tasks = Vec::new();
+    for (line_index, line) in manifest.lines().enumerate() {
+        if line_index == 0 || line.trim().is_empty() {
+            continue;
+        }
+        let fields = line.split('\t').collect::<Vec<_>>();
+        if fields.len() < 7 {
+            bail!(
+                "malformed manifest line {}: expected 7 tab-separated fields",
+                line_index + 1
+            );
+        }
+        let encodings = fields[5]
+            .split(',')
+            .map(str::trim)
+            .filter(|it| !it.is_empty())
+            .collect::<Vec<_>>();
+        for encoding in encodings {
+            parse_encoding(encoding)?;
+            tasks.push(Task {
+                task_id: format!("{}__{}", fields[0], encoding),
+                case_id: fields[0].to_string(),
+                group: fields[1].to_string(),
+                encoding: encoding.to_string(),
+                model: args.cases_dir.join(fields[2]),
+                target: fields[3].to_string(),
+                include_target: fields[4].parse().unwrap_or(true),
+            });
+        }
+    }
+    if tasks.is_empty() {
+        bail!("manifest {} has no cases", cases_path.display());
+    }
+    fs::create_dir_all(&args.out_dir)?;
+    let exe = std::env::current_exe()?;
+    let run_info = format!(
+        "command: {:?}\ncases: {}\ntasks: {}\ntimeout_s: {}\nmemory_mb: {}\nparallel: {}\n",
+        std::env::args().collect::<Vec<_>>(),
+        cases_path.display(),
+        tasks.len(),
+        args.timeout_s,
+        args.memory_mb,
+        args.parallel,
+    );
+    fs::write(args.out_dir.join("run_info.txt"), run_info)?;
+
+    // Workers pop from the end, so reverse the manifest order to start with the synthetic
+    // cases and the smallest BBM models.
+    tasks.reverse();
+    let queue = Arc::new(Mutex::new(tasks));
+    let results = Arc::new(Mutex::new(Vec::<TaskResult>::new()));
+    let workers = args.parallel.max(1).min(queue.lock().unwrap().len());
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            let queue = queue.clone();
+            let results = results.clone();
+            let args = &args;
+            let exe = &exe;
+            scope.spawn(move || {
+                loop {
+                    let task = {
+                        let mut queue = queue.lock().unwrap();
+                        queue.pop()
+                    };
+                    let Some(task) = task else {
+                        break;
+                    };
+                    let result_path = args.out_dir.join(format!("{}.json", task.task_id));
+                    if args.resume
+                        && result_path.is_file()
+                        && let Ok(text) = fs::read_to_string(&result_path)
+                        && let Ok(json) = serde_json::from_str::<Value>(&text)
+                    {
+                        let result = TaskResult {
+                            status: json
+                                .get("status")
+                                .and_then(|it| it.as_str())
+                                .unwrap_or("unknown")
+                                .to_string(),
+                            wall_time_s: json
+                                .get("wall_time_s")
+                                .and_then(|it| it.as_f64())
+                                .unwrap_or(0.0),
+                            peak_rss_kb: json
+                                .get("peak_rss_kb")
+                                .and_then(|it| it.as_u64())
+                                .unwrap_or(0),
+                            error: json
+                                .get("error")
+                                .and_then(|it| it.as_str())
+                                .map(str::to_string),
+                            json: Some(json),
+                            task,
+                        };
+                        results.lock().unwrap().push(result);
+                        continue;
+                    }
+                    let result = execute_task(
+                        exe,
+                        &task,
+                        &args.out_dir,
+                        Duration::from_secs(args.timeout_s),
+                        args.memory_mb,
+                        args.verbose,
+                    );
+                    results.lock().unwrap().push(result);
+                }
+            });
+        }
+    });
+
+    let mut results = results.lock().unwrap().clone();
+    results.sort_by(|a, b| a.task.task_id.cmp(&b.task.task_id));
+    write_results(&args.out_dir, &results)?;
+    print_summary(&results);
+    Ok(())
+}
+
+fn execute_task(
+    exe: &Path,
+    task: &Task,
+    out_dir: &Path,
+    timeout: Duration,
+    memory_mb: u64,
+    verbose: bool,
+) -> TaskResult {
+    let json_path = out_dir.join(format!("{}.json", task.task_id));
+    let log_path = out_dir.join(format!("{}.log", task.task_id));
+    let _ = fs::remove_file(&json_path);
+    let mut command = Command::new(exe);
+    command
+        .arg("single")
+        .arg("--model")
+        .arg(&task.model)
+        .arg("--target")
+        .arg(&task.target)
+        .arg("--encoding")
+        .arg(&task.encoding)
+        .arg("--include-target")
+        .arg(task.include_target.to_string())
+        .arg("--case-id")
+        .arg(&task.case_id)
+        .arg("--output")
+        .arg(&json_path);
+    if verbose {
+        command.arg("--verbose");
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(match File::create(&log_path) {
+            Ok(file) => file,
+            Err(err) => {
+                return TaskResult {
+                    task: task.clone(),
+                    status: "error".to_string(),
+                    wall_time_s: 0.0,
+                    peak_rss_kb: 0,
+                    json: None,
+                    error: Some(format!("cannot create log file: {err}")),
+                };
+            }
+        }));
+    let started = Instant::now();
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            return TaskResult {
+                task: task.clone(),
+                status: "error".to_string(),
+                wall_time_s: 0.0,
+                peak_rss_kb: 0,
+                json: None,
+                error: Some(format!("cannot spawn child: {err}")),
+            };
+        }
+    };
+    let pid = child.id();
+    let mut peak_rss_kb = 0u64;
+    let limit_kb = memory_mb.saturating_mul(1024);
+    let outcome = loop {
+        match child.try_wait() {
+            Ok(Some(_status)) => break None,
+            Ok(None) => {}
+            Err(err) => break Some(format!("wait failed: {err}")),
+        }
+        if let Some(rss) = process_rss_kb(pid) {
+            peak_rss_kb = peak_rss_kb.max(rss);
+            if limit_kb > 0 && rss > limit_kb {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = fs::remove_file(&json_path);
+                break Some(format!(
+                    "memory limit exceeded ({rss} KiB > {limit_kb} KiB)"
+                ));
+            }
+        }
+        if started.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_file(&json_path);
+            break Some(format!("timeout after {}s", timeout.as_secs()));
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    let wall_time_s = started.elapsed().as_secs_f64();
+    if let Some(reason) = outcome {
+        let status = if reason.starts_with("timeout") {
+            "timeout"
+        } else if reason.starts_with("memory") {
+            "memory"
+        } else {
+            "error"
+        };
+        return TaskResult {
+            task: task.clone(),
+            status: status.to_string(),
+            wall_time_s,
+            peak_rss_kb,
+            json: None,
+            error: Some(reason),
+        };
+    }
+    match fs::read_to_string(&json_path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+    {
+        Some(json) => {
+            let status = json
+                .get("status")
+                .and_then(|it| it.as_str())
+                .unwrap_or("error")
+                .to_string();
+            let error = json
+                .get("error")
+                .and_then(|it| it.as_str())
+                .map(str::to_string);
+            let reported_peak = json
+                .get("peak_rss_kb")
+                .and_then(|it| it.as_u64())
+                .unwrap_or(0);
+            TaskResult {
+                task: task.clone(),
+                status,
+                wall_time_s: json
+                    .get("wall_time_s")
+                    .and_then(|it| it.as_f64())
+                    .unwrap_or(wall_time_s),
+                peak_rss_kb: peak_rss_kb.max(reported_peak),
+                json: Some(json),
+                error,
+            }
+        }
+        None => TaskResult {
+            task: task.clone(),
+            status: "error".to_string(),
+            wall_time_s,
+            peak_rss_kb,
+            json: None,
+            error: Some("child exited without a JSON result (see log)".to_string()),
+        },
+    }
+}
+
+fn process_rss_kb(pid: u32) -> Option<u64> {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            return rest.split_whitespace().next()?.parse().ok();
+        }
+    }
+    None
+}
+
+fn field<'a>(result: &'a TaskResult, key: &str) -> Option<&'a Value> {
+    result.json.as_ref()?.get(key)
+}
+
+fn json_usize(result: &TaskResult, key: &str) -> u64 {
+    field(result, key).and_then(|it| it.as_u64()).unwrap_or(0)
+}
+
+fn json_f64(result: &TaskResult, key: &str) -> f64 {
+    field(result, key).and_then(|it| it.as_f64()).unwrap_or(0.0)
+}
+
+fn csv_escape(value: &str) -> String {
+    if value.contains([',', '"', '\n']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
+}
+
+fn write_results(out_dir: &Path, results: &[TaskResult]) -> Result<()> {
+    let header = [
+        "task_id",
+        "case_id",
+        "group",
+        "encoding",
+        "status",
+        "wall_time_s",
+        "peak_rss_mb",
+        "variables",
+        "free_variables",
+        "spaces",
+        "levels",
+        "checks",
+        "z3_checks",
+        "z3_time_ms",
+        "blockers",
+        "blocker_variables",
+        "witness_applications",
+        "witness_constants",
+        "any_witness_arguments",
+        "formula_terms",
+        "monotonicity_lemmas",
+        "monotonicity_quantified",
+        "trap_space_specification_lemmas",
+        "trap_space_consistency_lemmas",
+        "trap_space_consistency_assertions",
+        "trap_space_quantified_specifications",
+        "error",
+    ];
+    let mut csv = header.join(",");
+    csv.push('\n');
+    for result in results {
+        let levels = field(result, "levels")
+            .and_then(|it| it.as_array())
+            .map(|it| it.len())
+            .unwrap_or(0);
+        let row = [
+            result.task.task_id.clone(),
+            result.task.case_id.clone(),
+            result.task.group.clone(),
+            result.task.encoding.clone(),
+            result.status.clone(),
+            format!("{:.6}", result.wall_time_s),
+            format!("{:.3}", result.peak_rss_kb as f64 / 1024.0),
+            json_usize(result, "variables").to_string(),
+            json_usize(result, "free_variables").to_string(),
+            json_usize(result, "spaces").to_string(),
+            levels.to_string(),
+            json_usize(result, "checks").to_string(),
+            json_usize(result, "z3_checks").to_string(),
+            format!("{:.3}", json_f64(result, "z3_time_ms")),
+            json_usize(result, "blockers").to_string(),
+            json_usize(result, "blocker_variables").to_string(),
+            json_usize(result, "witness_applications").to_string(),
+            json_usize(result, "witness_constants").to_string(),
+            json_usize(result, "any_witness_arguments").to_string(),
+            json_usize(result, "formula_terms").to_string(),
+            json_usize(result, "monotonicity_lemmas").to_string(),
+            json_usize(result, "monotonicity_quantified").to_string(),
+            json_usize(result, "trap_space_specification_lemmas").to_string(),
+            json_usize(result, "trap_space_consistency_lemmas").to_string(),
+            json_usize(result, "trap_space_consistency_assertions").to_string(),
+            json_usize(result, "trap_space_quantified_specifications").to_string(),
+            result.error.clone().unwrap_or_default(),
+        ];
+        csv.push_str(
+            &row.iter()
+                .map(|it| csv_escape(it))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        csv.push('\n');
+    }
+    fs::write(out_dir.join("results.csv"), csv)?;
+
+    // Per-task per-level CSV files.
+    for result in results {
+        let mut text = String::from(
+            "level,checks,z3_checks,z3_time_ms,spaces,blockers,blocker_variables,witness_applications,witness_constants,any_witness_arguments,formula_terms,elapsed_ms\n",
+        );
+        if let Some(levels) = field(result, "levels").and_then(|it| it.as_array()) {
+            for level in levels {
+                let cell = |key: &str| -> String {
+                    level
+                        .get(key)
+                        .map(|it| {
+                            if let Some(value) = it.as_u64() {
+                                value.to_string()
+                            } else if let Some(value) = it.as_f64() {
+                                format!("{value:.3}")
+                            } else {
+                                String::new()
+                            }
+                        })
+                        .unwrap_or_default()
+                };
+                text.push_str(&format!(
+                    "{},{},{},{},{},{},{},{},{},{},{},{}\n",
+                    cell("level"),
+                    cell("checks"),
+                    cell("z3_checks"),
+                    cell("z3_time_ms"),
+                    cell("spaces"),
+                    cell("blockers"),
+                    cell("blocker_variables"),
+                    cell("witness_applications"),
+                    cell("witness_constants"),
+                    cell("any_witness_arguments"),
+                    cell("formula_terms"),
+                    cell("elapsed_ms"),
+                ));
+            }
+        }
+        fs::write(
+            out_dir.join(format!("{}_levels.csv", result.task.task_id)),
+            text,
+        )?;
+    }
+    write_group_summary(out_dir, results)?;
+    Ok(())
+}
+
+fn write_group_summary(out_dir: &Path, results: &[TaskResult]) -> Result<()> {
+    let mut groups: BTreeMap<(String, String), Vec<&TaskResult>> = BTreeMap::new();
+    for result in results {
+        groups
+            .entry((result.task.group.clone(), result.task.encoding.clone()))
+            .or_default()
+            .push(result);
+    }
+    let mut text = String::from(
+        "group,encoding,count,ok,timeout,memory,error,finished_time_mean_s,finished_time_median_s,spaces_mean,spaces_median,peak_rss_max_mb,monotonicity_lemmas_mean,trap_space_specification_lemmas_mean,witness_applications_mean\n",
+    );
+    for ((group, encoding), items) in groups {
+        let ok = items
+            .iter()
+            .filter(|it| it.status == "ok")
+            .collect::<Vec<_>>();
+        let timeout = items.iter().filter(|it| it.status == "timeout").count();
+        let memory = items.iter().filter(|it| it.status == "memory").count();
+        let error = items.iter().filter(|it| it.status == "error").count();
+        let mut times = ok.iter().map(|it| it.wall_time_s).collect::<Vec<_>>();
+        times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let mean = |values: &[f64]| {
+            if values.is_empty() {
+                0.0
+            } else {
+                values.iter().sum::<f64>() / values.len() as f64
+            }
+        };
+        let median = |values: &[f64]| {
+            if values.is_empty() {
+                0.0
+            } else {
+                values[values.len() / 2]
+            }
+        };
+        let spaces = ok
+            .iter()
+            .map(|it| json_usize(it, "spaces") as f64)
+            .collect::<Vec<_>>();
+        let mut spaces_sorted = spaces.clone();
+        spaces_sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let peak = items.iter().map(|it| it.peak_rss_kb).max().unwrap_or(0);
+        let row = [
+            group,
+            encoding,
+            items.len().to_string(),
+            ok.len().to_string(),
+            timeout.to_string(),
+            memory.to_string(),
+            error.to_string(),
+            format!("{:.3}", mean(&times)),
+            format!("{:.3}", median(&times)),
+            format!("{:.1}", mean(&spaces)),
+            format!("{:.1}", median(&spaces_sorted)),
+            format!("{:.1}", peak as f64 / 1024.0),
+            format!(
+                "{:.1}",
+                mean(
+                    &ok.iter()
+                        .map(|it| json_usize(it, "monotonicity_lemmas") as f64)
+                        .collect::<Vec<_>>()
+                )
+            ),
+            format!(
+                "{:.1}",
+                mean(
+                    &ok.iter()
+                        .map(|it| json_usize(it, "trap_space_specification_lemmas") as f64)
+                        .collect::<Vec<_>>()
+                )
+            ),
+            format!(
+                "{:.1}",
+                mean(
+                    &ok.iter()
+                        .map(|it| json_usize(it, "witness_applications") as f64)
+                        .collect::<Vec<_>>()
+                )
+            ),
+        ];
+        text.push_str(
+            &row.iter()
+                .map(|it| csv_escape(it))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        text.push('\n');
+    }
+    fs::write(out_dir.join("summary.csv"), text)?;
+    Ok(())
+}
+
+fn print_summary(results: &[TaskResult]) {
+    let ok = results.iter().filter(|it| it.status == "ok").count();
+    let timeout = results.iter().filter(|it| it.status == "timeout").count();
+    let memory = results.iter().filter(|it| it.status == "memory").count();
+    let error = results.iter().filter(|it| it.status == "error").count();
+    println!(
+        "Finished {} task(s): {ok} ok, {timeout} timeout, {memory} memory, {error} error.",
+        results.len()
+    );
+    println!(
+        "task_id\tstatus\tspace\ttime_s\tspaces\tz3_checks\tmon_lemmas\tts_spec_lemmas\twitness_apps"
+    );
+    for result in results {
+        println!(
+            "{}\t{}\t{}\t{:.3}\t{}\t{}\t{}\t{}\t{}",
+            result.task.task_id,
+            result.status,
+            result.task.encoding,
+            result.wall_time_s,
+            json_usize(result, "spaces"),
+            json_usize(result, "z3_checks"),
+            json_usize(result, "monotonicity_lemmas"),
+            json_usize(result, "trap_space_specification_lemmas"),
+            json_usize(result, "witness_applications"),
+        );
+    }
+}

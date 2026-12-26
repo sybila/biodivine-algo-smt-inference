@@ -1,5 +1,9 @@
 # SMT inference benchmarks
 
+> Maximal trap space enumeration benchmarks use a separate internal harness in
+> [`maximal-trap-spaces/README.md`](./maximal-trap-spaces/README.md); they are not run in CI and
+> are not part of the experiment families below.
+
 Harness for comparing releases and variants of the SMT-based Boolean-network inference solver. It fetches instance zips from Seafile, unpacks them here, runs selected SMT strategies under GNU `timeout` + `time -p`, and writes per-instance logs plus timing CSVs.
 
 Instances are not stored in git. `--experiment` selects a family from `experiments.toml`; a new family needs a table there plus a subdirectory.
