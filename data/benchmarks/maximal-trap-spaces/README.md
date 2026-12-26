@@ -98,17 +98,19 @@ All synthetic cases are generated deterministically by the binary.
 The runner consumes the [Biodivine Boolean Models](https://github.com/sybila/biodivine-boolean-models)
 repository (lazily cloned into `.cache/` or passed with `--bbm-dir`).
 
-- **Concrete (`bbm-concrete`).** The model's `model.aeon` is used as-is (fully specified update
-  functions, free source/input variables remain uninterpreted constants). The target is universal
-  and `include_target = false`, so the result is the set of maximal **proper** trap spaces of the
-  model.
+- **Concrete (`bbm-concrete`).** The model's `model.aeon` is used as-is (variables with a `$`
+  update function are fully specified; variables without one remain uninterpreted, typically free
+  source/input variables). The target is universal and `include_target = false`, so the result is
+  the set of maximal **proper** trap spaces of the model.
 - **Unknown functions with fixed points (`bbm-unknown-fixed-points`).** All `$` update-function
   lines are removed, keeping the regulatory graph (including its monotonicity/essentiality
-  constraints). Up to two fixed points of the original concrete model are computed by exhaustive
-  search (for models with at most 15 variables) and appended as `state : fixed_point` annotations.
-  Enumeration then ranges over all valid networks with that topology and those fixed points. This
-  stresses the witness applications of `¬TrapSpace(X)` because every update function is now
-  uninterpreted and receives instantiated lemmas.
+  constraints). Up to five fixed points of the original concrete model are found with Z3 (free
+  input/source variables are left unconstrained) and appended as `state : fixed_point`
+  annotations; this is done for models with at most 15 variables, and can be extended to larger
+  models without switching away from a solver. Enumeration then ranges over all valid networks
+  with that topology and those fixed points. This stresses the witness applications of
+  `¬TrapSpace(X)` because every update function is now uninterpreted and receives instantiated
+  lemmas.
 
 `quick` takes the 8 smallest BBM models (concrete: eager + lazy; unknown: eager for models with
 <= 10 variables). `full` takes all concrete BBM models (eager; plus lazy for <= 15 variables) and

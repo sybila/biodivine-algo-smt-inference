@@ -28,6 +28,10 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+use z3::ast::Bool;
+
+/// Number of fixed points (when available) added to BBM unknown-function variants.
+const FIXED_POINT_LIMIT: usize = 5;
 
 const ALL_ENCODINGS: &[&str] = &[
     "instantiated-eager",
@@ -896,7 +900,7 @@ fn bbm_cases(profile: &str, out_dir: &Path, bbm_dir: &Path) -> Result<Vec<CaseSp
             .unwrap_or("UNKNOWN")
             .to_string();
         let fixed_points = if variables <= 15 {
-            find_fixed_points(&network, 2)
+            find_fixed_points(&network, FIXED_POINT_LIMIT)
         } else {
             Vec::new()
         };
@@ -1012,57 +1016,80 @@ fn safe_variable_name(name: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
 }
 
+/// Find up to `limit` fixed points of a concrete network with Z3.
+///
+/// Variables without an update function (BBM free inputs/sources) are left unconstrained, matching
+/// the treatment of the concrete model by the inference problem. The solver-based search does not
+/// enumerate the whole `2^n` state space, so it remains usable if the fixed-point variant is later
+/// extended to larger BBM models.
 fn find_fixed_points(network: &BooleanNetwork, limit: usize) -> Vec<Vec<bool>> {
     let variables = network.variables().collect::<Vec<_>>();
-    let n = variables.len();
-    if n > 20 {
-        return Vec::new();
-    }
-    let functions = variables
+    let atoms = variables
         .iter()
-        .map(|var| network.get_update_function(*var).clone())
-        .collect::<Vec<_>>();
+        .map(|var| {
+            (
+                *var,
+                Bool::new_const(network.get_variable_name(*var).clone()),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+
+    let solver = z3::Solver::new();
+    for variable in &variables {
+        if let Some(function) = network.get_update_function(*variable) {
+            let Some(expression) = fn_update_to_z3(function, &atoms) else {
+                return Vec::new();
+            };
+            solver.assert(atoms[variable].iff(&expression));
+        }
+    }
+
     let mut fixed_points = Vec::new();
-    for bits in 0..(1usize << n) {
-        let state = (0..n)
-            .map(|index| (bits >> index) & 1 == 1)
+    while fixed_points.len() < limit {
+        if solver.check() != z3::SatResult::Sat {
+            break;
+        }
+        let model = solver
+            .get_model()
+            .expect("Z3 must provide a model after returning SAT");
+        let state = variables
+            .iter()
+            .map(|variable| {
+                model
+                    .eval(&atoms[variable], true)
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false)
+            })
             .collect::<Vec<_>>();
-        let mut is_fixed = true;
-        for (index, function) in functions.iter().enumerate() {
-            if let Some(function) = function
-                && eval_fn(function, &state) != state[index]
-            {
-                is_fixed = false;
-                break;
-            }
-        }
-        if is_fixed {
-            fixed_points.push(state);
-            if fixed_points.len() >= limit {
-                break;
-            }
-        }
+        let differs = variables
+            .iter()
+            .zip(state.iter())
+            .map(|(variable, value)| atoms[variable].xor(&Bool::from_bool(*value)))
+            .collect::<Vec<_>>();
+        fixed_points.push(state);
+        solver.assert(Bool::or(&differs));
     }
     fixed_points
 }
 
-fn eval_fn(function: &FnUpdate, values: &[bool]) -> bool {
+/// Encode a concrete `FnUpdate` over the given state atoms, or `None` if it contains a parameter.
+fn fn_update_to_z3(function: &FnUpdate, atoms: &BTreeMap<VariableId, Bool>) -> Option<Bool> {
     match function {
-        FnUpdate::Const(value) => *value,
-        FnUpdate::Var(variable) => values[variable.to_index()],
-        FnUpdate::Not(inner) => !eval_fn(inner, values),
+        FnUpdate::Const(value) => Some(Bool::from_bool(*value)),
+        FnUpdate::Var(variable) => atoms.get(variable).cloned(),
+        FnUpdate::Not(inner) => Some(fn_update_to_z3(inner, atoms)?.not()),
         FnUpdate::Binary(operator, left, right) => {
-            let left = eval_fn(left, values);
-            let right = eval_fn(right, values);
-            match operator {
-                BinaryOp::And => left && right,
-                BinaryOp::Or => left || right,
-                BinaryOp::Xor => left ^ right,
-                BinaryOp::Iff => left == right,
-                BinaryOp::Imp => !left || right,
-            }
+            let left = fn_update_to_z3(left, atoms)?;
+            let right = fn_update_to_z3(right, atoms)?;
+            Some(match operator {
+                BinaryOp::And => Bool::and(&[left, right]),
+                BinaryOp::Or => Bool::or(&[left, right]),
+                BinaryOp::Xor => left.xor(&right),
+                BinaryOp::Iff => left.iff(&right),
+                BinaryOp::Imp => left.implies(&right),
+            })
         }
-        FnUpdate::Param(_, _) => false,
+        FnUpdate::Param(_, _) => None,
     }
 }
 
