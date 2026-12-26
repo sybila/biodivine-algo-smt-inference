@@ -14,8 +14,9 @@ use crate::bn_inference::integration_tests::{
 };
 use crate::bn_inference::maximal_trap_spaces::mk_not_trap_space_formula;
 use crate::bn_inference::{
-    Encoder, InferenceProblem, MaximalTrapSpacesOptions, ProblemEncoder, SpaceValue,
-    enumerate_maximal_trap_spaces, for_each_maximal_trap_space,
+    Encoder, InferenceProblem, MaximalTrapSpacesOptions, PerturbationEntry, PerturbationValue,
+    PerturbedElement, ProblemEncoder, SpaceValue, enumerate_maximal_trap_spaces,
+    for_each_maximal_trap_space,
 };
 use biodivine_lib_param_bn::{BooleanNetwork, VariableId};
 use num_rational::BigRational;
@@ -32,6 +33,7 @@ struct Oracle {
     networks: Vec<Vec<Vec<bool>>>,
     regulators: Vec<Vec<usize>>,
     properties: Vec<AllFixedPoints>,
+    perturbation: Option<BTreeMap<PerturbedElement, PerturbationEntry>>,
 }
 
 /// All truth tables for `arity` arguments, each as a vector of length `2^arity`.
@@ -91,6 +93,15 @@ fn has_nested_pair(spaces: &BTreeSet<Vec<SpaceValue>>) -> bool {
 
 impl Oracle {
     fn new(problem: &InferenceProblem) -> Self {
+        Self::new_with(problem, None)
+    }
+
+    /// Oracle for trap spaces of the network perturbed by the named concrete fixed perturbation.
+    fn new_perturbed(problem: &InferenceProblem, perturbation: &str) -> Self {
+        Self::new_with(problem, Some(perturbation))
+    }
+
+    fn new_with(problem: &InferenceProblem, perturbation: Option<&str>) -> Self {
         let variables = problem.variables().collect::<Vec<_>>();
         let index = variables
             .iter()
@@ -111,13 +122,61 @@ impl Oracle {
             .constraints()
             .filter_map(|(constraint, _)| constraint.downcast_ref::<AllFixedPoints>().cloned())
             .collect();
+        let perturbation = perturbation.map(|name| {
+            problem
+                .get_perturbation(name)
+                .expect("the oracle only uses declared perturbations")
+                .clone()
+        });
         Oracle {
             variables,
             index,
             networks,
             regulators,
             properties,
+            perturbation,
         }
+    }
+
+    /// The value of variable `variable` at `input` in `network`, after applying the perturbation
+    /// (if any). The wild-type table is indexed by the full input vector over the regulators; a
+    /// perturbed regulation replaces its input bit, and a perturbed variable output ignores the
+    /// input entirely.
+    fn effective_output(&self, variable: usize, input: usize, network: &[Vec<bool>]) -> bool {
+        let Some(entries) = &self.perturbation else {
+            return network[variable][input];
+        };
+        let target = self.variables[variable];
+        if let Some(entry) = entries.get(&PerturbedElement::Variable(target)) {
+            return match entry.value {
+                PerturbationValue::Fixed(value) => value != 0,
+                PerturbationValue::Inferred => {
+                    panic!("the oracle only supports concrete fixed perturbations")
+                }
+            };
+        }
+        let mut wild_input = input;
+        for (i, regulator) in self.regulators[variable].iter().enumerate() {
+            let element = PerturbedElement::Regulation {
+                regulator: self.variables[*regulator],
+                target,
+            };
+            let Some(entry) = entries.get(&element) else {
+                continue;
+            };
+            let bit = match entry.value {
+                PerturbationValue::Fixed(value) => value != 0,
+                PerturbationValue::Inferred => {
+                    panic!("the oracle only supports concrete fixed perturbations")
+                }
+            };
+            if bit {
+                wild_input |= 1usize << i;
+            } else {
+                wild_input &= !(1usize << i);
+            }
+        }
+        network[variable][wild_input]
     }
 
     /// All spaces inside `target`, as vectors of per-variable values.
@@ -154,7 +213,7 @@ impl Oracle {
         for variable in 0..self.regulators.len() {
             let regs = &self.regulators[variable];
             let inputs = 1usize << regs.len();
-            for (input, output) in network[variable].iter().enumerate().take(inputs) {
+            for input in 0..inputs {
                 // Skip inputs that are outside the space.
                 let inside = regs
                     .iter()
@@ -163,7 +222,10 @@ impl Oracle {
                 if !inside {
                     continue;
                 }
-                if !Self::allows(space[variable], *output) {
+                if !Self::allows(
+                    space[variable],
+                    self.effective_output(variable, input, network),
+                ) {
                     return false;
                 }
             }
@@ -326,17 +388,59 @@ fn check_target_excluding(
     check_target_with(aeon, target, false)
 }
 
+/// Check a named concrete fixed perturbation against the exhaustive oracle for every
+/// monotonicity encoding and return the expected set.
+fn check_perturbed_target(
+    aeon: &str,
+    perturbation: &str,
+    target: &[(&str, SpaceValue)],
+) -> Result<BTreeSet<Vec<SpaceValue>>, anyhow::Error> {
+    check_target_full(aeon, target, true, Some(perturbation), true)
+}
+
+/// Same as [`check_perturbed_target`], but allows the oracle to find no trap space (e.g. a
+/// target inconsistent with the perturbation).
+fn check_perturbed_target_allowing_empty(
+    aeon: &str,
+    perturbation: &str,
+    target: &[(&str, SpaceValue)],
+) -> Result<BTreeSet<Vec<SpaceValue>>, anyhow::Error> {
+    check_target_full(aeon, target, true, Some(perturbation), false)
+}
+
+/// Same as [`check_perturbed_target`], but with `include_target` set to `false`.
+fn check_perturbed_target_excluding(
+    aeon: &str,
+    perturbation: &str,
+    target: &[(&str, SpaceValue)],
+) -> Result<BTreeSet<Vec<SpaceValue>>, anyhow::Error> {
+    check_target_full(aeon, target, false, Some(perturbation), true)
+}
+
 fn check_target_with(
     aeon: &str,
     target: &[(&str, SpaceValue)],
     include_target: bool,
 ) -> Result<BTreeSet<Vec<SpaceValue>>, anyhow::Error> {
+    check_target_full(aeon, target, include_target, None, true)
+}
+
+fn check_target_full(
+    aeon: &str,
+    target: &[(&str, SpaceValue)],
+    include_target: bool,
+    perturbation: Option<&str>,
+    require_non_empty: bool,
+) -> Result<BTreeSet<Vec<SpaceValue>>, anyhow::Error> {
     let oracle_problem = problem_from_aeon(aeon)?;
     let target_values = resolve_target(&oracle_problem, target);
-    let oracle = Oracle::new(&oracle_problem);
+    let oracle = match perturbation {
+        Some(perturbation) => Oracle::new_perturbed(&oracle_problem, perturbation),
+        None => Oracle::new(&oracle_problem),
+    };
     let expected = oracle.maximal_trap_spaces_with(&target_values, include_target);
     assert!(
-        !expected.is_empty(),
+        !require_non_empty || !expected.is_empty(),
         "the oracle must find at least one maximal trap space"
     );
 
@@ -349,6 +453,7 @@ fn check_target_with(
             &MaximalTrapSpacesOptions {
                 encoding,
                 include_target,
+                perturbation: perturbation.map(str::to_string),
                 ..Default::default()
             },
         )?;
@@ -356,7 +461,7 @@ fn check_target_with(
         let actual = result_set(&problem, &result);
         assert_eq!(
             actual, expected,
-            "encoding `{encoding:?}`, include_target={include_target}"
+            "encoding `{encoding:?}`, include_target={include_target}, perturbation={perturbation:?}"
         );
         assert_eq!(
             result.len(),
@@ -436,12 +541,71 @@ fn pin_network(
     }
 }
 
+/// The effective (perturbed) truth tables of the network under `perturbation`, if any.
+fn effective_tables(
+    problem: &InferenceProblem,
+    tables: &BTreeMap<VariableId, Vec<bool>>,
+    perturbation: Option<&str>,
+) -> BTreeMap<VariableId, Vec<bool>> {
+    let Some(name) = perturbation else {
+        return tables.clone();
+    };
+    let entries = problem
+        .get_perturbation(name)
+        .expect("the test only uses declared perturbations");
+    let mut result = BTreeMap::new();
+    for variable in problem.variables() {
+        let regulators = problem[variable].regulators_iter().collect::<Vec<_>>();
+        let wild = &tables[&variable];
+        if let Some(entry) = entries.get(&PerturbedElement::Variable(variable)) {
+            let value = match entry.value {
+                PerturbationValue::Fixed(value) => value != 0,
+                PerturbationValue::Inferred => {
+                    panic!("the test only uses concrete fixed perturbations")
+                }
+            };
+            result.insert(variable, vec![value; wild.len()]);
+            continue;
+        }
+        let mut table = vec![false; wild.len()];
+        for (input, output) in table.iter_mut().enumerate() {
+            let mut wild_input = input;
+            for (i, regulator) in regulators.iter().enumerate() {
+                let element = PerturbedElement::Regulation {
+                    regulator: *regulator,
+                    target: variable,
+                };
+                let Some(entry) = entries.get(&element) else {
+                    continue;
+                };
+                let bit = match entry.value {
+                    PerturbationValue::Fixed(value) => value != 0,
+                    PerturbationValue::Inferred => {
+                        panic!("the test only uses concrete fixed perturbations")
+                    }
+                };
+                if bit {
+                    wild_input |= 1usize << i;
+                } else {
+                    wild_input &= !(1usize << i);
+                }
+            }
+            *output = wild[wild_input];
+        }
+        result.insert(variable, table);
+    }
+    result
+}
+
 /// Check [`mk_not_trap_space_formula`] against exhaustive evaluation for every assignment of
-/// the variables to `{0, 1, *}`.
+/// the variables to `{0, 1, *}`. The `tables` always describe the wild-type network; when a
+/// `perturbation` is given, the formula and the expected trap-space condition both use the
+/// effective perturbed network.
 fn check_not_trap_formula(
     problem: InferenceProblem,
     tables: &BTreeMap<VariableId, Vec<bool>>,
     fully_specified: bool,
+    perturbation: Option<&str>,
 ) -> Result<(), anyhow::Error> {
     let variables = problem.variables().collect::<Vec<_>>();
     let regulator_map = variables
@@ -470,21 +634,28 @@ fn check_not_trap_formula(
             encoder.problem[*variable].name
         );
     }
+    let expected_tables = effective_tables(&encoder.problem, tables, perturbation);
+    let perturbation_encoder = perturbation.map(|name| encoder.perturbation_encoder(name));
+    let trap_encoder: &dyn Encoder = match &perturbation_encoder {
+        Some(encoder) => encoder,
+        None => &encoder,
+    };
 
     for assignment in all_assignments(&variables) {
         let solver = z3::Solver::new();
         pin_network(&solver, &encoder, &regulator_map, tables);
-        solver.assert(mk_not_trap_space_formula(&encoder, &assignment));
+        solver.assert(mk_not_trap_space_formula(trap_encoder, &assignment));
         let result = solver.check();
         assert!(
             matches!(result, z3::SatResult::Sat | z3::SatResult::Unsat),
             "the query must be decided, got {result:?}"
         );
         let formula_says_not_trap = matches!(result, z3::SatResult::Sat);
-        let expected_not_trap = !expected_is_trap_space(&regulator_map, tables, &assignment);
+        let expected_not_trap =
+            !expected_is_trap_space(&regulator_map, &expected_tables, &assignment);
         assert_eq!(
             formula_says_not_trap, expected_not_trap,
-            "assignment {assignment:?} (fully_specified={fully_specified})"
+            "assignment {assignment:?} (fully_specified={fully_specified}, perturbation={perturbation:?})"
         );
     }
     Ok(())
@@ -544,7 +715,7 @@ fn not_trap_formula_matches_uninterpreted_network() -> Result<(), anyhow::Error>
     })
     .collect::<BTreeMap<_, _>>();
     let problem = problem_from_aeon(aeon)?;
-    check_not_trap_formula(problem, &tables, false)
+    check_not_trap_formula(problem, &tables, false, None)
 }
 
 /// The `¬TrapSpace(X)` helper agrees with exhaustive evaluation for a small fully specified
@@ -554,7 +725,49 @@ fn not_trap_formula_matches_fully_specified_network() -> Result<(), anyhow::Erro
     let aeon = "a -?? b\na -?? c\nb -?? c\n$a: 1\n$b: !a\n$c: (a & b)\n";
     let problem = problem_from_aeon(aeon)?;
     let tables = fully_specified_tables(aeon, &problem)?;
-    check_not_trap_formula(problem, &tables, true)
+    check_not_trap_formula(problem, &tables, true, None)
+}
+
+/// Under a concrete fixed variable perturbation and a regulation perturbation, `¬TrapSpace(X)`
+/// agrees with exhaustive evaluation of the perturbed network: the perturbed output ignores its
+/// inputs and the perturbed regulation argument is replaced by its value.
+#[test]
+fn perturbed_not_trap_formula_matches_uninterpreted_network() -> Result<(), anyhow::Error> {
+    let aeon = "a -?? b\na -?? c\nb -?? c\n\
+                #! perturbation : declare : p\n\
+                #! perturbation : p : must : variable : a : 1\n\
+                #! perturbation : p : must : regulation : a : c : 0\n";
+    let graph_problem = problem_from_aeon(aeon)?;
+    let tables = [
+        ("a", vec![true]),
+        ("b", vec![false, true]),
+        ("c", vec![false, true, true, false]),
+    ]
+    .into_iter()
+    .map(|(name, table)| {
+        (
+            graph_problem
+                .find_variable(name)
+                .expect("the test variable exists"),
+            table,
+        )
+    })
+    .collect::<BTreeMap<_, _>>();
+    let problem = problem_from_aeon(aeon)?;
+    check_not_trap_formula(problem, &tables, false, Some("p"))
+}
+
+/// The same check for a fully specified network with a variable knockout and a regulation
+/// perturbation.
+#[test]
+fn perturbed_not_trap_formula_matches_fully_specified_network() -> Result<(), anyhow::Error> {
+    let aeon = "a -?? b\na -?? c\nb -?? c\n$a: 1\n$b: !a\n$c: (a & b)\n\
+                #! perturbation : declare : p\n\
+                #! perturbation : p : must : variable : a : 0\n\
+                #! perturbation : p : must : regulation : b : c : 1\n";
+    let problem = problem_from_aeon(aeon)?;
+    let tables = fully_specified_tables(aeon, &problem)?;
+    check_not_trap_formula(problem, &tables, true, Some("p"))
 }
 
 /// Two variables with both variables as regulators: 16 functions per variable, 256 networks.
@@ -571,6 +784,222 @@ fn matches_oracle_for_two_variables() -> Result<(), anyhow::Error> {
     check_target_excluding(aeon, &[("a", SpaceValue::Zero), ("b", SpaceValue::Any)])?;
     let expected = check_target_excluding(aeon, &[("a", SpaceValue::Any), ("b", SpaceValue::Any)])?;
     assert!(!expected.contains(&vec![SpaceValue::Any, SpaceValue::Any]));
+    Ok(())
+}
+
+/// Concrete fixed variable perturbations (a knockout and an over-expression) match the
+/// exhaustive oracle over all networks for every monotonicity encoding.
+#[test]
+fn matches_oracle_with_variable_perturbation() -> Result<(), anyhow::Error> {
+    let graph = "a -?? a\na -?? b\nb -?? a\nb -?? b\n";
+    let aeon = format!(
+        "{graph}\
+        #! perturbation : declare : ko_a\n\
+        #! perturbation : ko_a : must : variable : a : 0\n\
+        #! perturbation : declare : oe_b\n\
+        #! perturbation : oe_b : must : variable : b : 1\n"
+    );
+
+    for target in [
+        &[("a", SpaceValue::Any), ("b", SpaceValue::Any)][..],
+        &[("a", SpaceValue::Zero), ("b", SpaceValue::Any)][..],
+        &[("a", SpaceValue::Any), ("b", SpaceValue::Zero)][..],
+        &[("a", SpaceValue::Zero), ("b", SpaceValue::Zero)][..],
+    ] {
+        check_perturbed_target(&aeon, "ko_a", target)?;
+    }
+    for target in [
+        &[("a", SpaceValue::Any), ("b", SpaceValue::Any)][..],
+        &[("a", SpaceValue::Any), ("b", SpaceValue::One)][..],
+        &[("a", SpaceValue::One), ("b", SpaceValue::Any)][..],
+        &[("a", SpaceValue::Zero), ("b", SpaceValue::One)][..],
+    ] {
+        check_perturbed_target(&aeon, "oe_b", target)?;
+    }
+    Ok(())
+}
+
+/// Concrete fixed regulation perturbations match the exhaustive oracle over all networks for
+/// every monotonicity encoding. Both perturbed targets have two regulators, so the perturbed
+/// argument has to be replaced while the other regulator remains free.
+#[test]
+fn matches_oracle_with_regulation_perturbation() -> Result<(), anyhow::Error> {
+    let graph = "a -?? b\na -?? c\nb -?? c\nb -?? b\n";
+    let aeon = format!(
+        "{graph}\
+        #! perturbation : declare : reg_a_c_0\n\
+        #! perturbation : reg_a_c_0 : must : regulation : a : c : 0\n\
+        #! perturbation : declare : reg_b_c_1\n\
+        #! perturbation : reg_b_c_1 : must : regulation : b : c : 1\n"
+    );
+
+    for target in [
+        &[
+            ("a", SpaceValue::Any),
+            ("b", SpaceValue::Any),
+            ("c", SpaceValue::Any),
+        ][..],
+        &[
+            ("a", SpaceValue::Any),
+            ("b", SpaceValue::Any),
+            ("c", SpaceValue::Zero),
+        ][..],
+        &[
+            ("a", SpaceValue::Any),
+            ("b", SpaceValue::Any),
+            ("c", SpaceValue::One),
+        ][..],
+    ] {
+        check_perturbed_target(&aeon, "reg_a_c_0", target)?;
+    }
+    for target in [
+        &[
+            ("a", SpaceValue::Any),
+            ("b", SpaceValue::Any),
+            ("c", SpaceValue::Any),
+        ][..],
+        &[
+            ("a", SpaceValue::Any),
+            ("b", SpaceValue::Any),
+            ("c", SpaceValue::Zero),
+        ][..],
+    ] {
+        check_perturbed_target(&aeon, "reg_b_c_1", target)?;
+    }
+    Ok(())
+}
+
+/// Perturbations that make the target infeasible yield an empty result, excluding the target
+/// works under a perturbation, and a perturbation mixing a variable and a regulation entry is
+/// applied consistently.
+#[test]
+fn perturbation_edge_cases_match_oracle() -> Result<(), anyhow::Error> {
+    let graph = "a -?? a\na -?? b\nb -?? a\nb -?? b\n";
+    let aeon = format!(
+        "{graph}\
+        #! perturbation : declare : ko_a\n\
+        #! perturbation : ko_a : must : variable : a : 0\n\
+        #! perturbation : declare : oe_b\n\
+        #! perturbation : oe_b : must : variable : b : 1\n\
+        #! perturbation : declare : combo\n\
+        #! perturbation : combo : must : variable : a : 1\n\
+        #! perturbation : combo : must : regulation : b : b : 0\n"
+    );
+
+    // A target inconsistent with the perturbation admits no trap space.
+    for (perturbation, target) in [
+        (
+            "ko_a",
+            &[("a", SpaceValue::One), ("b", SpaceValue::Any)][..],
+        ),
+        (
+            "oe_b",
+            &[("a", SpaceValue::Any), ("b", SpaceValue::Zero)][..],
+        ),
+    ] {
+        let expected = check_perturbed_target_allowing_empty(&aeon, perturbation, target)?;
+        assert!(expected.is_empty(), "perturbation {perturbation}");
+    }
+
+    // Excluding the target still works under a perturbation.
+    let expected = check_perturbed_target_excluding(
+        &aeon,
+        "ko_a",
+        &[("a", SpaceValue::Zero), ("b", SpaceValue::Any)],
+    )?;
+    assert!(!expected.contains(&vec![SpaceValue::Zero, SpaceValue::Any]));
+
+    // A perturbation mixing a variable entry and a regulation entry.
+    check_perturbed_target(
+        &aeon,
+        "combo",
+        &[("a", SpaceValue::Any), ("b", SpaceValue::Any)],
+    )?;
+    check_perturbed_target(
+        &aeon,
+        "combo",
+        &[("a", SpaceValue::One), ("b", SpaceValue::Any)],
+    )?;
+    Ok(())
+}
+
+/// Declaring a perturbation (and even running a perturbed enumeration) does not change the
+/// wild-type enumeration result.
+#[test]
+fn perturbation_declaration_does_not_change_wild_type_results() -> Result<(), anyhow::Error> {
+    let graph = "a -?? a\na -?? b\nb -?? a\nb -?? b\n";
+    let with_perturbation = format!(
+        "{graph}\
+        #! perturbation : declare : p\n\
+        #! perturbation : p : must : variable : a : 0\n\
+        #! perturbation : p : must : regulation : b : b : 1\n"
+    );
+    let target = [("a", SpaceValue::Zero), ("b", SpaceValue::Any)];
+    let oracle_problem = problem_from_aeon(graph)?;
+    let target_values = resolve_target(&oracle_problem, &target);
+    let expected = Oracle::new(&oracle_problem).maximal_trap_spaces(&target_values);
+
+    for encoding in MONOTONICITY_ENCODINGS {
+        let baseline = enumerate_maximal_trap_spaces(
+            problem_from_aeon(graph)?,
+            &target_map(&problem_from_aeon(graph)?, &target_values),
+            &MaximalTrapSpacesOptions {
+                encoding,
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(
+            result_set(&problem_from_aeon(graph)?, &baseline),
+            expected,
+            "baseline encoding `{encoding:?}`"
+        );
+
+        let problem = problem_from_aeon(&with_perturbation)?;
+        let target_map_ = target_map(&problem, &target_values);
+        let declared = enumerate_maximal_trap_spaces(
+            problem,
+            &target_map_,
+            &MaximalTrapSpacesOptions {
+                encoding,
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(
+            result_set(&problem_from_aeon(graph)?, &declared),
+            expected,
+            "declared perturbation encoding `{encoding:?}`"
+        );
+
+        // A perturbed enumeration followed by a fresh wild-type one is still unaffected.
+        let perturbed = enumerate_maximal_trap_spaces(
+            problem_from_aeon(&with_perturbation)?,
+            &target_map(&problem_from_aeon(&with_perturbation)?, &target_values),
+            &MaximalTrapSpacesOptions {
+                encoding,
+                perturbation: Some("p".to_string()),
+                ..Default::default()
+            },
+        )?;
+        assert!(
+            !perturbed.is_empty(),
+            "perturbed enumeration encoding `{encoding:?}`"
+        );
+        let fresh_problem = problem_from_aeon(&with_perturbation)?;
+        let fresh_target = target_map(&fresh_problem, &target_values);
+        let after = enumerate_maximal_trap_spaces(
+            fresh_problem,
+            &fresh_target,
+            &MaximalTrapSpacesOptions {
+                encoding,
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(
+            result_set(&problem_from_aeon(graph)?, &after),
+            expected,
+            "after perturbed enumeration encoding `{encoding:?}`"
+        );
+    }
     Ok(())
 }
 
@@ -858,10 +1287,9 @@ fn invalid_targets_are_rejected() -> Result<(), anyhow::Error> {
     Ok(())
 }
 
-/// Soft constraints (ordinary or `all_fixed_points` properties) and declared perturbations are
-/// rejected explicitly.
+/// Soft constraints (ordinary or `all_fixed_points` properties) are rejected explicitly.
 #[test]
-fn rejects_soft_constraints_and_perturbations() -> Result<(), anyhow::Error> {
+fn rejects_soft_constraints() -> Result<(), anyhow::Error> {
     let aeon = "a -?? a\nb -?? b\n";
     let options = MaximalTrapSpacesOptions::default();
     let build_problem =
@@ -895,13 +1323,101 @@ fn rejects_soft_constraints_and_perturbations() -> Result<(), anyhow::Error> {
     let error = enumerate_maximal_trap_spaces(problem, &target, &options)
         .expect_err("soft `all_fixed_points` properties must be rejected");
     assert!(error.to_string().contains("soft"), "{error}");
+    Ok(())
+}
 
-    // A declared perturbation is rejected until perturbation support exists.
-    let (mut problem, target) = build_problem()?;
-    problem.declare_perturbation("p", BTreeMap::new())?;
-    let error = enumerate_maximal_trap_spaces(problem, &target, &options)
-        .expect_err("perturbations must be rejected");
-    assert!(error.to_string().contains("perturbation"), "{error}");
+/// Inferred (`?`) values and candidate (`may`) entries are rejected when selected as the
+/// perturbation context, with an error that points to the tracking issue. An undeclared
+/// perturbation name is rejected as well.
+#[test]
+fn rejects_unsupported_perturbation_forms() -> Result<(), anyhow::Error> {
+    let graph = "a -?? a\nb -?? b\n";
+    let build = |annotations: &str| -> Result<InferenceProblem, anyhow::Error> {
+        problem_from_aeon(&format!("{graph}{annotations}"))
+    };
+    let all_star_target = |problem: &InferenceProblem| -> BTreeMap<VariableId, SpaceValue> {
+        problem
+            .variables()
+            .map(|variable| (variable, SpaceValue::Any))
+            .collect()
+    };
+    let select = |perturbation: &str| MaximalTrapSpacesOptions {
+        perturbation: Some(perturbation.to_string()),
+        ..Default::default()
+    };
+
+    for (annotations, expected) in [
+        (
+            "#! perturbation : declare : p\n\
+             #! perturbation : p : must : variable : a : ?\n",
+            [
+                "only supports concrete fixed perturbations",
+                "inferred",
+                "issues/18",
+            ]
+            .as_slice(),
+        ),
+        (
+            "#! perturbation : declare : p\n\
+             #! perturbation : p : may : variable : a : 0\n",
+            [
+                "only supports concrete fixed perturbations",
+                "candidate",
+                "issues/18",
+            ]
+            .as_slice(),
+        ),
+        (
+            "#! perturbation : declare : p\n\
+             #! perturbation : p : may : variable : a : ?\n",
+            ["candidate", "inferred", "issues/18"].as_slice(),
+        ),
+        (
+            "#! perturbation : declare : p\n\
+             #! perturbation : p : must : regulation : a : a : ?\n",
+            [
+                "only supports concrete fixed perturbations",
+                "inferred",
+                "issues/18",
+            ]
+            .as_slice(),
+        ),
+    ] {
+        let problem = build(annotations)?;
+        let target = all_star_target(&problem);
+        let error = enumerate_maximal_trap_spaces(problem, &target, &select("p"))
+            .expect_err("unsupported perturbation forms must be rejected");
+        let message = error.to_string();
+        for expected in expected {
+            assert!(
+                message.contains(expected),
+                "`{expected}` missing from: {message}"
+            );
+        }
+    }
+
+    // A perturbation name that the problem does not declare.
+    let problem = build("")?;
+    let target = all_star_target(&problem);
+    let error = enumerate_maximal_trap_spaces(problem, &target, &select("missing"))
+        .expect_err("an undeclared perturbation must be rejected");
+    assert!(
+        error
+            .to_string()
+            .contains("does not declare perturbation `missing`"),
+        "{error}"
+    );
+
+    // Wild type remains the default: an unsupported perturbation is only rejected when it is
+    // selected as the context, not when it merely appears in the problem.
+    let problem = build(
+        "#! perturbation : declare : p\n\
+         #! perturbation : p : must : variable : a : ?\n",
+    )?;
+    let target = all_star_target(&problem);
+    let result =
+        enumerate_maximal_trap_spaces(problem, &target, &MaximalTrapSpacesOptions::default())?;
+    assert_eq!(result.len(), 1);
     Ok(())
 }
 
