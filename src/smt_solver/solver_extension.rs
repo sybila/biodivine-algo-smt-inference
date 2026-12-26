@@ -125,9 +125,11 @@ pub type DynSolverExtension = Box<dyn SolverExtension>;
 /// Additionally, every model that passes the post-check of all extensions (i.e., a *verified*
 /// model, not just a potential candidate) is passed to [`EnumerationExtension::on_solution`],
 /// and the returned blocking clause is asserted before the model is returned from
-/// [`crate::smt_solver::Solver::check`].
+/// [`crate::smt_solver::Solver::check`] or
+/// [`crate::smt_solver::Solver::check_with_assumptions`].
 pub trait EnumerationExtension: SolverExtension {
-    /// Called for every verified model, right before [`crate::smt_solver::Solver::check`]
+    /// Called for every verified model, right before [`crate::smt_solver::Solver::check`] or
+    /// [`crate::smt_solver::Solver::check_with_assumptions`]
     /// returns it. Returns the blocking clause, which is asserted to exclude this solution from
     /// all subsequent checks, or `None` if this enumeration extension
     /// reached its limit (no further solution will be searched for, so blocking is unnecessary).
@@ -137,7 +139,8 @@ pub trait EnumerationExtension: SolverExtension {
     fn solutions_found(&self) -> usize;
 
     /// Returns `true` once the maximum number of solutions has been found. While `true`,
-    /// [`crate::smt_solver::Solver::check`] returns `Ok(None)` without solving.
+    /// [`crate::smt_solver::Solver::check`] and
+    /// [`crate::smt_solver::Solver::check_with_assumptions`] return `Ok(None)` without solving.
     fn limit_reached(&self) -> bool;
 }
 

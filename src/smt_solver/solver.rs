@@ -118,7 +118,8 @@ impl Solver {
     }
 
     /// Attach an [`EnumerationExtension`] to this solver. Once attached, every model returned
-    /// by [`Solver::check`] is blocked for all subsequent checks (see [`Solver::check`] and
+    /// by [`Solver::check`] or [`Solver::check_with_assumptions`] is blocked for all subsequent
+    /// checks (see [`Solver::check`], [`Solver::check_with_assumptions`] and
     /// [`Solver::check_enumerate`]).
     ///
     /// The extension must be attached before anything is asserted, so that (like regular
@@ -512,18 +513,14 @@ impl Solver {
         Ok(true)
     }
 
-    /// Runs the "full solver check", including all solver extension effects.
+    /// Runs the "full solver check" (see [`Solver::check_with_assumptions`]) without any
+    /// assumptions. Equivalent to `self.check_with_assumptions(&[])`.
     ///
     /// Returns `Ok(Some(model))` if SAT (after extensions accept the model), `Ok(None)` if
     /// UNSAT, and `Err` if an extension fails or Z3 returns [`SatResult::Unknown`].
     ///
-    /// If an [`EnumerationExtension`] is attached (see [`Solver::attach_enumeration`]), the
-    /// verified model is also passed to [`EnumerationExtension::on_solution`], and the returned
-    /// blocking clause is asserted before the model is returned. Repeated calls therefore
-    /// enumerate solutions. Once [`EnumerationExtension::limit_reached`] holds, the method
-    /// returns `Ok(None)` without solving. That is, with an enumeration extension attached,
-    /// `Ok(None)` means "no more solutions, or the limit has been reached". See also
-    /// [`Solver::check_enumerate`].
+    /// See [`Solver::check_with_assumptions`] for the exact semantics of the solver pipeline,
+    /// extension lemmas and enumeration blocking.
     ///
     /// # Errors
     ///
@@ -535,6 +532,46 @@ impl Solver {
     /// `Err` reserved for extension failures. Prefer that if we later need to print `?` or
     /// distinguish "Z3 gave up" (solver still usable) from "extension left the solver invalid".
     pub fn check(&mut self) -> anyhow::Result<Option<Model>> {
+        self.check_with_assumptions(&[])
+    }
+
+    /// Runs the "full solver check", including all solver extension effects, under the given
+    /// temporary `assumptions`.
+    ///
+    /// An assumption is only required to hold for **this** check: it is not stored in the
+    /// solver, it is not part of the assertions seen by extensions, and it does not affect
+    /// subsequent checks. In particular, `Ok(None)` can mean UNSAT only under the assumptions,
+    /// and the solver stays usable for later checks (with the same or different assumptions).
+    ///
+    /// Returns `Ok(Some(model))` if SAT (after extensions accept the model), `Ok(None)` if
+    /// UNSAT (possibly only under the assumptions), and `Err` if an extension fails or Z3
+    /// returns [`SatResult::Unknown`].
+    ///
+    /// The whole pipeline is preserved under assumptions: pre-check and post-check run as in
+    /// [`Solver::check`], and any assertions introduced by extensions while checking (eager or
+    /// lazy lemmas, hard or soft) are **permanent** and remain asserted for later checks. If a
+    /// post-check introduces new assertions, the check is repeated with the same assumptions
+    /// until a verified model is found or the solver is UNSAT under the assumptions.
+    ///
+    /// If an [`EnumerationExtension`] is attached (see [`Solver::attach_enumeration`]), its
+    /// limit is checked before solving: once [`EnumerationExtension::limit_reached`] holds,
+    /// the method returns `Ok(None)` without calling Z3, regardless of the assumptions.
+    /// Otherwise, the verified model is passed to [`EnumerationExtension::on_solution`], and
+    /// the returned blocking clause is asserted **permanently** before the model is returned.
+    /// Repeated calls therefore enumerate solutions across assumptions. With an enumeration
+    /// extension attached, `Ok(None)` means "no solution satisfies the permanent assertions
+    /// plus the assumptions, or the limit has been reached". See also
+    /// [`Solver::check_enumerate`] (which does not use assumptions).
+    ///
+    /// # Errors
+    ///
+    /// The method can fail if any extension fails during the pre-check or post-check phases, or
+    /// if Z3 returns `UNKNOWN`. In the extension-failure case, the solver is in an inconsistent
+    /// state and cannot be used anymore.
+    pub fn check_with_assumptions(
+        &mut self,
+        assumptions: &[Bool],
+    ) -> anyhow::Result<Option<Model>> {
         if let Some(enumeration) = self.enumeration.as_ref()
             && enumeration.limit_reached()
         {
@@ -552,10 +589,18 @@ impl Solver {
 
             // Phase 2: Actually call the solver to get a SAT/UNSAT result and a model.
             let start = Instant::now();
-            info!("Calling the Z3 solver...");
+            if assumptions.is_empty() {
+                info!("Calling the Z3 solver...");
+            } else {
+                info!(
+                    "Calling the Z3 solver with {} assumption(s)...",
+                    assumptions.len()
+                );
+            }
             let sat_result = match self.inner.as_ref() {
-                Either::Left(solver) => solver.check(),
-                Either::Right(solver) => solver.check(&[]),
+                Either::Left(solver) if assumptions.is_empty() => solver.check(),
+                Either::Left(solver) => solver.check_assumptions(assumptions),
+                Either::Right(solver) => solver.check(assumptions),
             };
             let elapsed = start.elapsed();
 
@@ -749,6 +794,51 @@ mod test {
         assert!(solver.get_lower(0).is_some());
         assert!(solver.get_upper(0).is_some());
         assert!(called.load(Ordering::SeqCst));
+        Ok(())
+    }
+
+    // An assumption applies only to its check on both backends (`z3::Solver` and
+    // `z3::Optimize`). The solver stays usable without the assumption afterwards.
+    #[test]
+    fn check_with_assumptions_is_temporary_on_both_backends() -> anyhow::Result<()> {
+        use crate::smt_solver::utils::model_eval_bool;
+
+        for strategy in [
+            SoftConstraintStrategy::FORBIDDEN,
+            SoftConstraintStrategy::IGNORED,
+            SoftConstraintStrategy::HARD,
+            SoftConstraintStrategy::ENFORCED,
+        ] {
+            let a = Bool::new_const("a");
+            let mut solver = Solver::new(strategy, vec![])?;
+            solver.assert(&a)?;
+
+            // A contradictory assumption makes this check return None.
+            assert!(solver.check_with_assumptions(&[a.not()])?.is_none());
+
+            // The assumption is not stored: the same check without it is SAT again.
+            let model = solver
+                .check()?
+                .expect("solver must remain usable after UNSAT under assumptions");
+            assert!(model_eval_bool(&a, &model));
+
+            // A consistent assumption is satisfied by the returned model.
+            let model = solver
+                .check_with_assumptions(std::slice::from_ref(&a))?
+                .expect("`a` holds, so the check under `a` must be SAT");
+            assert!(model_eval_bool(&a, &model));
+
+            // Contradictory assumptions are also just UNSAT for this call.
+            assert!(
+                solver
+                    .check_with_assumptions(&[a.clone(), a.not()])?
+                    .is_none()
+            );
+            assert!(solver.check()?.is_some());
+
+            // Nothing from the assumptions became a permanent assertion.
+            assert_eq!(solver.hard_constraints().count(), 1);
+        }
         Ok(())
     }
 
