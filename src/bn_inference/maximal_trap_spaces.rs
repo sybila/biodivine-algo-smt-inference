@@ -65,11 +65,12 @@
 
 use crate::bn_inference::constraints::{SpaceIsTrapSpace, VariableInSpaceBinding};
 use crate::bn_inference::{Encoder, InferenceProblem, ProblemEncoder, SpaceValue};
-use crate::smt_solver::SoftConstraintStrategy;
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
+use crate::smt_solver::{SoftConstraintStrategy, Solver};
 use anyhow::bail;
 use biodivine_lib_param_bn::VariableId;
 use std::collections::{BTreeMap, BTreeSet};
+use z3::Model;
 use z3::ast::Bool;
 
 /// Settings of [`enumerate_maximal_trap_spaces`].
@@ -108,6 +109,39 @@ pub fn enumerate_maximal_trap_spaces(
     target: &BTreeMap<VariableId, SpaceValue>,
     options: &MaximalTrapSpacesOptions,
 ) -> Result<Vec<BTreeMap<VariableId, SpaceValue>>, anyhow::Error> {
+    let variables = validate_problem_and_target(&problem, target)?;
+    let candidate_space = fresh_candidate_space_name(&problem);
+    problem.declare_space(&candidate_space)?;
+    problem.assert_constraint(SpaceIsTrapSpace::new(&candidate_space))?;
+    let target_free_variables =
+        assert_candidate_is_subspace(&mut problem, &candidate_space, &variables, target)?;
+
+    let mut encoder = ProblemEncoder::prepare(
+        problem,
+        options.propagate_observations,
+        options.encoding,
+        options.optimize_boolean_quantifiers,
+    )?;
+    if !encoder.check_sidecars()? {
+        // A sidecar check failed, so the inference problem has no valid network.
+        return Ok(Vec::new());
+    }
+    // `FORBIDDEN` is the same strategy used by the explicit soft-constraint check above; it
+    // also protects against a soft constraint getting past that check.
+    let mut solver = encoder.into_solver(SoftConstraintStrategy::FORBIDDEN, None)?;
+    enumerate_levels(
+        &encoder,
+        &mut solver,
+        &candidate_space,
+        &target_free_variables,
+    )
+}
+
+/// Reject unsupported problems and check that `target` assigns exactly the problem's variables.
+fn validate_problem_and_target(
+    problem: &InferenceProblem,
+    target: &BTreeMap<VariableId, SpaceValue>,
+) -> Result<Vec<VariableId>, anyhow::Error> {
     if let Some(perturbation) = problem.perturbations().next() {
         bail!(
             "Maximal trap space enumeration does not support perturbations yet (the problem declares perturbation `{perturbation}`)."
@@ -136,9 +170,13 @@ pub fn enumerate_maximal_trap_spaces(
             "The target space assigns values to variables that are not part of the inference problem."
         );
     }
+    Ok(variables)
+}
 
-    // Declare a fresh candidate space. Its name must not clash with an existing space.
-    let candidate_space = (0usize..)
+/// An internal candidate space name that does not clash with a declared space or its bound
+/// states.
+fn fresh_candidate_space_name(problem: &InferenceProblem) -> String {
+    (0usize..)
         .map(|i| {
             if i == 0 {
                 "__maximal_trap_space".to_string()
@@ -151,87 +189,106 @@ pub fn enumerate_maximal_trap_spaces(
                 && !problem.has_state(&format!("{name}__low"))
                 && !problem.has_state(&format!("{name}__high"))
         })
-        .expect("An unused internal space name always exists.");
+        .expect("An unused internal space name always exists.")
+}
 
-    problem.declare_space(&candidate_space)?;
-    problem.assert_constraint(SpaceIsTrapSpace::new(&candidate_space))?;
-
-    // `T` must be a subspace of `target`. In Boolean models, a variable fixed in `target` has
-    // only one admissible subspace value, so it is enough to bind `T` to that value. Variables
-    // fixed by `target` are then not counted by the level constraint below.
+/// Constrain the candidate space to be a subspace of `target` and return its target-free
+/// variables.
+fn assert_candidate_is_subspace(
+    problem: &mut InferenceProblem,
+    candidate_space: &str,
+    variables: &[VariableId],
+    target: &BTreeMap<VariableId, SpaceValue>,
+) -> Result<Vec<VariableId>, anyhow::Error> {
+    // In Boolean models, a variable fixed in `target` has only one admissible subspace value,
+    // so it is enough to bind the candidate to that value. Variables fixed by `target` are
+    // then not counted by the level constraint.
     let mut target_free_variables = Vec::new();
-    for variable in &variables {
+    for variable in variables {
         match target[variable] {
             SpaceValue::Any => target_free_variables.push(*variable),
             value => {
                 problem.assert_constraint(VariableInSpaceBinding::new(
-                    &candidate_space,
+                    candidate_space,
                     *variable,
                     BTreeSet::from([value]),
                 ))?;
             }
         }
     }
+    Ok(target_free_variables)
+}
 
-    let mut encoder = ProblemEncoder::prepare(
-        problem,
-        options.propagate_observations,
-        options.encoding,
-        options.optimize_boolean_quantifiers,
-    )?;
-    if !encoder.check_sidecars()? {
-        // A sidecar check failed, so the inference problem has no valid network.
-        return Ok(Vec::new());
+/// Temporary assumption for level `k`: at most `k` target-free variables are fixed by `T`.
+/// At the final level the assumption is vacuous and therefore omitted.
+fn level_assumption(
+    encoder: &ProblemEncoder,
+    candidate_space: &str,
+    target_free_variables: &[VariableId],
+    k: usize,
+) -> Vec<Bool> {
+    if k == target_free_variables.len() {
+        return vec![];
     }
-    // `FORBIDDEN` is the same strategy used by the explicit soft-constraint check above; it
-    // also protects against a soft constraint getting past that check.
-    let mut solver = encoder.into_solver(SoftConstraintStrategy::FORBIDDEN, None)?;
+    let fixed_atoms = target_free_variables
+        .iter()
+        .map(|variable| {
+            let (low, high) = candidate_bounds(encoder, candidate_space, *variable);
+            low.iff(&high)
+        })
+        .collect::<Vec<_>>();
+    let values = fixed_atoms.iter().map(|atom| (atom, 1)).collect::<Vec<_>>();
+    vec![Bool::pb_le(
+        &values,
+        i32::try_from(k).expect("the number of variables fits in i32"),
+    )]
+}
 
+/// Decode the concrete candidate space from `model`; an empty space is an error.
+fn decode_candidate_space(
+    encoder: &ProblemEncoder,
+    candidate_space: &str,
+    model: &Model,
+) -> Result<BTreeMap<VariableId, SpaceValue>, anyhow::Error> {
+    let decoded = encoder.decode_space(candidate_space, model);
+    decoded
+        .iter()
+        .map(|(variable, value)| {
+            value.map(|value| (*variable, value)).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "The solver produced an empty candidate space (variable `{}`).",
+                    encoder.problem[*variable].name
+                )
+            })
+        })
+        .collect::<Result<BTreeMap<_, _>, _>>()
+}
+
+/// Enumerate candidates by increasing level `k`, blocking each found space immediately.
+fn enumerate_levels(
+    encoder: &ProblemEncoder,
+    solver: &mut Solver,
+    candidate_space: &str,
+    target_free_variables: &[VariableId],
+) -> Result<Vec<BTreeMap<VariableId, SpaceValue>>, anyhow::Error> {
     let mut results = Vec::new();
 
     // For k = 0..=free count: check with the assumption "at most k target-free variables of T
     // are fixed". Note that k = free_count admits every space, so after it finishes there is
     // nothing left to enumerate.
     for k in 0..=target_free_variables.len() {
-        let assumption = if k == target_free_variables.len() {
-            vec![]
-        } else {
-            let fixed_atoms = target_free_variables
-                .iter()
-                .map(|variable| {
-                    let (low, high) = candidate_bounds(&encoder, &candidate_space, *variable);
-                    low.iff(&high)
-                })
-                .collect::<Vec<_>>();
-            let values = fixed_atoms.iter().map(|atom| (atom, 1)).collect::<Vec<_>>();
-            vec![Bool::pb_le(
-                &values,
-                i32::try_from(k).expect("the number of variables fits in i32"),
-            )]
-        };
+        let assumption = level_assumption(encoder, candidate_space, target_free_variables, k);
 
         loop {
             let Some(model) = solver.check_with_assumptions(&assumption)? else {
                 break;
             };
-            let decoded = encoder.decode_space(&candidate_space, &model);
-            let space = decoded
-                .iter()
-                .map(|(variable, value)| {
-                    value.map(|value| (*variable, value)).ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "The solver produced an empty candidate space (variable `{}`).",
-                            encoder.problem[*variable].name
-                        )
-                    })
-                })
-                .collect::<Result<BTreeMap<_, _>, _>>()?;
-
+            let space = decode_candidate_space(encoder, candidate_space, &model)?;
             results.push(space.clone());
 
             // If this blocker is identically `false` (e.g. the universal trap space), Z3
             // handles it and later checks are UNSAT; no special-case early stop is needed.
-            let blocker = mk_blocker(&encoder, &candidate_space, &space);
+            let blocker = mk_blocker(encoder, candidate_space, &space);
             solver.assert(&blocker)?;
         }
     }
@@ -307,6 +364,11 @@ fn mk_subspace(
 /// constants (for `*` values). If `X[v] = *`, no input can violate the condition, so there is no
 /// disjunct for `v`.
 ///
+/// Fresh witness constants are shared across variables by argument position: the per-variable
+/// violations form a disjunction, so `∃ w (∨_v violation_v(w))` is equivalent to
+/// `∨_v ∃ w violation_v(w)` and at most the highest indegree many constants are needed. Distinct
+/// argument positions of one variable still use distinct constants.
+///
 /// The result is a formula over the update functions of the wild-type (unperturbed) network;
 /// the fresh witness constants are existentially chosen by the surrounding solver query.
 pub(crate) fn mk_not_trap_space_formula(
@@ -314,6 +376,7 @@ pub(crate) fn mk_not_trap_space_formula(
     assignment: &BTreeMap<VariableId, SpaceValue>,
 ) -> Bool {
     let mut violations = Vec::new();
+    let mut witnesses: Vec<Bool> = Vec::new();
     for (variable, output_value) in assignment {
         // If the output is `*`, no input can violate the trap-space condition.
         let (required_low, required_high) = value_bounds(*output_value);
@@ -322,15 +385,22 @@ pub(crate) fn mk_not_trap_space_formula(
         }
         let required = required_low;
 
-        let args = encoder.problem[*variable]
-            .regulators_iter()
-            .map(|regulator| match assignment[&regulator] {
+        let mut args = Vec::new();
+        for (index, regulator) in encoder.problem[*variable].regulators_iter().enumerate() {
+            let arg = match assignment[&regulator] {
                 SpaceValue::Zero => Bool::from_bool(false),
                 SpaceValue::One => Bool::from_bool(true),
                 // For Boolean variables, any constant is inside the `*` interval.
-                SpaceValue::Any => Bool::fresh_const("__maximal_trap_space_witness"),
-            })
-            .collect::<Vec<_>>();
+                SpaceValue::Any => {
+                    // Witnesses are shared by argument position across variables (see above).
+                    while witnesses.len() <= index {
+                        witnesses.push(Bool::fresh_const("__maximal_trap_space_witness"));
+                    }
+                    witnesses[index].clone()
+                }
+            };
+            args.push(arg);
+        }
 
         let output = encoder
             .mk_update_function_call(
