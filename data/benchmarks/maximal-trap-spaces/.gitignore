@@ -1,3 +1,5 @@
 cases/
-results/
+results/*
+!results/full_2026-12-27/
+!results/concrete_old_main_2026-12-27/
 .cache/

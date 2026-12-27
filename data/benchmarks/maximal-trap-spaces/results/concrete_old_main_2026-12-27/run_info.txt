@@ -1,0 +1,8 @@
+command: ["/scratch/oldmain_target/release/bench_maximal_trap_spaces", "run", "--cases-dir", "/scratch/concrete_cases", "--out-dir", "/scratch/oldmain_concrete_results", "--timeout-s", "60", "--memory-mb", "3072", "--max-solutions", "100000", "--witness-expansion-cutoff", "5", "--parallel", "16"]
+cases: /scratch/concrete_cases/cases.tsv
+tasks: 680
+timeout_s: 60
+memory_mb: 3072
+max_solutions: 100000
+witness_expansion_cutoff: 5
+parallel: 16

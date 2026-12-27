@@ -7,3 +7,4 @@ __pycache__/
 # Unpacked instance directories: <experiment>/<suite>/ (keep experiment READMEs).
 */*/
 !*/README.md
+!maximal-trap-spaces/results/
