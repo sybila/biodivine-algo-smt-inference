@@ -330,6 +330,31 @@ impl FnSpec {
         }
     }
 
+    /// The whole specification as a quantifier-free formula, with the output given as an
+    /// expression of the arguments: the finite conjunction over every Boolean input `x` of
+    /// `x in in_box -> output(x) in out_interval`.
+    ///
+    /// For Boolean arguments and output, this is equivalent to [`Self::mk_quantified_with`], but
+    /// it avoids a quantifier over fresh inputs, whose free symbolic bounds Z3 cannot always
+    /// reason about (it may return `UNKNOWN` with `(incomplete quantifiers)`). The formula has
+    /// `2^arity` conjuncts (one when there are no arguments), so callers should keep the arity
+    /// small.
+    pub fn mk_expanded_with(&self, output: impl Fn(&[Bool]) -> Bool) -> Bool {
+        let arity = self.arity();
+        let count = 1usize
+            .checked_shl(u32::try_from(arity).expect("Function arity fits in u32."))
+            .expect("Function arity is too large for a finite Boolean expansion.");
+        let mut conjuncts = Vec::with_capacity(count);
+        for bits in 0..count {
+            let arguments = (0..arity)
+                .map(|index| Bool::from_bool((bits >> index) & 1 == 1))
+                .collect::<Vec<_>>();
+            let output = output(&arguments);
+            conjuncts.push(self.mk_condition(&arguments, &output));
+        }
+        Bool::and(&conjuncts)
+    }
+
     /// The `(low, high)` values of the argument bounds in `model` (with model completion).
     pub fn eval_arguments(&self, model: &Model) -> Vec<(bool, bool)> {
         self.args
@@ -594,6 +619,65 @@ mod tests {
         for cutoff in [32, 0] {
             assert!(zero.mk_consistency_assertions(&one, cutoff).is_empty());
         }
+    }
+
+    #[test]
+    fn expanded_spec_is_equivalent_to_the_quantified_spec() {
+        let f = mk_f(3);
+        let with_function = |arguments: &[Bool]| {
+            let arguments = arguments
+                .iter()
+                .map(|it| it as &dyn Ast)
+                .collect::<Vec<_>>();
+            f.apply(&arguments).as_bool().unwrap()
+        };
+
+        // Every combination of concrete interval bounds (including an empty interval).
+        let intervals = [(false, false), (true, true), (false, true), (true, false)];
+        for first in intervals {
+            for second in intervals {
+                for third in intervals {
+                    let spec = FnSpec::new(
+                        vec![
+                            (Bool::from_bool(first.0), Bool::from_bool(first.1)),
+                            (Bool::from_bool(second.0), Bool::from_bool(second.1)),
+                            (Bool::from_bool(third.0), Bool::from_bool(third.1)),
+                        ],
+                        (Bool::from_bool(false), Bool::from_bool(true)),
+                    );
+                    let expanded = spec.mk_expanded_with(with_function);
+                    let quantified = spec.mk_quantified(&f);
+                    assert!(
+                        !is_sat(&[expanded.iff(&quantified).not()]),
+                        "bounds {first:?} {second:?} {third:?}"
+                    );
+                }
+            }
+        }
+
+        // Symbolic bounds, as in a candidate trap space whose values the solver chooses.
+        let bound = |name: &str| Bool::new_const(name);
+        let [l0, h0, l1, h1, l2, h2, ol, oh] =
+            ["l0", "h0", "l1", "h1", "l2", "h2", "ol", "oh"].map(bound);
+        let non_empty = [
+            l0.implies(&h0),
+            l1.implies(&h1),
+            l2.implies(&h2),
+            ol.implies(&oh),
+        ];
+        let spec = FnSpec::new(
+            vec![
+                (l0.clone(), h0.clone()),
+                (l1.clone(), h1.clone()),
+                (l2.clone(), h2.clone()),
+            ],
+            (ol.clone(), oh.clone()),
+        );
+        let expanded = spec.mk_expanded_with(with_function);
+        let quantified = spec.mk_quantified(&f);
+        let mut query = non_empty.to_vec();
+        query.push(expanded.iff(&quantified).not());
+        assert!(!is_sat(&query));
     }
 
     #[test]

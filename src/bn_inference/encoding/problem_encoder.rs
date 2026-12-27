@@ -31,6 +31,11 @@ use std::rc::Rc;
 use z3::ast::{Bool, Int};
 use z3::{AstKind, SortKind};
 
+/// The largest arity for which the specification of a fully specified update function is
+/// expanded into a quantifier-free formula (`2^arity` conjuncts). Wider functions keep the
+/// quantified formula to avoid an exponential blow-up.
+const MAX_SPEC_EXPANSION_ARITY: usize = 16;
+
 impl Encoder for ProblemEncoder {
     fn problem(&self) -> &InferenceProblem {
         &self.problem
@@ -114,15 +119,18 @@ impl Encoder for ProblemEncoder {
                 specification: Some(spec),
                 formula: None,
             },
-            // TODO: Under the instantiated encodings, this quantified formula is asserted next to
+            // TODO: Under the instantiated encodings, this formula is asserted next to
             //       the instantiation lemmas of the monotonicity and trap-space extensions (which
             //       only see applications of uninterpreted functions). We should formally prove
-            //       that this combination is correct (this should hold because the quantified
-            //       formula has no function symbols, but the shared atoms may require some
-            //       reasoning).
-            UpdateFunctionDefinition::FullySpecified(_) => UpdateFunctionSpec {
-                specification: None,
-                formula: Some(spec.mk_quantified_with(|inputs| {
+            //       that this combination is correct (this should hold because the formula has no
+            //       function symbols, but the shared atoms may require some reasoning).
+            //
+            // The specification is expanded into a quantifier-free formula over the finitely many
+            // Boolean inputs. Keeping it quantified would leave free symbolic bounds (e.g. the
+            // candidate space of maximal trap space enumeration) under a quantifier, where Z3
+            // returns `UNKNOWN` with `(incomplete quantifiers)`.
+            UpdateFunctionDefinition::FullySpecified(_) => {
+                let output = |inputs: &[Bool]| {
                     let inputs = inputs
                         .iter()
                         .cloned()
@@ -132,8 +140,19 @@ impl Encoder for ProblemEncoder {
                         .as_bool()
                         .expect("Precondition violation: Specifications are Boolean only.")
                         .clone()
-                })),
-            },
+                };
+                // The expansion has `2^arity` conjuncts. For an unusually wide function, fall
+                // back to the quantified form rather than build an enormous formula.
+                let formula = if spec.arity() <= MAX_SPEC_EXPANSION_ARITY {
+                    spec.mk_expanded_with(output)
+                } else {
+                    spec.mk_quantified_with(output)
+                };
+                UpdateFunctionSpec {
+                    specification: None,
+                    formula: Some(formula),
+                }
+            }
         }
     }
 }
