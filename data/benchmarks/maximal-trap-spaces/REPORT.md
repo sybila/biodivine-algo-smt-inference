@@ -4,7 +4,7 @@ Generated from `results.csv` and `run_info.txt` by `bench_maximal_trap_spaces re
 
 ## Run configuration
 
-- Tasks: 1338 (ok 1193, timeout 140, memory limit 4, error 1)
+- Tasks: 1338 (ok 941, timeout 381, memory limit 4, error 12)
 - Per-case limits: timeout 60 s, memory 3072 MiB, max solutions 100000, witness expansion cutoff 5, parallel 16
 
 `ok` means the enumeration finished (possibly at the configured solution cap; see the `capped` column in the summary). `timeout` and `memory` were stopped by the per-case limits. `time per trap space` is wall time divided by the number of reported spaces and is blank/`-` when no spaces were reported.
@@ -13,101 +13,112 @@ Generated from `results.csv` and `run_info.txt` by `bench_maximal_trap_spaces re
 
 | Case | Encoding | Status | Vars | Spaces | Time (s) | Time/space (s) | Z3 checks | Mono lemmas | TS spec lemmas | Peak RSS (MB) |
 |------|----------|--------|-----:|-------:|---------:|---------------:|----------:|------------:|---------------:|--------------:|
-| synthetic_concrete_or_hub_2x3 | instantiated-eager | ok | 8 | 9 | 0.013 | 0.001493 | 16 | 0 | 0 | 37.586 |
-| synthetic_concrete_or_hub_2x3 | instantiated-lazy | ok | 8 | 9 | 0.013 | 0.001462 | 16 | 0 | 0 | 37.582 |
-| synthetic_concrete_or_hub_2x3 | quantified-individual | ok | 8 | 9 | 0.018 | 0.001994 | 16 | 0 | 0 | 37.426 |
-| synthetic_concrete_or_hub_2x3 | quantified-merge | ok | 8 | 9 | 0.018 | 0.002000 | 16 | 0 | 0 | 37.676 |
-| synthetic_concrete_or_hub_3x3 | instantiated-eager | ok | 12 | 27 | 0.024 | 0.000904 | 37 | 0 | 0 | 37.773 |
-| synthetic_concrete_or_hub_3x3 | instantiated-lazy | ok | 12 | 27 | 0.018 | 0.000660 | 37 | 0 | 0 | 37.910 |
-| synthetic_concrete_or_hub_3x3 | quantified-individual | ok | 12 | 27 | 0.023 | 0.000862 | 37 | 0 | 0 | 37.863 |
-| synthetic_concrete_or_hub_3x3 | quantified-merge | ok | 12 | 27 | 0.018 | 0.000680 | 37 | 0 | 0 | 37.820 |
-| synthetic_concrete_or_hub_3x4 | instantiated-eager | ok | 15 | 64 | 0.035 | 0.000542 | 77 | 0 | 0 | 38.004 |
-| synthetic_concrete_or_hub_3x4 | instantiated-lazy | ok | 15 | 64 | 0.035 | 0.000554 | 77 | 0 | 0 | 38.039 |
-| synthetic_concrete_or_hub_4x4 | instantiated-eager | ok | 20 | 256 | 0.101 | 0.000393 | 273 | 0 | 0 | 39.336 |
-| synthetic_concrete_or_hub_4x4 | instantiated-lazy | ok | 20 | 256 | 0.134 | 0.000524 | 273 | 0 | 0 | 38.680 |
-| synthetic_identity_levels_n30 | instantiated-eager | ok | 30 | 60 | 0.031 | 0.000525 | 90 | 0 | 0 | 36.520 |
-| synthetic_identity_levels_n30 | instantiated-lazy | ok | 30 | 60 | 0.040 | 0.000673 | 90 | 0 | 0 | 36.164 |
-| synthetic_identity_levels_n50 | instantiated-eager | ok | 50 | 100 | 0.079 | 0.000795 | 150 | 0 | 0 | 37.023 |
-| synthetic_identity_levels_n50 | instantiated-lazy | ok | 50 | 100 | 0.101 | 0.001011 | 150 | 0 | 0 | 36.730 |
-| synthetic_uninterpreted_or_hub_2x3 | instantiated-eager | ok | 8 | 49 | 0.030 | 0.000614 | 56 | 376 | 52 | 36.332 |
-| synthetic_uninterpreted_or_hub_2x3 | instantiated-lazy | ok | 8 | 49 | 0.030 | 0.000608 | 74 | 45 | 20 | 35.875 |
-| synthetic_uninterpreted_or_hub_2x3 | quantified-individual | ok | 8 | 49 | 0.036 | 0.000742 | 56 | 0 | 0 | 36.445 |
-| synthetic_uninterpreted_or_hub_2x3 | quantified-merge | ok | 8 | 49 | 0.077 | 0.001577 | 56 | 0 | 0 | 37.684 |
-| synthetic_uninterpreted_or_hub_2x6 | instantiated-eager | ok | 14 | 3969 | 9.794 | 0.002468 | 3982 | 11424 | 200 | 58.828 |
-| synthetic_uninterpreted_or_hub_2x6 | instantiated-lazy | ok | 14 | 3969 | 16.810 | 0.004235 | 4218 | 1239 | 138 | 55.230 |
-| synthetic_uninterpreted_or_hub_3x3 | instantiated-eager | ok | 12 | 343 | 0.149 | 0.000435 | 353 | 564 | 78 | 37.941 |
-| synthetic_uninterpreted_or_hub_3x3 | instantiated-lazy | ok | 12 | 343 | 0.244 | 0.000712 | 380 | 58 | 30 | 37.305 |
-| synthetic_uninterpreted_or_hub_3x4 | instantiated-eager | ok | 15 | 3375 | 5.718 | 0.001694 | 3388 | 1680 | 120 | 50.141 |
-| synthetic_uninterpreted_or_hub_3x4 | instantiated-lazy | ok | 15 | 3375 | 6.853 | 0.002030 | 3459 | 225 | 57 | 49.684 |
+| synthetic_concrete_or_hub_2x3 | instantiated-eager | ok | 8 | 9 | 0.014 | 0.001505 | 16 | 0 | 0 | 37.566 |
+| synthetic_concrete_or_hub_2x3 | instantiated-lazy | ok | 8 | 9 | 0.012 | 0.001385 | 16 | 0 | 0 | 37.730 |
+| synthetic_concrete_or_hub_2x3 | quantified-individual | ok | 8 | 9 | 0.017 | 0.001913 | 16 | 0 | 0 | 37.254 |
+| synthetic_concrete_or_hub_2x3 | quantified-merge | ok | 8 | 9 | 0.016 | 0.001803 | 16 | 0 | 0 | 37.488 |
+| synthetic_concrete_or_hub_3x3 | instantiated-eager | ok | 12 | 27 | 0.023 | 0.000837 | 37 | 0 | 0 | 37.711 |
+| synthetic_concrete_or_hub_3x3 | instantiated-lazy | ok | 12 | 27 | 0.023 | 0.000861 | 37 | 0 | 0 | 37.680 |
+| synthetic_concrete_or_hub_3x3 | quantified-individual | ok | 12 | 27 | 0.014 | 0.000535 | 37 | 0 | 0 | 37.883 |
+| synthetic_concrete_or_hub_3x3 | quantified-merge | ok | 12 | 27 | 0.026 | 0.000974 | 37 | 0 | 0 | 37.465 |
+| synthetic_concrete_or_hub_3x4 | instantiated-eager | ok | 15 | 64 | 0.026 | 0.000399 | 77 | 0 | 0 | 37.844 |
+| synthetic_concrete_or_hub_3x4 | instantiated-lazy | ok | 15 | 64 | 0.029 | 0.000454 | 77 | 0 | 0 | 37.754 |
+| synthetic_concrete_or_hub_4x4 | instantiated-eager | ok | 20 | 256 | 0.106 | 0.000416 | 273 | 0 | 0 | 38.980 |
+| synthetic_concrete_or_hub_4x4 | instantiated-lazy | ok | 20 | 256 | 0.100 | 0.000389 | 273 | 0 | 0 | 39.008 |
+| synthetic_identity_levels_n30 | instantiated-eager | ok | 30 | 60 | 0.031 | 0.000525 | 90 | 0 | 0 | 36.512 |
+| synthetic_identity_levels_n30 | instantiated-lazy | ok | 30 | 60 | 0.051 | 0.000849 | 90 | 0 | 0 | 36.102 |
+| synthetic_identity_levels_n50 | instantiated-eager | ok | 50 | 100 | 0.068 | 0.000680 | 150 | 0 | 0 | 36.852 |
+| synthetic_identity_levels_n50 | instantiated-lazy | ok | 50 | 100 | 0.076 | 0.000757 | 150 | 0 | 0 | 37.078 |
+| synthetic_uninterpreted_or_hub_2x3 | instantiated-eager | ok | 8 | 49 | 0.023 | 0.000476 | 56 | 376 | 52 | 36.168 |
+| synthetic_uninterpreted_or_hub_2x3 | instantiated-lazy | ok | 8 | 49 | 0.042 | 0.000849 | 74 | 45 | 20 | 36.105 |
+| synthetic_uninterpreted_or_hub_2x3 | quantified-individual | ok | 8 | 49 | 0.038 | 0.000779 | 56 | 0 | 0 | 36.770 |
+| synthetic_uninterpreted_or_hub_2x3 | quantified-merge | ok | 8 | 49 | 0.067 | 0.001371 | 56 | 0 | 0 | 37.480 |
+| synthetic_uninterpreted_or_hub_2x6 | instantiated-eager | ok | 14 | 3969 | 10.324 | 0.002601 | 3982 | 11424 | 200 | 58.457 |
+| synthetic_uninterpreted_or_hub_2x6 | instantiated-lazy | ok | 14 | 3969 | 18.845 | 0.004748 | 4218 | 1239 | 138 | 55.625 |
+| synthetic_uninterpreted_or_hub_3x3 | instantiated-eager | ok | 12 | 343 | 0.145 | 0.000423 | 353 | 564 | 78 | 37.508 |
+| synthetic_uninterpreted_or_hub_3x3 | instantiated-lazy | ok | 12 | 343 | 0.217 | 0.000633 | 380 | 58 | 30 | 37.266 |
+| synthetic_uninterpreted_or_hub_3x4 | instantiated-eager | ok | 15 | 3375 | 5.466 | 0.001620 | 3388 | 1680 | 120 | 50.238 |
+| synthetic_uninterpreted_or_hub_3x4 | instantiated-lazy | ok | 15 | 3375 | 6.581 | 0.001950 | 3459 | 225 | 57 | 49.711 |
 
 ## Concrete BBM models
 
 | Encoding | Tasks | ok | timeout | memory | error | capped | Mean time (s) | Median time (s) | Mean spaces | Mean time/space (s) | Mean mono lemmas | Mean TS spec lemmas | Max TS spec lemmas | Max RSS ok (MB) |
 |----------|------:|----:|--------:|-------:|------:|-------:|--------------:|----------------:|------------:|--------------------:|-----------------:|--------------------:|--------------------:|----------------:|
-| instantiated-eager | 328 | 282 | 43 | 2 | 1 | 0 | 4.395 | 0.749 | 23.4 | 0.231958 | 0.0 | 19.4 | 266 | 1253.7 |
-| instantiated-lazy | 328 | 281 | 45 | 2 | 0 | 0 | 4.891 | 0.864 | 22.2 | 0.426428 | 0.0 | 17.9 | 150 | 1253.4 |
+| instantiated-eager | 328 | 282 | 38 | 2 | 6 | 0 | 4.865 | 0.659 | 13.9 | 0.560955 | 0.0 | 0.0 | 0 | 2498.5 |
+| instantiated-lazy | 328 | 280 | 40 | 2 | 6 | 0 | 4.511 | 0.654 | 13.4 | 0.464659 | 0.0 | 0.0 | 0 | 2499.1 |
 
 ## Unknown-function BBM models (topology + fixed points)
 
 | Encoding | Tasks | ok | timeout | memory | error | capped | Mean time (s) | Median time (s) | Mean spaces | Mean time/space (s) | Mean mono lemmas | Mean TS spec lemmas | Max TS spec lemmas | Max RSS ok (MB) |
 |----------|------:|----:|--------:|-------:|------:|-------:|--------------:|----------------:|------------:|--------------------:|-----------------:|--------------------:|--------------------:|----------------:|
-| instantiated-eager | 328 | 302 | 26 | 0 | 0 | 0 | 0.813 | 0.061 | 48.7 | 0.004286 | 7545.2 | 1695.4 | 55416 | 2195.6 |
-| instantiated-lazy | 328 | 302 | 26 | 0 | 0 | 0 | 0.640 | 0.011 | 48.7 | 0.008998 | 56.7 | 21.7 | 787 | 247.1 |
+| instantiated-eager | 328 | 180 | 148 | 0 | 0 | 0 | 2.870 | 0.249 | 226.3 | 0.012183 | 12061.5 | 764.4 | 7214 | 327.4 |
+| instantiated-lazy | 328 | 173 | 155 | 0 | 0 | 0 | 3.256 | 0.441 | 194.1 | 0.024908 | 753.4 | 270.3 | 2472 | 114.5 |
 
 ## Non-timeout failures
 
 | Task | Group | Status | Error |
 |------|-------|--------|-------|
-| bbm_253_concrete__instantiated-eager | bbm-concrete | memory | memory limit exceeded (3237932 KiB > 3145728 KiB) |
-| bbm_253_concrete__instantiated-lazy | bbm-concrete | memory | memory limit exceeded (3232744 KiB > 3145728 KiB) |
+| bbm_243_concrete__instantiated-eager | bbm-concrete | error | Z3 returned UNKNOWN: (incomplete quantifiers) |
+| bbm_243_concrete__instantiated-lazy | bbm-concrete | error | Z3 returned UNKNOWN: (incomplete quantifiers) |
+| bbm_252_concrete__instantiated-eager | bbm-concrete | error | Z3 returned UNKNOWN: (incomplete quantifiers) |
+| bbm_252_concrete__instantiated-lazy | bbm-concrete | error | Z3 returned UNKNOWN: (incomplete quantifiers) |
+| bbm_253_concrete__instantiated-eager | bbm-concrete | memory | memory limit exceeded (3170004 KiB > 3145728 KiB) |
+| bbm_253_concrete__instantiated-lazy | bbm-concrete | memory | memory limit exceeded (3222056 KiB > 3145728 KiB) |
+| bbm_302_concrete__instantiated-eager | bbm-concrete | error | Z3 returned UNKNOWN: (incomplete quantifiers) |
+| bbm_302_concrete__instantiated-lazy | bbm-concrete | error | Z3 returned UNKNOWN: (incomplete quantifiers) |
+| bbm_303_concrete__instantiated-eager | bbm-concrete | error | Z3 returned UNKNOWN: (incomplete quantifiers) |
+| bbm_303_concrete__instantiated-lazy | bbm-concrete | error | Z3 returned UNKNOWN: (incomplete quantifiers) |
 | bbm_304_concrete__instantiated-eager | bbm-concrete | error | Z3 returned UNKNOWN: (incomplete quantifiers) |
-| bbm_322_concrete__instantiated-eager | bbm-concrete | memory | memory limit exceeded (3212028 KiB > 3145728 KiB) |
-| bbm_322_concrete__instantiated-lazy | bbm-concrete | memory | memory limit exceeded (3216448 KiB > 3145728 KiB) |
+| bbm_304_concrete__instantiated-lazy | bbm-concrete | error | Z3 returned UNKNOWN: (incomplete quantifiers) |
+| bbm_305_concrete__instantiated-eager | bbm-concrete | error | Z3 returned UNKNOWN: (incomplete quantifiers) |
+| bbm_305_concrete__instantiated-lazy | bbm-concrete | error | Z3 returned UNKNOWN: (incomplete quantifiers) |
+| bbm_322_concrete__instantiated-eager | bbm-concrete | memory | memory limit exceeded (3218024 KiB > 3145728 KiB) |
+| bbm_322_concrete__instantiated-lazy | bbm-concrete | memory | memory limit exceeded (3236308 KiB > 3145728 KiB) |
 
 ## Slowest successful cases (top 10)
 
 | Task | Encoding | Time (s) | Spaces | Time/space (s) | Z3 checks | Mono lemmas | TS spec lemmas | Peak RSS (MB) |
 |------|----------|---------:|-------:|---------------:|----------:|------------:|---------------:|--------------:|
-| bbm_240_concrete | instantiated-eager | 56.994 | 105 | 0.542805 | 354 | 0 | 104 | 157.539 |
-| bbm_222_concrete | instantiated-lazy | 55.350 | 87 | 0.636208 | 351 | 0 | 78 | 157.730 |
-| bbm_314_unknown | instantiated-lazy | 54.141 | 5479 | 0.009882 | 5813 | 0 | 678 | 75.641 |
-| bbm_210_concrete | instantiated-lazy | 54.023 | 1 | 54.022745 | 145 | 0 | 0 | 104.609 |
-| bbm_207_concrete | instantiated-lazy | 53.912 | 42 | 1.283608 | 171 | 0 | 36 | 278.211 |
-| bbm_269_concrete | instantiated-eager | 53.142 | 97 | 0.547856 | 300 | 0 | 94 | 266.902 |
-| bbm_181_unknown | instantiated-lazy | 52.810 | 2235 | 0.023629 | 3059 | 7305 | 787 | 72.340 |
-| bbm_269_concrete | instantiated-lazy | 50.674 | 97 | 0.522413 | 374 | 0 | 94 | 262.883 |
-| bbm_268_concrete | instantiated-lazy | 49.324 | 98 | 0.503307 | 376 | 0 | 94 | 263.852 |
-| bbm_268_concrete | instantiated-eager | 48.289 | 98 | 0.492742 | 301 | 0 | 94 | 154.523 |
+| bbm_300_unknown | instantiated-lazy | 59.751 | 2168 | 0.027561 | 3000 | 3381 | 718 | 104.152 |
+| bbm_132_concrete | instantiated-lazy | 59.043 | 44 | 1.341886 | 192 | 0 | 0 | 96.168 |
+| bbm_283_concrete | instantiated-eager | 57.076 | 23 | 2.481587 | 173 | 0 | 0 | 279.387 |
+| bbm_132_concrete | instantiated-eager | 55.056 | 44 | 1.251274 | 192 | 0 | 0 | 95.703 |
+| bbm_017_unknown | instantiated-eager | 54.976 | 1661 | 0.033098 | 1711 | 77386 | 1540 | 113.691 |
+| bbm_282_concrete | instantiated-eager | 54.326 | 53 | 1.025024 | 189 | 0 | 0 | 303.059 |
+| bbm_246_concrete | instantiated-eager | 53.353 | 20 | 2.667660 | 188 | 0 | 0 | 94.652 |
+| bbm_182_unknown | instantiated-eager | 52.639 | 1806 | 0.029147 | 1820 | 142480 | 1806 | 179.438 |
+| bbm_078_concrete | instantiated-lazy | 51.786 | 14 | 3.698972 | 178 | 0 | 0 | 149.055 |
+| bbm_210_concrete | instantiated-eager | 51.222 | 1 | 51.222249 | 145 | 0 | 0 | 105.055 |
 
 ## Highest time per trap space (successful, spaces > 0; top 10)
 
 | Task | Encoding | Time (s) | Spaces | Time/space (s) | Z3 checks | Mono lemmas | TS spec lemmas | Peak RSS (MB) |
 |------|----------|---------:|-------:|---------------:|----------:|------------:|---------------:|--------------:|
-| bbm_210_concrete | instantiated-lazy | 54.023 | 1 | 54.022745 | 145 | 0 | 0 | 104.609 |
-| bbm_204_concrete | instantiated-eager | 16.631 | 2 | 8.315478 | 79 | 0 | 2 | 89.965 |
-| bbm_145_concrete | instantiated-lazy | 8.435 | 2 | 4.217314 | 66 | 0 | 2 | 51.648 |
-| bbm_161_concrete | instantiated-eager | 14.141 | 4 | 3.535156 | 100 | 0 | 4 | 87.992 |
-| bbm_152_concrete | instantiated-lazy | 24.554 | 7 | 3.507754 | 66 | 0 | 6 | 608.398 |
-| bbm_151_concrete | instantiated-eager | 24.189 | 7 | 3.455544 | 140 | 0 | 6 | 169.145 |
-| bbm_152_concrete | instantiated-eager | 22.481 | 7 | 3.211627 | 60 | 0 | 6 | 607.453 |
-| bbm_204_concrete | instantiated-lazy | 6.354 | 2 | 3.176959 | 81 | 0 | 2 | 62.504 |
-| bbm_161_concrete | instantiated-lazy | 12.319 | 4 | 3.079636 | 104 | 0 | 4 | 87.156 |
-| bbm_075_concrete | instantiated-lazy | 5.292 | 2 | 2.645868 | 49 | 0 | 0 | 90.527 |
+| bbm_210_concrete | instantiated-eager | 51.222 | 1 | 51.222249 | 145 | 0 | 0 | 105.055 |
+| bbm_210_concrete | instantiated-lazy | 31.321 | 1 | 31.320852 | 145 | 0 | 0 | 104.609 |
+| bbm_204_concrete | instantiated-eager | 6.906 | 1 | 6.906301 | 78 | 0 | 0 | 63.277 |
+| bbm_161_concrete | instantiated-eager | 13.126 | 2 | 6.563206 | 98 | 0 | 0 | 59.512 |
+| bbm_196_concrete | instantiated-lazy | 35.748 | 7 | 5.106918 | 68 | 0 | 0 | 81.652 |
+| bbm_002_concrete | instantiated-eager | 51.106 | 11 | 4.645963 | 150 | 0 | 0 | 208.422 |
+| bbm_204_concrete | instantiated-lazy | 4.507 | 1 | 4.506922 | 78 | 0 | 0 | 63.711 |
+| bbm_161_concrete | instantiated-lazy | 8.577 | 2 | 4.288717 | 98 | 0 | 0 | 59.742 |
+| bbm_041_concrete | instantiated-eager | 45.056 | 11 | 4.096035 | 142 | 0 | 0 | 115.195 |
+| bbm_146_concrete | instantiated-lazy | 43.900 | 11 | 3.990877 | 61 | 0 | 0 | 2499.066 |
 
 ## Most reported trap spaces (successful; top 10)
 
 | Task | Encoding | Time (s) | Spaces | Time/space (s) | Z3 checks | Mono lemmas | TS spec lemmas | Peak RSS (MB) |
 |------|----------|---------:|-------:|---------------:|----------:|------------:|---------------:|--------------:|
-| bbm_314_unknown | instantiated-eager | 24.837 | 5479 | 0.004533 | 5489 | 0 | 1242 | 75.199 |
-| bbm_314_unknown | instantiated-lazy | 54.141 | 5479 | 0.009882 | 5813 | 0 | 678 | 75.641 |
-| synthetic_uninterpreted_or_hub_2x6 | instantiated-eager | 9.794 | 3969 | 0.002468 | 3982 | 11424 | 200 | 58.828 |
-| synthetic_uninterpreted_or_hub_2x6 | instantiated-lazy | 16.810 | 3969 | 0.004235 | 4218 | 1239 | 138 | 55.230 |
-| synthetic_uninterpreted_or_hub_3x4 | instantiated-eager | 5.718 | 3375 | 0.001694 | 3388 | 1680 | 120 | 50.141 |
-| synthetic_uninterpreted_or_hub_3x4 | instantiated-lazy | 6.853 | 3375 | 0.002030 | 3459 | 225 | 57 | 49.684 |
-| bbm_181_unknown | instantiated-eager | 24.051 | 2235 | 0.010761 | 2248 | 129484 | 1724 | 179.844 |
-| bbm_181_unknown | instantiated-lazy | 52.810 | 2235 | 0.023629 | 3059 | 7305 | 787 | 72.340 |
-| bbm_281_unknown | instantiated-eager | 2.554 | 1749 | 0.001460 | 1761 | 0 | 426 | 44.254 |
-| bbm_281_unknown | instantiated-lazy | 3.547 | 1749 | 0.002028 | 1892 | 0 | 302 | 44.355 |
+| bbm_314_unknown | instantiated-eager | 24.654 | 5479 | 0.004500 | 5489 | 0 | 1242 | 76.934 |
+| bbm_314_unknown | instantiated-lazy | 45.412 | 5479 | 0.008288 | 5815 | 0 | 678 | 77.262 |
+| synthetic_uninterpreted_or_hub_2x6 | instantiated-eager | 10.324 | 3969 | 0.002601 | 3982 | 11424 | 200 | 58.457 |
+| synthetic_uninterpreted_or_hub_2x6 | instantiated-lazy | 18.845 | 3969 | 0.004748 | 4218 | 1239 | 138 | 55.625 |
+| synthetic_uninterpreted_or_hub_3x4 | instantiated-eager | 5.466 | 3375 | 0.001620 | 3388 | 1680 | 120 | 50.238 |
+| synthetic_uninterpreted_or_hub_3x4 | instantiated-lazy | 6.581 | 3375 | 0.001950 | 3459 | 225 | 57 | 49.711 |
+| bbm_297_unknown | instantiated-eager | 18.525 | 2556 | 0.007248 | 2585 | 0 | 642 | 54.629 |
+| bbm_297_unknown | instantiated-lazy | 9.604 | 2556 | 0.003757 | 2743 | 0 | 464 | 54.836 |
+| bbm_181_unknown | instantiated-eager | 33.390 | 2235 | 0.014940 | 2248 | 129484 | 1724 | 180.086 |
+| bbm_300_unknown | instantiated-eager | 43.393 | 2168 | 0.020015 | 2279 | 46806 | 1808 | 142.281 |
 
 ## Short meta analysis
 

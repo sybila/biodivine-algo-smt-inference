@@ -11,10 +11,10 @@ Typical runtime after the release build: the quick profile finishes in a few sec
 about 1.3 s of solver wall time total). The full profile is bounded by the per-case timeouts; the
 recorded run used 60 s / 3 GiB limits, 16 workers and a 100000-space cap, covered the full BBM
 dataset with both eager and lazy encodings (328 concrete + 328 unknown-function cases + 10
-synthetic case definitions, 1338 task runs) and finished in about 13 minutes (1193 ok, 140
-timeout, 4 memory-limit, 1 error; the non-timeout failures are listed in `REPORT.md` and the
-`bbm_304` error is tracked in #23). The first BBM run also clones the BBM repository (several
-hundred MB).
+synthetic case definitions, 1338 task runs) and finished in about 28 minutes (941 ok, 381
+timeout, 4 memory-limit, 12 Z3 `UNKNOWN` errors; the non-timeout failures are listed in
+`REPORT.md` and the concrete-model `UNKNOWN` errors are tracked in #23). The first BBM run also
+clones the BBM repository (several hundred MB).
 
 ## Running
 
@@ -106,20 +106,23 @@ All synthetic cases are generated deterministically by the binary.
 The runner consumes the [Biodivine Boolean Models](https://github.com/sybila/biodivine-boolean-models)
 repository (lazily cloned into `.cache/` or passed with `--bbm-dir`).
 
-- **Concrete (`bbm-concrete`).** The model's `model.aeon` is used as-is (variables with a `$`
-  update function are fully specified; variables without one remain uninterpreted, typically free
-  source/input variables). The target is universal and `include_target = false`, so the result is
-  the set of maximal **proper** trap spaces of the model.
+- **Concrete (`bbm-concrete`).** The model's `model.aeon` is used with one normalization: any
+  variable without an explicit `$` update function (BBM's default "free input/source"
+  representation) is given the explicit constant function `$v: 0`, making the concrete benchmark a
+  single fully specified network instead of a family over free-input valuations. The target is
+  universal and `include_target = false`, so the result is the set of maximal **proper** trap
+  spaces of that model.
 - **Unknown functions with fixed points (`bbm-unknown-fixed-points`).** All `$` update-function
-  lines are removed, keeping the regulatory graph (including its monotonicity/essentiality
-  constraints). Up to five fixed points of the original concrete model are found with Z3 (free
-  input/source variables are left unconstrained) and appended as `state : fixed_point`
+  lines are removed (including the `$v: 0` lines added for the concrete model), keeping the
+  regulatory graph (including its monotonicity/essentiality constraints). Up to five fixed points
+  of the concrete (input-fixed) model are found with Z3 and appended as `state : fixed_point`
   annotations; the full profile does this for every BBM model, with a 5 s Z3 timeout per model and
   keeping whatever fixed points were found before the timeout. Models with no fixed points get a
   topology-only unknown-function variant (no fixed-point annotations). Enumeration then ranges
-  over all valid networks with that topology (and fixed points, when present). This stresses the
-  witness applications of `¬TrapSpace(X)` because every update function is now uninterpreted and
-  receives instantiated lemmas.
+  over all valid networks with that topology (and fixed points, when present). The concrete
+  network is always one of these valid networks, so its maximal trap spaces are contained in the
+  unknown-function result. This stresses the witness applications of `¬TrapSpace(X)` because every
+  update function is now uninterpreted and receives instantiated lemmas.
 
 `quick` takes the 8 smallest BBM models (concrete and unknown: eager + lazy; unknown variants for
 models with <= 10 variables). `full` takes the full BBM dataset: all parseable concrete models and

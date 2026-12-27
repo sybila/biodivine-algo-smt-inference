@@ -960,7 +960,8 @@ fn bbm_cases(profile: &str, out_dir: &Path, bbm_dir: &Path) -> Result<Vec<CaseSp
     for info in selected {
         let base = format!("bbm_{}", info.id);
         let concrete_file = format!("{base}_concrete.aeon");
-        fs::write(out_dir.join(&concrete_file), &info.model_text)?;
+        let concrete_text = concrete_model_text(info);
+        fs::write(out_dir.join(&concrete_file), concrete_text)?;
         let encodings = "instantiated-eager,instantiated-lazy";
         cases.push(CaseSpec {
             id: format!("{base}_concrete"),
@@ -970,7 +971,7 @@ fn bbm_cases(profile: &str, out_dir: &Path, bbm_dir: &Path) -> Result<Vec<CaseSp
             include_target: false,
             encodings: encodings.to_string(),
             description: format!(
-                "BBM {} {} ({} variables), concrete model; universal target excluded",
+                "BBM {} {} ({} variables), concrete model (uninterpreted free inputs fixed to 0); universal target excluded",
                 info.id, info.name, info.variables
             ),
         });
@@ -1032,6 +1033,27 @@ fn bbm_cases(profile: &str, out_dir: &Path, bbm_dir: &Path) -> Result<Vec<CaseSp
     Ok(cases)
 }
 
+/// Make a BBM model concrete by fixing every variable without a `$` update function (the
+/// default "free input/source" representation) to the constant `0`. Without this, a BBM
+/// `model.aeon` with free inputs describes a family of networks; fixing them makes the concrete
+/// benchmark a single network and ensures it is also a valid candidate in the unknown-function
+/// variant (so the unknown variant's union can include the concrete model's trap spaces).
+fn concrete_model_text(info: &BbmInfo) -> String {
+    let mut text = info.model_text.clone();
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    for variable in info.network.variables() {
+        if info.network.get_update_function(variable).is_none() {
+            text.push_str(&format!(
+                "${}: 0\n",
+                info.network.get_variable_name(variable)
+            ));
+        }
+    }
+    text
+}
+
 fn safe_variable_name(name: &str) -> bool {
     !name.is_empty()
         && name
@@ -1067,6 +1089,9 @@ fn find_fixed_points(network: &BooleanNetwork, limit: usize) -> Vec<Vec<bool>> {
                 return Vec::new();
             };
             solver.assert(atoms[variable].iff(&expression));
+        } else {
+            // Concrete models fix free input/source variables to constant `0`.
+            solver.assert(atoms[variable].not());
         }
     }
 
