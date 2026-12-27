@@ -1,6 +1,7 @@
 use anyhow::bail;
 use z3::SortKind;
 
+mod boolean_box;
 mod decode;
 mod extract;
 mod fold;
@@ -9,6 +10,9 @@ mod model_eval;
 mod rewrite;
 mod typed_ast;
 
+pub use boolean_box::{
+    BooleanBoxExtremes, boolean_box_extremes, is_monotone_argument, non_monotone_arity,
+};
 pub use decode::decode_function;
 pub use extract::{
     FunctionApplications, collect_function_applications, extract_function_applications,

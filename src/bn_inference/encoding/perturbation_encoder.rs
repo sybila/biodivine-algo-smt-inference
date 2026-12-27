@@ -4,9 +4,11 @@ use crate::bn_inference::{
     UpdateFunctionDefinition,
 };
 use crate::smt_solver::FnSpec;
+use crate::smt_solver::Monotonicity;
 use crate::smt_solver::utils::{TypedAst, fold_and, fold_not, fold_or};
 use biodivine_lib_param_bn::VariableId;
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use z3::ast::Bool;
 
 impl Encoder for PerturbationEncoder<'_> {
@@ -38,6 +40,13 @@ impl Encoder for PerturbationEncoder<'_> {
         };
         let wild_type = || self.wild_type.mk_update_function_call(variable, &args);
         self.apply(element, entry, wild_type)
+    }
+
+    fn update_function_monotone_arguments(
+        &self,
+        variable: VariableId,
+    ) -> Option<&BTreeMap<usize, Monotonicity>> {
+        self.wild_type.update_function_monotone_arguments(variable)
     }
 
     /// Transforms the specification `spec` of the update function of `variable`:

@@ -2,4 +2,6 @@ cases/
 results/*
 !results/2026-12-27_fb6782b/
 !results/2026-12-27_e688fb7/
+!results/2026-12-27_410814c/
+!results/2026-12-27_2e115d7/
 .cache/

@@ -1,0 +1,9 @@
+group,encoding,count,ok,timeout,memory,error,capped,finished_time_mean_s,finished_time_median_s,time_per_space_mean_s,time_per_space_median_s,spaces_mean,spaces_median,peak_rss_max_mb,monotonicity_lemmas_mean,trap_space_specification_lemmas_mean,witness_applications_mean
+bbm-concrete,instantiated-eager,340,320,6,14,0,0,1.225,0.074,0.059892,0.010724,18.5,9.0,3176.1,0.0,0.0,55.5
+bbm-concrete,instantiated-lazy,340,319,7,14,0,0,1.032,0.078,0.053258,0.010980,18.4,9.0,3179.2,0.0,0.0,55.6
+bbm-unknown-fixed-points,instantiated-eager,340,187,153,0,0,0,2.866,0.266,0.013306,0.006022,241.2,36.0,3012.9,11497.8,763.8,6367.9
+bbm-unknown-fixed-points,instantiated-lazy,340,180,160,0,0,0,2.983,0.466,0.025363,0.012358,211.2,31.5,1175.8,721.8,275.6,4841.4
+synthetic,instantiated-eager,10,10,0,0,0,0,1.682,0.065,0.001082,0.000697,825.2,82.0,59.8,1404.4,45.0,18123.8
+synthetic,instantiated-lazy,10,10,0,0,0,0,2.697,0.063,0.001340,0.000780,825.2,82.0,56.4,156.7,24.5,18123.8
+synthetic,quantified-individual,3,3,0,0,0,0,0.030,0.024,0.001098,0.001116,28.3,27.0,38.9,0.0,0.0,210.7
+synthetic,quantified-merge,3,3,0,0,0,0,0.037,0.021,0.001416,0.001488,28.3,27.0,38.9,0.0,0.0,210.7

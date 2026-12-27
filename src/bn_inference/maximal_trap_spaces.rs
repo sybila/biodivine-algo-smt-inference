@@ -88,6 +88,7 @@ use crate::bn_inference::{
     PerturbationValue, ProblemEncoder, SpaceValue,
 };
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
+use crate::smt_solver::utils::{boolean_box_extremes, is_monotone_argument};
 use crate::smt_solver::{SoftConstraintStrategy, Solver};
 use anyhow::bail;
 use biodivine_lib_param_bn::VariableId;
@@ -107,10 +108,11 @@ pub struct MaximalTrapSpacesOptions {
     pub propagate_observations: bool,
     /// Forwarded to [`ProblemEncoder::prepare`]: simplify Boolean universal quantifiers.
     pub optimize_boolean_quantifiers: bool,
-    /// Forwarded to [`ProblemEncoder::prepare`]: the largest arity of a fully specified update
-    /// function whose specification is expanded into a quantifier-free formula. Wider functions
-    /// keep a quantified specification, which Z3 may fail to decide when the space bounds are
-    /// symbolic.
+    /// Forwarded to [`ProblemEncoder::prepare`]: the largest number of non-monotone arguments
+    /// of a fully specified update function whose specification is expanded into a
+    /// quantifier-free formula. With no declared monotone arguments this is its arity. Functions
+    /// with more non-monotone arguments keep a quantified specification, which Z3 may fail to
+    /// decide when the space bounds are symbolic.
     pub max_spec_expansion_arity: usize,
     /// Whether the target space itself is a candidate. If `false`, enumeration starts at level
     /// `k = 1` and `T` must be a proper subspace of the target, so maximality is assessed among
@@ -123,8 +125,9 @@ pub struct MaximalTrapSpacesOptions {
     /// (the default) uses the wild-type network. The perturbation must be declared in the
     /// inference problem and consist only of `must` entries with fixed constant values.
     pub perturbation: Option<String>,
-    /// Maximum number of `*` regulators for which `¬TrapSpace(X)` enumerates the box's input
-    /// points concretely instead of introducing a fresh witness constant. Larger boxes keep the
+    /// Maximum number of non-monotonic `*` regulators for which `¬TrapSpace(X)` enumerates the
+    /// box's input points concretely instead of introducing a fresh witness constant. Monotonic
+    /// regulators take only their worst-case extreme value. Larger expanded boxes keep the
     /// compact fresh-witness encoding. The default is 5 (`2^5 = 32` points per function).
     pub witness_expansion_cutoff: usize,
 }
@@ -581,8 +584,8 @@ fn mk_subspace(
     Bool::and(&terms)
 }
 
-/// Default maximum number of `*` regulators for which `¬TrapSpace(X)` enumerates the box's input
-/// points concretely (`2^k` applications) instead of using a fresh witness constant.
+/// Default maximum number of non-monotonic `*` regulators for which `¬TrapSpace(X)` expands the
+/// box to extreme points (`2^k` applications) instead of using a fresh witness constant.
 const DEFAULT_WITNESS_EXPANSION_CUTOFF: usize = 5;
 
 /// The Boolean formula `¬TrapSpace(X)` for a concrete Boolean space assignment `X` of the
@@ -600,13 +603,15 @@ const DEFAULT_WITNESS_EXPANSION_CUTOFF: usize = 5;
 /// `∨_v ∃ w violation_v(w)` and at most the highest indegree many constants are needed. Distinct
 /// argument positions of one variable still use distinct constants.
 ///
-/// For an uninterpreted update function whose box has at most the configured
-/// [`MaximalTrapSpacesOptions::witness_expansion_cutoff`] `*` regulators (default 5), the
-/// violating input is enumerated concretely (`2^k` applications of the function to constants)
-/// instead of being represented by a fresh witness constant. This keeps the formula exact while
-/// reusing the same function applications across blockers, so the instantiated monotonicity and
-/// trap-space extensions do not keep generating lemmas for fresh witness points. Larger boxes keep
-/// the compact fresh-witness encoding (`2^k` would be too large).
+/// For a variable whose box has at most the configured
+/// [`MaximalTrapSpacesOptions::witness_expansion_cutoff`] non-monotonic `*` regulators (default 5),
+/// the violating input is enumerated concretely instead of being represented by a fresh witness
+/// constant. The concrete points are the worst-case extreme point of the monotone regulators
+/// (maximum for required `0`, minimum for required `1`) combined with every value of the
+/// non-monotonic `*` regulators. This keeps the formula exact while reusing the same function
+/// applications across blockers, so the instantiated monotonicity and trap-space extensions do
+/// not keep generating lemmas for fresh witness points. Larger boxes keep the compact
+/// fresh-witness encoding (`2^k` would be too large).
 ///
 /// The result is a formula over the update functions of the network encoded by `encoder` (the
 /// wild-type encoder, or the [`crate::bn_inference::PerturbationEncoder`] of a concrete fixed
@@ -621,8 +626,44 @@ pub(crate) fn mk_not_trap_space_formula(
     mk_not_trap_space_formula_with_cutoff(encoder, assignment, DEFAULT_WITNESS_EXPANSION_CUTOFF)
 }
 
-/// [`mk_not_trap_space_formula`] with an explicit witness-expansion cutoff (used by tests to
-/// exercise both the expanded and the fresh-witness paths).
+/// Number of non-monotonic `*` regulators for which `¬TrapSpace(X)` expands the box to extreme
+/// points, or `None` when the compact fresh-witness encoding should be used instead.
+///
+/// For an uninterpreted function this is the old concrete-expansion path, now counting only the
+/// non-monotonic `*` regulators (monotone ones take their worst-case extreme value). For a fully
+/// specified function it requires at least one declared monotone argument, since otherwise one
+/// fresh witness expression is cheaper than enumerating the box.
+fn extreme_expansion_non_monotone_count(
+    encoder: &dyn Encoder,
+    variable: VariableId,
+    regulators: &[VariableId],
+    assignment: &BTreeMap<VariableId, SpaceValue>,
+    expansion_cutoff: usize,
+) -> Option<usize> {
+    let is_uninterpreted = encoder.problem()[variable].update_expression().is_none();
+    let empty = BTreeMap::new();
+    let monotone_arguments = encoder
+        .update_function_monotone_arguments(variable)
+        .unwrap_or(&empty);
+    if !is_uninterpreted && monotone_arguments.is_empty() {
+        return None;
+    }
+    let count = regulators
+        .iter()
+        .enumerate()
+        .filter(|(index, regulator)| {
+            assignment[regulator] == SpaceValue::Any
+                && !is_monotone_argument(monotone_arguments, *index)
+        })
+        .count();
+    (count <= expansion_cutoff).then_some(count)
+}
+
+/// [`mk_not_trap_space_formula`] with an explicit cutoff on the number of non-monotonic `*`
+/// regulators for which the box is expanded to extreme points instead of using fresh witness
+/// constants. With declared monotone regulators, a cutoff of `0` still expands boxes whose `*`
+/// regulators are all monotone (or fixed). Used by tests to exercise both expansion paths; on
+/// networks without declared monotonicity a cutoff of `0` selects the fresh-witness path.
 pub(crate) fn mk_not_trap_space_formula_with_cutoff(
     encoder: &dyn Encoder,
     assignment: &BTreeMap<VariableId, SpaceValue>,
@@ -640,32 +681,41 @@ pub(crate) fn mk_not_trap_space_formula_with_cutoff(
         let regulators = encoder.problem()[*variable]
             .regulators_iter()
             .collect::<Vec<_>>();
-        let is_uninterpreted = encoder.problem()[*variable].update_expression().is_none();
-        let any_regulators = regulators
-            .iter()
-            .filter(|regulator| assignment[regulator] == SpaceValue::Any)
-            .count();
 
-        if is_uninterpreted && any_regulators <= expansion_cutoff {
-            // Enumerate the concrete input points of the box. Applications are then reused
-            // between blockers, instead of creating fresh witness constants every time.
-            let mut inputs = vec![Vec::<Bool>::new()];
-            for regulator in &regulators {
-                let choices: Vec<Bool> = match assignment[regulator] {
-                    SpaceValue::Zero => vec![Bool::from_bool(false)],
-                    SpaceValue::One => vec![Bool::from_bool(true)],
-                    SpaceValue::Any => vec![Bool::from_bool(false), Bool::from_bool(true)],
-                };
-                let mut expanded = Vec::with_capacity(inputs.len() * choices.len());
-                for input in &inputs {
-                    for choice in &choices {
-                        let mut next = input.clone();
-                        next.push(choice.clone());
-                        expanded.push(next);
+        if extreme_expansion_non_monotone_count(
+            encoder,
+            *variable,
+            &regulators,
+            assignment,
+            expansion_cutoff,
+        )
+        .is_some()
+        {
+            // Expand the box to the extreme input points that can violate the required output.
+            // With monotonicity, a violating input exists iff the worst-case extreme point
+            // violates: the maximum point for required `0`, the minimum point for required `1`.
+            // Non-monotonic `*` regulators are enumerated over both values. These applications
+            // are reused between blockers, instead of creating fresh witness constants.
+            let bounds = regulators
+                .iter()
+                .map(|regulator| {
+                    let (low, high) = value_bounds(assignment[regulator]);
+                    (Bool::from_bool(low), Bool::from_bool(high))
+                })
+                .collect::<Vec<_>>();
+            let empty = BTreeMap::new();
+            let monotone_arguments = encoder
+                .update_function_monotone_arguments(*variable)
+                .unwrap_or(&empty);
+            let inputs = boolean_box_extremes(&bounds, monotone_arguments)
+                .into_iter()
+                .map(|extremes| {
+                    if required {
+                        extremes.minimum
+                    } else {
+                        extremes.maximum
                     }
-                }
-                inputs = expanded;
-            }
+                });
             for args in inputs {
                 let output = encoder
                     .mk_update_function_call(
@@ -740,13 +790,14 @@ fn witness_stats(
         let regulators = encoder.problem()[*variable]
             .regulators_iter()
             .collect::<Vec<_>>();
-        let is_uninterpreted = encoder.problem()[*variable].update_expression().is_none();
-        let any_regulators = regulators
-            .iter()
-            .filter(|regulator| assignment[regulator] == SpaceValue::Any)
-            .count();
-        if is_uninterpreted && any_regulators <= expansion_cutoff {
-            witness_applications += 1usize << any_regulators;
+        if let Some(non_monotone_any) = extreme_expansion_non_monotone_count(
+            encoder,
+            *variable,
+            &regulators,
+            assignment,
+            expansion_cutoff,
+        ) {
+            witness_applications += 1usize << non_monotone_any;
             continue;
         }
         witness_applications += 1;

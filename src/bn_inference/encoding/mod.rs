@@ -1,6 +1,6 @@
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::{InferenceProblem, PerturbationEntry, PerturbedElement};
-use crate::smt_solver::utils::TypedAst;
+use crate::smt_solver::utils::{Monotonicity, TypedAst};
 use crate::smt_solver::{DynSolverExtension, FnSpec, FunctionDataRegistry};
 use biodivine_lib_param_bn::VariableId;
 use std::collections::BTreeMap;
@@ -25,11 +25,13 @@ mod sidecar;
 
 pub(crate) use sidecar::SidecarQuery;
 
-/// The default largest arity of a fully specified update function for which its subspace
-/// specification is expanded into a quantifier-free formula (`2^arity` conjuncts, see
-/// [`crate::smt_solver::FnSpec::mk_expanded_with`]). Wider functions keep a quantified
-/// specification, which Z3 may
-/// fail to decide (`UNKNOWN`) when the space bounds are symbolic.
+/// The default largest number of non-monotone arguments of a fully specified update function
+/// for which its subspace specification is expanded into a quantifier-free formula (`2^k`
+/// extreme-point inputs for `k` non-monotone arguments; monotone arguments only need their
+/// extreme points, see [`crate::smt_solver::FnSpec::mk_expanded_monotone_with`]). With no
+/// declared monotone arguments this equals the function's arity. Functions with more
+/// non-monotone arguments keep a quantified specification, which Z3 may fail to decide
+/// (`UNKNOWN`) when the space bounds are symbolic.
 pub const DEFAULT_MAX_SPEC_EXPANSION_ARITY: usize = 16;
 
 /// Encoding methods constraints use while building assertions.
@@ -56,6 +58,21 @@ pub trait Encoder {
     /// for example, an application of the uninterpreted function or the inlined update
     /// expression, possibly with perturbed arguments or a replaced output (see the implementors).
     fn mk_update_function_call(&self, variable: VariableId, args: &[TypedAst]) -> TypedAst;
+
+    /// The declared monotone arguments of the update function of `variable`, by argument index.
+    ///
+    /// For a prepared [`ProblemEncoder`], an uninterpreted function returns `Some` (possibly
+    /// empty) from [`crate::smt_solver::FunctionData::monotone_arguments`], and a fully specified function returns
+    /// `Some` only when it has declared `RegulatorIsMonotone` constraints (verified by the
+    /// sidecar queries). `None` when no information is available. Monotonicity is preserved by
+    /// perturbations (fixing an argument or replacing the output with a constant keeps the
+    /// function monotone).
+    fn update_function_monotone_arguments(
+        &self,
+        _variable: VariableId,
+    ) -> Option<&BTreeMap<usize, Monotonicity>> {
+        None
+    }
 
     /// How the specification `spec` of the update function of `variable` applies in this
     /// encoding (the counterpart of [`Self::mk_update_function_call`]): a specification for a
@@ -139,9 +156,14 @@ pub struct ProblemEncoder {
     /// These must exist before the `Solver` so their domains can be declared, and they must outlive
     /// every short-lived [`PerturbationEncoder`] that references them.
     perturbation_symbols: BTreeMap<String, BTreeMap<PerturbedElement, PerturbationSymbol>>,
-    /// Largest arity of a fully specified update function whose specification is expanded into a
-    /// quantifier-free formula instead of a quantified one.
+    /// Largest number of non-monotone arguments of a fully specified update function whose
+    /// specification is expanded into a quantifier-free formula instead of a quantified one.
     max_spec_expansion_arity: usize,
+    /// Monotone arguments of fully specified update functions, as declared by
+    /// `RegulatorIsMonotone` constraints and verified by the sidecar checks. Uninterpreted
+    /// functions use [`FunctionData::monotone_arguments`] instead. Complete after
+    /// [`Self::prepare`].
+    fully_specified_monotone_arguments: BTreeMap<VariableId, BTreeMap<usize, Monotonicity>>,
 }
 
 /// SMT constants of one element (variable or regulation) listed under a perturbation.

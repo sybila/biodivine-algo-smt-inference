@@ -105,10 +105,11 @@ struct Arguments {
     #[clap(long, default_value_t = DEFAULT_CNF_EXPANSION_CUTOFF)]
     cnf_expansion_cutoff: u64,
 
-    /// The largest arity of a fully specified update function whose trap-space or cube
-    /// specification is expanded into a quantifier-free formula (`2^arity` conjuncts). Wider
-    /// functions keep a quantified specification, which Z3 may fail to decide when the space
-    /// bounds are symbolic.
+    /// The largest number of non-monotone arguments of a fully specified update function whose
+    /// trap-space or cube specification is expanded into a quantifier-free formula (`2^k`
+    /// extreme-point inputs for `k` non-monotone arguments). With no declared monotone arguments
+    /// this is its arity. Functions with more non-monotone arguments keep a quantified
+    /// specification, which Z3 may fail to decide when the space bounds are symbolic.
     #[clap(long, default_value_t = DEFAULT_MAX_SPEC_EXPANSION_ARITY)]
     max_spec_expansion_arity: usize,
 
