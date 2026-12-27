@@ -624,6 +624,7 @@ fn check_not_trap_formula(
         true,
         crate::smt_solver::extensions::monotonicity::MonotonicityEncoding::InstantiatedEager,
         true,
+        crate::bn_inference::DEFAULT_MAX_SPEC_EXPANSION_ARITY,
     )?;
     for variable in &variables {
         let is_fully_specified = encoder

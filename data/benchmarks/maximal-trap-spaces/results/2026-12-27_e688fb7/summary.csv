@@ -1,0 +1,3 @@
+group,encoding,count,ok,timeout,memory,error,capped,finished_time_mean_s,finished_time_median_s,time_per_space_mean_s,time_per_space_median_s,spaces_mean,spaces_median,peak_rss_max_mb,monotonicity_lemmas_mean,trap_space_specification_lemmas_mean,witness_applications_mean
+bbm-concrete,instantiated-eager,340,289,44,2,5,0,4.395,0.598,0.455876,0.097676,13.7,7.0,3145.1,0.0,0.0,48.0
+bbm-concrete,instantiated-lazy,340,287,45,2,6,0,4.362,0.563,0.320297,0.095977,13.9,7.0,3181.4,0.0,0.0,47.9

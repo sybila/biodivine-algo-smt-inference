@@ -1,12 +1,16 @@
 use crate::bn_inference::InferenceProblem;
 use crate::bn_inference::ProblemEncoder;
-use crate::bn_inference::constraints::{StateIsFixedPoint, ValueComparison};
+use crate::bn_inference::constraints::{StateIsFixedPoint, ValueComparison, space_bounds};
 use crate::bn_inference::integration_tests::{
     assert_sidecars_block_solver, for_each_monotonicity_encoding, prepare_solver_for_exact,
+    problem_from_aeon,
 };
+use crate::bn_inference::{DEFAULT_MAX_SPEC_EXPANSION_ARITY, Encoder};
+use crate::smt_solver::FnSpec;
 use crate::smt_solver::SoftConstraintStrategy;
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use biodivine_lib_param_bn::{BooleanNetwork, FnUpdate, RegulatoryGraph};
+use z3::ast::Ast;
 
 #[test]
 fn fully_specified_positive() {
@@ -105,7 +109,14 @@ fn fully_specified_breaks_monotonicity() {
 
     for_each_monotonicity_encoding(|encoding| {
         let problem = InferenceProblem::from_partially_specified_network(&psbn).unwrap();
-        let encoder = ProblemEncoder::prepare(problem, true, encoding, true).unwrap();
+        let encoder = ProblemEncoder::prepare(
+            problem,
+            true,
+            encoding,
+            true,
+            DEFAULT_MAX_SPEC_EXPANSION_ARITY,
+        )
+        .unwrap();
         assert_sidecars_block_solver(encoder)?;
         Ok(())
     })
@@ -127,7 +138,14 @@ fn fully_specified_breaks_essentiality() {
 
     for_each_monotonicity_encoding(|encoding| {
         let problem = InferenceProblem::from_partially_specified_network(&psbn).unwrap();
-        let encoder = ProblemEncoder::prepare(problem, true, encoding, true).unwrap();
+        let encoder = ProblemEncoder::prepare(
+            problem,
+            true,
+            encoding,
+            true,
+            DEFAULT_MAX_SPEC_EXPANSION_ARITY,
+        )
+        .unwrap();
         assert_sidecars_block_solver(encoder)?;
         Ok(())
     })
@@ -146,9 +164,14 @@ fn into_solver_requires_sidecar_check() {
     .unwrap();
 
     let problem = InferenceProblem::from_partially_specified_network(&psbn).unwrap();
-    let mut encoder =
-        ProblemEncoder::prepare(problem, true, MonotonicityEncoding::InstantiatedEager, true)
-            .unwrap();
+    let mut encoder = ProblemEncoder::prepare(
+        problem,
+        true,
+        MonotonicityEncoding::InstantiatedEager,
+        true,
+        DEFAULT_MAX_SPEC_EXPANSION_ARITY,
+    )
+    .unwrap();
     let Err(err) = encoder.into_solver(SoftConstraintStrategy::HARD, None) else {
         panic!("into_solver must reject a skipped sidecar check");
     };
@@ -178,4 +201,68 @@ fn int_domain_encoding_basic() {
         Ok(())
     })
     .unwrap();
+}
+
+#[test]
+fn fully_specified_trap_space_spec_is_not_quantified() -> Result<(), anyhow::Error> {
+    // A fully specified update function in a trap-space constraint used to be encoded as a
+    // quantified formula with the (possibly symbolic) space bounds as free variables. Z3 then
+    // returned `UNKNOWN` with `(incomplete quantifiers)` on larger models (issue #23). The
+    // specification is now expanded over the finitely many Boolean inputs instead.
+    let aeon = r#"
+        a -? b
+        $b: a
+        #! space : declare : ts
+        #! comparison : equal : `#ts/a` : `*` :
+        #! comparison : equal : `#ts/b` : `*` :
+        #! space : trap_space : ts :
+    "#;
+    let spec_of = |encoder: &ProblemEncoder| {
+        let a = encoder.problem().find_variable("a").unwrap();
+        let b = encoder.problem().find_variable("b").unwrap();
+        let spec = FnSpec::new(
+            vec![space_bounds(encoder, "ts", a)],
+            space_bounds(encoder, "ts", b),
+        );
+        (b, spec)
+    };
+
+    let problem = problem_from_aeon(aeon)?;
+    let encoder = ProblemEncoder::prepare(
+        problem,
+        true,
+        MonotonicityEncoding::InstantiatedEager,
+        true,
+        DEFAULT_MAX_SPEC_EXPANSION_ARITY,
+    )?;
+    let (b, spec) = spec_of(&encoder);
+    let encoded = encoder.encode_update_function_spec(b, spec);
+    let formula = encoded
+        .formula
+        .expect("a fully specified function is a formula");
+    assert!(
+        !formula.to_string().contains("forall"),
+        "unexpected quantified specification: {formula}"
+    );
+    assert_ne!(formula.kind(), z3::AstKind::Quantifier);
+
+    // The expansion cutoff is configurable; lowering it keeps the quantified form.
+    let problem = problem_from_aeon(aeon)?;
+    let encoder = ProblemEncoder::prepare(
+        problem,
+        true,
+        MonotonicityEncoding::InstantiatedEager,
+        true,
+        0,
+    )?;
+    let (b, spec) = spec_of(&encoder);
+    let encoded = encoder.encode_update_function_spec(b, spec);
+    let formula = encoded
+        .formula
+        .expect("a fully specified function is a formula");
+    assert!(
+        formula.to_string().contains("forall"),
+        "expected a quantified specification with cutoff 0: {formula}"
+    );
+    Ok(())
 }

@@ -25,6 +25,13 @@ mod sidecar;
 
 pub(crate) use sidecar::SidecarQuery;
 
+/// The default largest arity of a fully specified update function for which its subspace
+/// specification is expanded into a quantifier-free formula (`2^arity` conjuncts, see
+/// [`crate::smt_solver::FnSpec::mk_expanded_with`]). Wider functions keep a quantified
+/// specification, which Z3 may
+/// fail to decide (`UNKNOWN`) when the space bounds are symbolic.
+pub const DEFAULT_MAX_SPEC_EXPANSION_ARITY: usize = 16;
+
 /// Encoding methods constraints use while building assertions.
 ///
 /// [`ProblemEncoder`] implements the unperturbed ("wild type") encoding. A proxy implementor
@@ -132,6 +139,9 @@ pub struct ProblemEncoder {
     /// These must exist before the `Solver` so their domains can be declared, and they must outlive
     /// every short-lived [`PerturbationEncoder`] that references them.
     perturbation_symbols: BTreeMap<String, BTreeMap<PerturbedElement, PerturbationSymbol>>,
+    /// Largest arity of a fully specified update function whose specification is expanded into a
+    /// quantifier-free formula instead of a quantified one.
+    max_spec_expansion_arity: usize,
 }
 
 /// SMT constants of one element (variable or regulation) listed under a perturbation.

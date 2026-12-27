@@ -350,7 +350,13 @@ fn bindings_propagate_bound_values() -> Result<(), anyhow::Error> {
         }
 
         let encoding = MonotonicityEncoding::InstantiatedEager;
-        let encoder = ProblemEncoder::prepare(problem, propagate, encoding, true)?;
+        let encoder = ProblemEncoder::prepare(
+            problem,
+            propagate,
+            encoding,
+            true,
+            crate::bn_inference::DEFAULT_MAX_SPEC_EXPANSION_ARITY,
+        )?;
 
         let bounds = |var| {
             let low = encoder.state_atom("ts__low", var).clone();
@@ -636,6 +642,15 @@ fn invalid_inputs_are_rejected() -> Result<(), anyhow::Error> {
     problem.declare_variable("x", (0, 2));
     problem.declare_space("ts")?;
     let encoding = MonotonicityEncoding::InstantiatedEager;
-    assert!(ProblemEncoder::prepare(problem, true, encoding, true).is_err());
+    assert!(
+        ProblemEncoder::prepare(
+            problem,
+            true,
+            encoding,
+            true,
+            crate::bn_inference::DEFAULT_MAX_SPEC_EXPANSION_ARITY
+        )
+        .is_err()
+    );
     Ok(())
 }

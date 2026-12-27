@@ -10,6 +10,7 @@ pub use space::{Space, SpaceValue};
 mod legacy_annotations;
 
 pub(crate) mod encoding;
+pub use encoding::DEFAULT_MAX_SPEC_EXPANSION_ARITY;
 pub use encoding::Encoder;
 pub use encoding::FreshStatesEncoder;
 pub use encoding::PerturbationEncoder;

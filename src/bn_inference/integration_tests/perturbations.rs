@@ -92,6 +92,7 @@ fn prepare_from_aeon(model: &str) -> Result<ProblemEncoder, anyhow::Error> {
         true,
         MonotonicityEncoding::InstantiatedEager,
         true,
+        crate::bn_inference::DEFAULT_MAX_SPEC_EXPANSION_ARITY,
     )
 }
 
@@ -313,9 +314,13 @@ fn prepare_rejects_invalid_perturbations() -> Result<(), anyhow::Error> {
             PerturbationEntry::must(PerturbationValue::Fixed(2)),
         )]),
     )?;
-    let Err(err) =
-        ProblemEncoder::prepare(problem, true, MonotonicityEncoding::InstantiatedEager, true)
-    else {
+    let Err(err) = ProblemEncoder::prepare(
+        problem,
+        true,
+        MonotonicityEncoding::InstantiatedEager,
+        true,
+        crate::bn_inference::DEFAULT_MAX_SPEC_EXPANSION_ARITY,
+    ) else {
         panic!("Out-of-domain value must be rejected.");
     };
     assert!(err.to_string().contains("out of bounds"), "{err}");

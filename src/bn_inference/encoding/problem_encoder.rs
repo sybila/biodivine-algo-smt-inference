@@ -114,15 +114,18 @@ impl Encoder for ProblemEncoder {
                 specification: Some(spec),
                 formula: None,
             },
-            // TODO: Under the instantiated encodings, this quantified formula is asserted next to
+            // TODO: Under the instantiated encodings, this formula is asserted next to
             //       the instantiation lemmas of the monotonicity and trap-space extensions (which
             //       only see applications of uninterpreted functions). We should formally prove
-            //       that this combination is correct (this should hold because the quantified
-            //       formula has no function symbols, but the shared atoms may require some
-            //       reasoning).
-            UpdateFunctionDefinition::FullySpecified(_) => UpdateFunctionSpec {
-                specification: None,
-                formula: Some(spec.mk_quantified_with(|inputs| {
+            //       that this combination is correct (this should hold because the formula has no
+            //       function symbols, but the shared atoms may require some reasoning).
+            //
+            // The specification is expanded into a quantifier-free formula over the finitely many
+            // Boolean inputs. Keeping it quantified would leave free symbolic bounds (e.g. the
+            // candidate space of maximal trap space enumeration) under a quantifier, where Z3
+            // returns `UNKNOWN` with `(incomplete quantifiers)`.
+            UpdateFunctionDefinition::FullySpecified(_) => {
+                let output = |inputs: &[Bool]| {
                     let inputs = inputs
                         .iter()
                         .cloned()
@@ -132,8 +135,19 @@ impl Encoder for ProblemEncoder {
                         .as_bool()
                         .expect("Precondition violation: Specifications are Boolean only.")
                         .clone()
-                })),
-            },
+                };
+                // The expansion has `2^arity` conjuncts. For an unusually wide function, fall
+                // back to the quantified form rather than build an enormous formula.
+                let formula = if spec.arity() <= self.max_spec_expansion_arity {
+                    spec.mk_expanded_with(output)
+                } else {
+                    spec.mk_quantified_with(output)
+                };
+                UpdateFunctionSpec {
+                    specification: None,
+                    formula: Some(formula),
+                }
+            }
         }
     }
 }
@@ -154,6 +168,11 @@ impl ProblemEncoder {
     /// Fully specified monotonicity and essentiality constraints queue a `SidecarQuery`
     /// for [`Self::check_sidecars`].
     ///
+    /// `max_spec_expansion_arity` is the largest arity of a fully specified update function
+    /// whose subspace specification is expanded into a quantifier-free formula (see
+    /// [`crate::bn_inference::DEFAULT_MAX_SPEC_EXPANSION_ARITY`]); wider functions keep a
+    /// quantified specification.
+    ///
     /// Each inferred perturbation value gets its own atom here. Fails if a perturbation
     /// names an unknown variable or a fixed value outside the variable's domain.
     pub fn prepare(
@@ -161,6 +180,7 @@ impl ProblemEncoder {
         propagate_observations: bool,
         monotonicity: MonotonicityEncoding,
         optimize_boolean_quantifiers: bool,
+        max_spec_expansion_arity: usize,
     ) -> Result<Self, anyhow::Error> {
         problem.validate_perturbations()?;
         problem.validate_spaces()?;
@@ -185,6 +205,7 @@ impl ProblemEncoder {
             problem,
             extensions: None,
             sidecars: SidecarChecks::Pending(Vec::new()),
+            max_spec_expansion_arity,
         };
 
         if propagate_observations {

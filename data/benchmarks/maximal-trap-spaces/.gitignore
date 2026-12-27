@@ -1,3 +1,5 @@
 cases/
-results/
+results/*
+!results/2026-12-27_fb6782b/
+!results/2026-12-27_e688fb7/
 .cache/

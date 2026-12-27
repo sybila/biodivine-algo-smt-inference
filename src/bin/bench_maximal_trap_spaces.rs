@@ -1799,7 +1799,8 @@ fn report(args: ReportArgs) -> Result<()> {
     md.push_str(
         "Generated from `results.csv` and `run_info.txt` by `bench_maximal_trap_spaces report`; \
          this file records the last observed run of the internal benchmark harness (not run in CI). \
-         Raw results are gitignored under `results/`.\n\n",
+         Selected result tables (`results.csv`, `summary.csv`, `run_info.txt`) are committed under \
+         `results/<run>/`; per-case JSON, logs and level CSVs are gitignored.\n\n",
     );
     md.push_str("## Run configuration\n\n");
     md.push_str(&format!(
