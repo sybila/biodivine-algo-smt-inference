@@ -1,5 +1,5 @@
 cases/
 results/*
-!results/full_2026-12-27/
-!results/concrete_old_main_2026-12-27/
+!results/2026-12-27_fb6782b/
+!results/2026-12-27_e688fb7-old-main/
 .cache/

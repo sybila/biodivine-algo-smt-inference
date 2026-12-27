@@ -17,8 +17,9 @@ BBM repository (several hundred MB).
 
 ### Effect of the #23 fix
 
-`results/concrete_old_main_2026-12-27/` is the old `main` (before #23) on the same 340 concrete
-BBM models and encodings; `results/full_2026-12-27/` is the patched branch. The fix replaces the
+Result directories are named by UTC date and the code commit they were run with.
+`results/2026-12-27_e688fb7-old-main/` is old `main` (before #23) on the same 340 concrete BBM
+models and encodings; `results/2026-12-27_fb6782b/` is the patched branch. The fix replaces the
 quantified trap-space specification of fully specified update functions with a finite
 quantifier-free expansion, so only concrete BBM models are affected (unknown-function variants
 are unchanged).
