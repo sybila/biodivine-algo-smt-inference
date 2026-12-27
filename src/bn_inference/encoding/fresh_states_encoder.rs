@@ -1,6 +1,6 @@
 use super::{Encoder, FreshStatesEncoder, UpdateFunctionSpec};
 use crate::bn_inference::{InferenceProblem, UpdateFunctionDefinition};
-use crate::smt_solver::{FnSpec, TypedAst};
+use crate::smt_solver::{FnSpec, Monotonicity, TypedAst};
 use biodivine_lib_param_bn::VariableId;
 use std::collections::BTreeMap;
 
@@ -58,7 +58,7 @@ impl Encoder for FreshStatesEncoder<'_> {
     fn update_function_monotone_arguments(
         &self,
         variable: VariableId,
-    ) -> Option<&std::collections::BTreeMap<usize, crate::smt_solver::Monotonicity>> {
+    ) -> Option<&BTreeMap<usize, Monotonicity>> {
         self.inner.update_function_monotone_arguments(variable)
     }
 
