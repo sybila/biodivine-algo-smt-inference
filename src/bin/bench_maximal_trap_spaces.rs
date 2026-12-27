@@ -12,12 +12,12 @@
 //! `full` profiles. See `data/benchmarks/maximal-trap-spaces/README.md`.
 
 use anyhow::{Context, Result, bail};
-use biodivine_algo_smt_inference::bn_inference::constraints::VariableInSpaceBinding;
-use biodivine_algo_smt_inference::bn_inference::{
-    Encoder, InferenceConstraint, InferenceProblem, MaximalTrapSpacesOptions, SpaceValue,
-    for_each_maximal_trap_space,
+use biodivine_algo_smt_inference::bn_inference::constraints::{
+    SpaceRelation, VariableInSpaceBinding,
 };
-use biodivine_algo_smt_inference::smt_solver::Solver;
+use biodivine_algo_smt_inference::bn_inference::{
+    InferenceProblem, MaximalTrapSpacesOptions, SpaceValue, for_each_maximal_trap_space,
+};
 use biodivine_algo_smt_inference::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use biodivine_lib_param_bn::{BinaryOp, BooleanNetwork, FnUpdate, ModelAnnotation, VariableId};
 use clap::{Parser, Subcommand};
@@ -46,6 +46,10 @@ const ALL_ENCODINGS: &[&str] = &[
 /// Name of the declared space the harness enumerates. The space is declared by the harness for
 /// every case; generated models do not need to declare it.
 const BENCH_SPACE: &str = "M";
+
+/// Name of the universal `top` space the harness declares for the `--proper` constraint
+/// (`M ⊊ top`). The name is unlikely to clash with a model's declared spaces.
+const BENCH_TOP_SPACE: &str = "__bench_top";
 
 #[derive(Parser)]
 #[command(about = "Internal benchmarks for maximal trap space enumeration.")]
@@ -141,8 +145,8 @@ struct SingleArgs {
     /// (equivalent to `M ⊆ target` for a Boolean target).
     #[arg(long, default_value = "-")]
     target: String,
-    /// Require the enumerated space to be a proper subspace of the universal space (`M != top`),
-    /// i.e. at least one variable of the space is fixed.
+    /// Require the enumerated space to be a proper subspace of the universal space
+    /// (`proper_subspace : M : top`, i.e. `M != top` or at least one variable is fixed).
     #[arg(long)]
     proper: bool,
     /// Monotonicity encoding.
@@ -444,53 +448,10 @@ fn load_problem(model_path: &Path) -> Result<(InferenceProblem, BooleanNetwork, 
     Ok((problem, psbn, variables))
 }
 
-/// Requires the declared space to be a proper subspace of the universal space: at least one of
-/// its variables is fixed. This reworks the old `include_target = false` benchmark option: the
-/// library enumerator itself has no target notion, so "maximal proper trap spaces" is expressed
-/// as an ordinary constraint on the enumerated space.
-#[derive(Debug)]
-struct ProperSpace {
-    space: String,
-}
-
-impl InferenceConstraint for ProperSpace {
-    fn validate(&self, problem: &InferenceProblem) -> Result<()> {
-        if problem.get_space(&self.space).is_none() {
-            bail!("Space `{}` is not declared.", self.space);
-        }
-        Ok(())
-    }
-
-    fn assert_self(&self, encoder: &dyn Encoder, solver: &mut Solver) -> Result<()> {
-        let space = encoder
-            .problem()
-            .get_space(&self.space)
-            .expect("the space is validated");
-        let fixed = encoder
-            .problem()
-            .variables()
-            .map(|variable| {
-                let low = encoder
-                    .state_atom(space.low(), variable)
-                    .as_bool()
-                    .expect("benchmark spaces are Boolean")
-                    .clone();
-                let high = encoder
-                    .state_atom(space.high(), variable)
-                    .as_bool()
-                    .expect("benchmark spaces are Boolean")
-                    .clone();
-                low.iff(&high)
-            })
-            .collect::<Vec<_>>();
-        solver.assert(&Bool::or(&fixed))?;
-        Ok(())
-    }
-}
-
 /// Declare `space` in `problem`, bind the target subspace constraints from `target` (`0` / `1`
 /// fix the variable, `*` leaves it free, which is equivalent to `M ⊆ target` for Boolean models),
-/// and optionally require the space to be proper.
+/// and optionally require the space to be proper via the `proper_subspace` position relation
+/// `M ⊊ top` with `top` declared as the universal space.
 fn apply_space_constraints(
     mut problem: InferenceProblem,
     space: &str,
@@ -511,9 +472,16 @@ fn apply_space_constraints(
         ))?;
     }
     if proper {
-        problem.assert_dyn_constraint(Box::new(ProperSpace {
-            space: space.to_string(),
-        }))?;
+        let variables = problem.variables().collect::<Vec<_>>();
+        problem.declare_space(BENCH_TOP_SPACE)?;
+        for variable in variables {
+            problem.assert_constraint(VariableInSpaceBinding::new(
+                BENCH_TOP_SPACE,
+                variable,
+                BTreeSet::from([SpaceValue::Any]),
+            ))?;
+        }
+        problem.assert_constraint(SpaceRelation::proper_subspace(space, BENCH_TOP_SPACE))?;
     }
     Ok(problem)
 }

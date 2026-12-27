@@ -12,6 +12,9 @@ use z3::ast::Bool;
 pub enum SpaceRelationKind {
     /// `A ⊆ B`: every state of `A` is also in `B`.
     Subspace,
+    /// `A ⊊ B`: every state of `A` is in `B`, and `A` and `B` are not identical (a strict
+    /// subspace).
+    ProperSubspace,
     /// `A ∩ B = ∅`: the spaces have no state in common.
     Disjoint,
     /// `A ∩ B ≠ ∅`: the spaces have at least one state in common (the dual of [`Self::Disjoint`]).
@@ -25,6 +28,7 @@ impl SpaceRelationKind {
     pub fn key(self) -> &'static str {
         match self {
             SpaceRelationKind::Subspace => ConstraintStrings::SUBSPACE,
+            SpaceRelationKind::ProperSubspace => ConstraintStrings::PROPER_SUBSPACE,
             SpaceRelationKind::Disjoint => ConstraintStrings::DISJOINT,
             SpaceRelationKind::Intersects => ConstraintStrings::INTERSECTS,
             SpaceRelationKind::Equal => ConstraintStrings::EQUAL,
@@ -35,6 +39,7 @@ impl SpaceRelationKind {
     pub fn from_key(key: &str) -> Option<Self> {
         match key {
             ConstraintStrings::SUBSPACE => Some(SpaceRelationKind::Subspace),
+            ConstraintStrings::PROPER_SUBSPACE => Some(SpaceRelationKind::ProperSubspace),
             ConstraintStrings::DISJOINT => Some(SpaceRelationKind::Disjoint),
             ConstraintStrings::INTERSECTS => Some(SpaceRelationKind::Intersects),
             ConstraintStrings::EQUAL => Some(SpaceRelationKind::Equal),
@@ -51,6 +56,7 @@ impl SpaceRelationKind {
 /// A hard, Boolean-only position relation between two declared spaces:
 ///
 /// - `space : subspace : A : B :` requires `A ⊆ B`;
+/// - `space : proper_subspace : A : B :` requires `A ⊊ B` (a subspace that is not equal to `B`);
 /// - `space : disjoint : A : B :` requires `A ∩ B = ∅`;
 /// - `space : intersects : A : B :` requires `A ∩ B ≠ ∅`;
 /// - `space : equal : A : B :` requires `A = B`.
@@ -59,6 +65,7 @@ impl SpaceRelationKind {
 /// relations are expressed purely with the space bound atoms:
 ///
 /// - `A ⊆ B` iff for every `v`, `low_B[v] ⇒ low_A[v]` and `high_A[v] ⇒ high_B[v]`;
+/// - `A ⊊ B` iff `A ⊆ B` and for some `v`, `low_A[v] ≠ low_B[v]` or `high_A[v] ≠ high_B[v]`;
 /// - `A ∩ B = ∅` iff for some `v`, `(low_A[v] ∧ ¬high_B[v]) ∨ (low_B[v] ∧ ¬high_A[v])`
 ///   (the negation of the condition that every pair of intervals intersects);
 /// - `A ∩ B ≠ ∅` is the negation of the previous formula;
@@ -89,6 +96,11 @@ impl SpaceRelation {
     /// `left ⊆ right`.
     pub fn subspace(left: &str, right: &str) -> Self {
         Self::new(SpaceRelationKind::Subspace, left, right)
+    }
+
+    /// `left ⊊ right` (a subspace that is not equal to `right`).
+    pub fn proper_subspace(left: &str, right: &str) -> Self {
+        Self::new(SpaceRelationKind::ProperSubspace, left, right)
     }
 
     /// `left ∩ right = ∅`.
@@ -134,6 +146,12 @@ impl SpaceRelation {
             SpaceRelationKind::Subspace => {
                 format!("space `{}` is a subspace of `{}`", self.left, self.right)
             }
+            SpaceRelationKind::ProperSubspace => {
+                format!(
+                    "space `{}` is a proper subspace of `{}`",
+                    self.left, self.right
+                )
+            }
             SpaceRelationKind::Disjoint => {
                 format!("space `{}` is disjoint from `{}`", self.left, self.right)
             }
@@ -148,7 +166,8 @@ impl SpaceRelation {
 
     /// Read all space relations from `annotation` (the root, or a `perturbed : <name>` node).
     ///
-    /// The syntax is `space : <subspace|disjoint|intersects|equal> : <A> : <B> :`. A relation is
+    /// The syntax is
+    /// `space : <subspace|proper_subspace|disjoint|intersects|equal> : <A> : <B> :`. A relation is
     /// always hard, so metadata (`weight` / `priority_class`) is rejected. Malformed relations
     /// report the offending part; unknown spaces fail later, in validation.
     pub fn read_from(annotation: &ModelAnnotation) -> Result<Vec<Self>, Error> {
@@ -246,6 +265,7 @@ impl SimpleInferenceConstraint for SpaceRelation {
     /// Encode the relation over the `low` / `high` bound atoms of both spaces.
     fn mk_assertion(&self, encoder: &dyn Encoder) -> Result<Bool, Error> {
         let mut terms = Vec::new();
+        let mut differences = Vec::new();
         for variable in encoder.problem().variables() {
             let (low_left, high_left) = space_bounds(encoder, &self.left, variable);
             let (low_right, high_right) = space_bounds(encoder, &self.right, variable);
@@ -253,6 +273,12 @@ impl SimpleInferenceConstraint for SpaceRelation {
                 SpaceRelationKind::Subspace => {
                     terms.push(low_right.implies(&low_left));
                     terms.push(high_left.implies(&high_right));
+                }
+                SpaceRelationKind::ProperSubspace => {
+                    terms.push(low_right.implies(&low_left));
+                    terms.push(high_left.implies(&high_right));
+                    differences.push(low_left.xor(&low_right));
+                    differences.push(high_left.xor(&high_right));
                 }
                 SpaceRelationKind::Disjoint => {
                     // The intervals are disjoint iff one lies strictly before the other.
@@ -275,6 +301,10 @@ impl SimpleInferenceConstraint for SpaceRelation {
 
         Ok(match self.kind {
             SpaceRelationKind::Disjoint => Bool::or(&terms),
+            // `A ⊊ B` is `A ⊆ B` and at least one bound differs.
+            SpaceRelationKind::ProperSubspace => {
+                Bool::and(&[Bool::and(&terms), Bool::or(&differences)])
+            }
             _ => Bool::and(&terms),
         })
     }

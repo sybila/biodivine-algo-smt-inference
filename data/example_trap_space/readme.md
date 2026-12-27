@@ -31,7 +31,7 @@ Satisfiable:
 - `update-function-on-space-larger.aeon`
     - 4-variable PSBN with a ternary function `f_v`, specified by its output on three spaces, e.g. `f_v(1, *, *) = 0` (the example in the main README). This forces `v = !x1 & x2 & x3`.
 - `position-constraints.aeon`
-    - 2-variable PSBN with declared spaces related by `subspace`, `disjoint`, `intersects`, and `equal` position constraints, combined with bindings and a trap space.
+    - 2-variable PSBN with declared spaces related by `subspace`, `proper_subspace`, `disjoint`, `intersects`, and `equal` position constraints, combined with bindings and a trap space.
 
 Unsatisfiable:
 - `fully-spec-fp-unsat.aeon`

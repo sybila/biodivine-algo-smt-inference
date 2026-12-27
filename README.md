@@ -153,6 +153,7 @@ A value that no constraint fixes is chosen by the solver, like an unconstrained 
 **Space position relations** Two declared spaces can be related with `space : <relation> : <A> : <B> :`:
 
  - `subspace`: `A ⊆ B` (every state of `A` is also in `B`);
+ - `proper_subspace`: `A ⊊ B` (`A ⊆ B`, but `A` and `B` are not equal; i.e. `B` has at least one more state);
  - `disjoint`: `A ∩ B = ∅` (the spaces have no state in common);
  - `intersects`: `A ∩ B ≠ ∅` (the spaces share at least one state, not necessarily a subspace relation);
  - `equal`: `A = B` (both spaces contain the same states).

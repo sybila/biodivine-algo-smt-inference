@@ -1,8 +1,8 @@
 # Position relations between declared spaces.
 #
-# Here `M` is a trap space inside `target`, disjoint from `avoid`,
-# intersecting `other`, and equal to `overlap`. (All spaces are non-empty
-# Boolean cubes; `M` with a = 1, b = 0 is a trap space of this network.)
+# Here `M` is a proper subspace of `target`, disjoint from `avoid`, intersecting `other`,
+# and equal to `overlap`. (All spaces are non-empty Boolean cubes; `M` with a = 1, b = 0 is
+# a trap space of this network.)
 a -?? a
 b -?? b
 $a: a
@@ -27,6 +27,7 @@ $b: b
 #! comparison : equal : `#overlap/a` : 1 :
 
 #! space : subspace : M : target :
+#! space : proper_subspace : M : target :
 #! space : disjoint : M : avoid :
 #! space : intersects : M : other :
 #! space : equal : M : overlap :

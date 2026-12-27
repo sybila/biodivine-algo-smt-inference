@@ -5,8 +5,9 @@ Internal, manual benchmarks for maximal trap space enumeration
 CI keeps running the correctness tests only.
 
 The library API enumerates the maximal trap spaces of a **declared symbolic space** `M`: the
-harness declares `M` in every case, constrains it from `--target` and optionally adds a `--proper`
-constraint requiring `M != top`. The declared space is then enumerated by
+harness declares `M` in every case, constrains it from `--target` and optionally adds the `--proper`
+position constraint `space : proper_subspace : M : __bench_top :` (a declared universal top space),
+i.e. `M != top`. The declared space is then enumerated by
 `for_each_maximal_trap_space(problem, "M", &options, ...)`, which adds only
 `SpaceIsTrapSpace(M)`.
 
@@ -88,8 +89,8 @@ cargo build --release --bin bench_maximal_trap_spaces
 `generate` writes a `cases.tsv` manifest (id, group, model, space, target, proper, encodings,
 description); `run` executes every manifest row in an isolated child process with the configured
 timeout and memory limit. The `space` column is the name of the declared space passed to the
-library; `proper` is `true` when the harness adds the `M != top` constraint (maximal **proper**
-trap spaces), replacing the old `include_target` option.
+library; `proper` is `true` when the harness adds the `proper_subspace` position constraint
+`M ⊊ __bench_top` (maximal **proper** trap spaces), replacing the old `include_target` option.
 
 ## Cases
 

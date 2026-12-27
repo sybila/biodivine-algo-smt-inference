@@ -26,6 +26,7 @@ impl ConstraintStrings {
     pub const SPACE: &str = "space";
     pub const TRAP_SPACE: &str = "trap_space";
     pub const SUBSPACE: &str = "subspace";
+    pub const PROPER_SUBSPACE: &str = "proper_subspace";
     pub const DISJOINT: &str = "disjoint";
     pub const INTERSECTS: &str = "intersects";
     pub const IN: &str = "in";
