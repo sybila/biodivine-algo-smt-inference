@@ -12,20 +12,24 @@ under [`results/`](./results/) so later runs can be compared.
 The recorded full run used 60 s / 3 GiB limits, 16 workers and a 100000-space cap, covered the
 BBM snapshot of 2026-12-27 (340 models) with both eager and lazy encodings (340 concrete + 340
 unknown-function cases + 10 synthetic case definitions, 1386 task runs) and finished in about
-23 minutes (1030 ok, 328 timeout, 28 memory-limit, 0 errors). The first BBM run also clones the
+22 minutes (1069 ok, 307 timeout, 10 memory-limit, 0 errors). The first BBM run also clones the
 BBM repository (several hundred MB).
 
 ### Tracked results
 
 Result directories are named by UTC date and the code commit they were run with:
 
-- `results/2026-12-27_fb6782b/` — full run with the #23 fix (340 BBM models, 1386 tasks).
-- `results/2026-12-27_e688fb7/` — concrete BBM baseline on the same cases with the pre-fix
+- `results/2026-12-27_410814c/` — full run of the monotonicity expansion on the deterministic
+  fixed-point case set (340 BBM models, 1386 tasks).
+- `results/2026-12-27_2e115d7/` — baseline full run of `main` (with #26) on the same deterministic
+  case set (340 BBM models, 1386 tasks).
+- `results/2026-12-27_fb6782b/` — previous full run before the monotonicity expansion (and before
+  deterministic BBM fixed points); 1386 tasks.
+- `results/2026-12-27_e688fb7/` — concrete BBM baseline on the same cases with the pre-#23 fix
   commit (680 tasks).
 
 Each directory contains `results.csv`, `summary.csv` and `run_info.txt` (plus `REPORT.md` for the
-baseline). The #23 fix removes the concrete BBM Z3 `UNKNOWN` errors present in the baseline; see
-`REPORT.md` for the current full run.
+baseline). `REPORT.md` at the repository root is the report for the current full run.
 
 ## Running
 

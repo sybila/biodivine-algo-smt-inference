@@ -1,0 +1,8 @@
+command: ["/scratch/baseline-target/release/bench_maximal_trap_spaces", "run", "--cases-dir", "/sandbox/data/benchmarks/maximal-trap-spaces/cases/full", "--out-dir", "/scratch/baseline_deterministic", "--timeout-s", "60", "--memory-mb", "3072", "--max-solutions", "100000", "--witness-expansion-cutoff", "5", "--parallel", "16"]
+cases: /sandbox/data/benchmarks/maximal-trap-spaces/cases/full/cases.tsv
+tasks: 1386
+timeout_s: 60
+memory_mb: 3072
+max_solutions: 100000
+witness_expansion_cutoff: 5
+parallel: 16
