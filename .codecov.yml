@@ -1,0 +1,4 @@
+# The internal maximal-trap-space benchmark binary is a manual tool and is intentionally not run
+# in CI, so exclude it from coverage instead of letting its harness code mask library coverage.
+ignore:
+  - "src/bin/bench_maximal_trap_spaces.rs"
