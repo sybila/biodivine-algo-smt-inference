@@ -18,10 +18,8 @@ The available commands are:
 - `maximal-trap-spaces` — enumerate maximal trap spaces of a declared candidate space; see
   *Maximal trap space enumeration* below.
 
-There is no compatibility shim for the old command-less invocation
-(`solver_prototype [OPTIONS] <INPUT_PATH>`): all in-repository examples, tests, and benchmarks now
-use the `solve` command explicitly. Run `solver_prototype --help` and
-`solver_prototype <COMMAND> --help` for the complete option lists.
+Run `solver_prototype --help` and `solver_prototype <COMMAND> --help` for the complete option
+lists.
 
 Global options are shared by all commands. They may be given before or after `COMMAND`:
 - `--solver` — monotonicity strategy (see *Solver strategy* below);
@@ -372,8 +370,7 @@ candidate `may` entries and inferred `?` values are rejected for now).
 **Options.** All global solver and encoding options above apply. Command options:
 
 - `--space NAME` (required): name of the candidate space declared in the input model. A missing or
-  undeclared space is rejected with a clear error. The old target-assignment options (`--target`,
-  `--include-target`) no longer exist and are rejected by the CLI.
+  undeclared space is rejected with a clear error.
 - `--solutions N` (at least 1, unlimited by default) limits the number of reported spaces.
 - `--perturbation NAME`: evaluate trap spaces in the network under the named concrete fixed
   perturbation declared in the model.
@@ -399,10 +396,9 @@ cargo run --release --bin solver_prototype -- maximal-trap-spaces \
 [{"a":"0","b":"0","c":"*"},{"a":"1","b":"1","c":"*"}]
 ```
 
-The order of the reported spaces is unspecified. Missing/undeclared candidate spaces, the old
-target options, unsupported combinations (soft constraints, abstract/inferred perturbations,
-non-Boolean models) and inapplicable command options exit with a non-zero status and a clear
-error on stderr. Comments on the `.aeon` model are also shown in
-`data/example_trap_space/readme.md`.
+The order of the reported spaces is unspecified. Missing/undeclared candidate spaces,
+unsupported combinations (soft constraints, abstract/inferred perturbations, non-Boolean models)
+and inapplicable command options exit with a non-zero status and a clear error on stderr.
+Comments on the `.aeon` model are also shown in `data/example_trap_space/readme.md`.
 
 [maximal trap spaces]: https://link.springer.com/article/10.1007/s00285-020-01513-7
