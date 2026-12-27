@@ -127,9 +127,10 @@ repository (lazily cloned into `.cache/` or passed with `--bbm-dir`).
 - **Unknown functions with fixed points (`bbm-unknown-fixed-points`).** All `$` update-function
   lines are removed (including the `$v: 0` lines added for the concrete model), keeping the
   regulatory graph (including its monotonicity/essentiality constraints). Up to five fixed points
-  of the concrete (input-fixed) model are found with Z3 and appended as `state : fixed_point`
-  annotations; the full profile does this for every BBM model, with a 5 s Z3 timeout per model and
-  keeping whatever fixed points were found before the timeout. Models with no fixed points get a
+  of the concrete (input-fixed) model are found with Z3 deterministically: fixed points are
+  selected in lexicographic order of the variable values (variables are fixed left to right to
+  `false` whenever satisfiable), so the generated annotations do not depend on Z3's arbitrary
+  model choice. The full profile does this for every BBM model. Models with no fixed points get a
   topology-only unknown-function variant (no fixed-point annotations). Enumeration then ranges
   over all valid networks with that topology (and fixed points, when present). The concrete
   network is always one of these valid networks, so its maximal trap spaces are contained in the

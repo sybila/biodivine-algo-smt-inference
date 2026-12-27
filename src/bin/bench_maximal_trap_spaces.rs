@@ -28,7 +28,6 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use z3::Params;
 use z3::ast::Bool;
 
 /// Number of fixed points (when available) added to BBM unknown-function variants.
@@ -1064,12 +1063,17 @@ fn safe_variable_name(name: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
 }
 
-/// Find up to `limit` fixed points of a concrete network with Z3.
+/// Find up to `limit` fixed points of a concrete network with Z3, deterministically.
 ///
 /// Variables without an update function (BBM free inputs/sources) are left unconstrained, matching
 /// the treatment of the concrete model by the inference problem. The solver-based search does not
 /// enumerate the whole `2^n` state space, so it remains usable if the fixed-point variant is later
 /// extended to larger BBM models.
+///
+/// Fixed points are returned in lexicographic order of the variable values (in `network.variables()`
+/// order), taking the first `limit`: for each point, variables are fixed from left to right to
+/// `false` whenever the constraints remain satisfiable. This makes the selected fixed points
+/// independent of the solver's arbitrary model choice.
 fn find_fixed_points(network: &BooleanNetwork, limit: usize) -> Vec<Vec<bool>> {
     let variables = network.variables().collect::<Vec<_>>();
     let atoms = variables
@@ -1083,9 +1087,6 @@ fn find_fixed_points(network: &BooleanNetwork, limit: usize) -> Vec<Vec<bool>> {
         .collect::<BTreeMap<_, _>>();
 
     let solver = z3::Solver::new();
-    let mut params = Params::new();
-    params.set_u32("timeout", 5_000);
-    solver.set_params(&params);
     for variable in &variables {
         if let Some(function) = network.get_update_function(*variable) {
             let Some(expression) = fn_update_to_z3(function, &atoms) else {
@@ -1100,21 +1101,28 @@ fn find_fixed_points(network: &BooleanNetwork, limit: usize) -> Vec<Vec<bool>> {
 
     let mut fixed_points = Vec::new();
     while fixed_points.len() < limit {
+        // No fixed point (other than the already blocked ones) remains.
         if solver.check() != z3::SatResult::Sat {
             break;
         }
-        let model = solver
-            .get_model()
-            .expect("Z3 must provide a model after returning SAT");
-        let state = variables
-            .iter()
-            .map(|variable| {
-                model
-                    .eval(&atoms[variable], true)
-                    .and_then(|value| value.as_bool())
-                    .unwrap_or(false)
-            })
-            .collect::<Vec<_>>();
+
+        // Select the lexicographically smallest remaining fixed point by fixing each variable
+        // to `false` whenever that keeps the formula satisfiable.
+        let mut assumptions = Vec::with_capacity(variables.len());
+        let mut state = Vec::with_capacity(variables.len());
+        for variable in &variables {
+            let atom = &atoms[variable];
+            let mut try_false = assumptions.clone();
+            try_false.push(atom.not());
+            if solver.check_assumptions(&try_false) == z3::SatResult::Sat {
+                assumptions.push(atom.not());
+                state.push(false);
+            } else {
+                assumptions.push(atom.clone());
+                state.push(true);
+            }
+        }
+
         let differs = variables
             .iter()
             .zip(state.iter())
@@ -2117,5 +2125,32 @@ fn push_top_table(
             row_str(item.row, "trap_space_specification_lemmas"),
             row_str(item.row, "peak_rss_mb"),
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_fixed_points;
+    use biodivine_lib_param_bn::BooleanNetwork;
+
+    #[test]
+    fn fixed_points_are_deterministic_lexicographic_prefix() -> anyhow::Result<()> {
+        // Two independent self-loops have all four states as fixed points.
+        let network = BooleanNetwork::try_from("a -> a\nb -> b\n$a: a\n$b: b\n")
+            .map_err(anyhow::Error::msg)?;
+        assert_eq!(
+            find_fixed_points(&network, 2),
+            vec![vec![false, false], vec![false, true]]
+        );
+        assert_eq!(
+            find_fixed_points(&network, 10),
+            vec![
+                vec![false, false],
+                vec![false, true],
+                vec![true, false],
+                vec![true, true],
+            ]
+        );
+        Ok(())
     }
 }
