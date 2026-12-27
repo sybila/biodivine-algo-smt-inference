@@ -18,7 +18,7 @@ RESULTS_DIR = ROOT / "results"
 # subcommands; pass `--solver-subcommand ""` for such a binary).
 DEFAULT_BINARY_NAME = "solver_prototype"
 # Subcommand of the default binary that runs fixed-point / trap-space inference.
-DEFAULT_SOLVER_SUBCOMMAND = "solve"
+DEFAULT_SOLVER_SUBCOMMAND = "infer"
 
 ALL_STRATEGIES = (
     "instantiated-eager",

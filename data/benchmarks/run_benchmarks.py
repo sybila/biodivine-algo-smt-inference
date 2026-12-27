@@ -137,7 +137,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--solver-subcommand",
         default=DEFAULT_SOLVER_SUBCOMMAND,
         help=(
-            "Subcommand passed to the solver before the input file (default: `solve`). "
+            "Subcommand passed to the solver before the input file (default: `infer`). "
             "Pass an empty string for binaries without subcommands, e.g. the deprecated "
             "`inference_problem_solver`."
         ),

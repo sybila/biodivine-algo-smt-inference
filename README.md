@@ -13,8 +13,8 @@ cargo run --release --bin solver_prototype -- [GLOBAL OPTIONS] COMMAND [COMMAND 
 ```
 
 The available commands are:
-- `solve` — the existing inference solve/enumeration behaviour, with usage
-  `solver_prototype [GLOBAL OPTIONS] solve [OPTIONS] <INPUT_PATH>`; its options are described below.
+- `infer` — infer a model and optionally enumerate solutions, with usage
+  `solver_prototype [GLOBAL OPTIONS] infer [OPTIONS] <INPUT_PATH>`; its options are described below.
 - `maximal-trap-spaces` — enumerate maximal trap spaces of a declared candidate space; see
   *Maximal trap space enumeration* below.
 
@@ -30,27 +30,27 @@ Global options are shared by all commands. They may be given before or after `CO
 
 The input `.aeon` model (with the constraint language described below) is the positional
 `<INPUT_PATH>` argument of each command. The remaining options described in this section belong
-to `solve`, except where noted.
+to `infer`, except where noted.
 
 
-**Reporting and solutions export (`solve`):** By default, `solve` prints `0`/`1` to indicate that the query is UNSAT/SAT. If the Z3 engine answers with `UNKNOWN`, it is reported as an error. If the model is Boolean, you can print it to a file using `--output-path` (when enumerating, each solution goes to its own numbered file, e.g., `out.aeon` -> `out.1.aeon`, `out.2.aeon`, …). For Boolean and multivalued models, you can also print the update rules directly using a proprietary format with `--print-update-rules`, and state valuations with `--print-state-valuations`. `--print-perturbations` prints the value of each perturbed variable and regulation (see *Perturbations* section below). The `.aeon` output and the printed update rules always describe the unperturbed network. 
+**Reporting and solutions export (`infer`):** By default, `infer` prints `0`/`1` to indicate that the query is UNSAT/SAT. If the Z3 engine answers with `UNKNOWN`, it is reported as an error. If the model is Boolean, you can print it to a file using `--output-path` (when enumerating, each solution goes to its own numbered file, e.g., `out.aeon` -> `out.1.aeon`, `out.2.aeon`, …). For Boolean and multivalued models, you can also print the update rules directly using a proprietary format with `--print-update-rules`, and state valuations with `--print-state-valuations`. `--print-perturbations` prints the value of each perturbed variable and regulation (see *Perturbations* section below). The `.aeon` output and the printed update rules always describe the unperturbed network. 
 Each reported solution starts with a `=== Solution #n ===` header (without enumeration, only if something is printed), followed by a `--- … ---` section per print option; update rules name their arguments after the regulators.
 
 **Solver strategy (global):** Use `--solver` to choose a monotonicity strategy: `instantiated-eager` (default), `instantiated-lazy`, `quantified-individual`, or `quantified-merge`. If trap space constraints are present, they are enforced in the same way (eager or lazy instantiation, or quantified formulas).
 
-**Soft constraints (`solve`):** Use `--soft-constraint-strategy` to choose how soft constraints are treated: `forbidden` (reject a problem that contains any soft constraint; default), `hard` (assert as hard), `ignored` (record but do not enforce), or `enforced` (optimize). 
+**Soft constraints (`infer`):** Use `--soft-constraint-strategy` to choose how soft constraints are treated: `forbidden` (reject a problem that contains any soft constraint; default), `hard` (assert as hard), `ignored` (record but do not enforce), or `enforced` (optimize). 
 `--print-soft-constraints` prints, per priority class, the penalty of every reported solution and the number of soft constraints it violates; under `enforced`, also the penalty bounds reported by Z3's optimization (when enumerating, each solution is optimal among those not yet enumerated, so its penalty can only grow). 
 
-**CEGAR (`solve`):** `--cegar-max-cex-per-prop-per-round` and `--print-cegar-candidates` currently concern `all_fixed_points` properties (see *All fixed points* section below). 
+**CEGAR (`infer`):** `--cegar-max-cex-per-prop-per-round` and `--print-cegar-candidates` currently concern `all_fixed_points` properties (see *All fixed points* section below). 
 
-**Intermediate optimize solutions (`solve`):** `--print-intermediate-results` prints incremental optimize models, each under a `=== Intermediate model #k (optimizing solution #n) ===` header (states, perturbations, and softs only; no update-rule decode or `.aeon` save). When enumerating, it applies to every solution, so the intermediate models are interleaved with the solutions.
+**Intermediate optimize solutions (`infer`):** `--print-intermediate-results` prints incremental optimize models, each under a `=== Intermediate model #k (optimizing solution #n) ===` header (states, perturbations, and softs only; no update-rule decode or `.aeon` save). When enumerating, it applies to every solution, so the intermediate models are interleaved with the solutions.
 
 **Trap space optimizations (global):** 
 - `--bias-subspaces-to-any` (default `true`): a search heuristic that makes the solver prefer `*` for variables in trap spaces that are not directly specified. This can help reduce the number of added trap space lemmas (under instantiated strategies). It changes only which solution is found first, not which solutions exist (under `--soft-constraint-strategy enforced`, the bias is weaker).
 - When solving problem involving trap space constraints with `instantiated-lazy` strategy, `--defer-lazy-consistency-lemmas` (default `true`) only adds the consistency lemmas between the trap spaces of an update function once its other trap-space lemmas hold. 
 - When solving problem involving trap space constraints with `instantiated-eager` or `instantiated-lazy`, `--cnf-expansion-cutoff` (default `32`) asserts a consistency lemma whose CNF has at most this many clauses directly as that CNF, and a larger one as a single disjunction (`0`: always a single disjunction). 
 - `--max-spec-expansion-arity` (default `16`) sets how many non-monotone arguments of a fully specified update function are expanded into a quantifier-free `2^k`-point specification; larger functions keep a quantified specification. 
-- `--propagate-observations` (default `true`) and `--boolean-quantifier-optimization` (default `true`) enable exact-observation propagation and simple Boolean-quantifier elimination respectively, as in `solve`.
+- `--propagate-observations` (default `true`) and `--boolean-quantifier-optimization` (default `true`) enable exact-observation propagation and simple Boolean-quantifier elimination respectively, as in `infer`.
 
 ### Input format
 

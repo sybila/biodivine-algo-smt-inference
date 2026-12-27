@@ -126,16 +126,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Solve the inference problem (and optionally enumerate solutions).
-    Solve(SolveArgs),
+    /// Infer a model (and optionally enumerate solutions).
+    Infer(InferArgs),
     /// Enumerate maximal trap spaces of a declared candidate space.
     #[command(name = "maximal-trap-spaces")]
     MaximalTrapSpaces(MaximalTrapSpacesArgs),
 }
 
-/// Options of the `solve` command.
+/// Options of the `infer` command.
 #[derive(Args)]
-struct SolveArgs {
+struct InferArgs {
     /// Path to an AEON file with a PSBN model and fixed point annotations.
     model_path: String,
 
@@ -316,7 +316,7 @@ fn parse_monotonicity_encoding(
 }
 
 /// Whether any part of a solution is printed (besides its header).
-fn has_printable_details(args: &SolveArgs) -> bool {
+fn has_printable_details(args: &InferArgs) -> bool {
     args.print_update_rules
         || args.print_state_valuations
         || args.print_perturbations
@@ -330,7 +330,7 @@ fn report_solution(
     solver: &Solver,
     model: &Model,
     psbn: &BooleanNetwork,
-    args: &SolveArgs,
+    args: &InferArgs,
     index: Option<usize>,
 ) -> Result<(), anyhow::Error> {
     if let Some(output_path) = &args.output_path {
@@ -396,7 +396,7 @@ fn print_cegar_candidate(
     functions: &BTreeMap<String, IntFunction>,
     counterexamples: &[(String, Vec<Vec<u32>>)],
     psbn: &BooleanNetwork,
-    args: &SolveArgs,
+    args: &InferArgs,
 ) -> Result<(), anyhow::Error> {
     // First print the counterexample fixed-points.
     println!("--- Counterexamples ---");
@@ -430,7 +430,7 @@ fn print_details(
     solver: Option<&Solver>,
     model: &Model,
     psbn: &BooleanNetwork,
-    args: &SolveArgs,
+    args: &InferArgs,
 ) -> Result<(), anyhow::Error> {
     if let Some(solver) = solver
         && args.print_update_rules
@@ -679,7 +679,7 @@ fn load_inference_problem(
     Ok((psbn, inference_problem))
 }
 
-fn run_solve(options: &SolverOptions, args: SolveArgs) -> Result<(), anyhow::Error> {
+fn run_infer(options: &SolverOptions, args: InferArgs) -> Result<(), anyhow::Error> {
     let soft_strategy = soft_constraint_strategy(&args.soft_constraint_strategy);
     let monotonicity_encoding = parse_monotonicity_encoding(&options.solver)?;
     let args = Rc::new(args);
@@ -900,7 +900,7 @@ fn main() -> Result<(), anyhow::Error> {
     let cli = Cli::parse();
     init_logging(&cli.solver);
     match cli.command {
-        Commands::Solve(args) => run_solve(&cli.solver, args),
+        Commands::Infer(args) => run_infer(&cli.solver, args),
         Commands::MaximalTrapSpaces(args) => run_maximal_trap_spaces(&cli.solver, args),
     }
 }

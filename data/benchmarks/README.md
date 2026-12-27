@@ -13,7 +13,7 @@ Instances are not stored in git. `--experiment` selects a family from `experimen
 - Python 3.11+ (stdlib only), `wget` or `curl`, and `unzip`
 - GNU `timeout` (macOS: `gtimeout` from coreutils) and `/usr/bin/time` (`time -p`)
 - A solver executable, either:
-  - built from this crate (default cargo bin is `DEFAULT_BINARY_NAME` in `config.py`, `solver_prototype`; runs use its `solve` subcommand by default), or
+  - built from this crate (default cargo bin is `DEFAULT_BINARY_NAME` in `config.py`, `solver_prototype`; runs use its `infer` subcommand by default), or
   - any other build, passed with `--binary` (for a binary without subcommands, also pass `--solver-subcommand ""`)
 
 No extra Python packages.
@@ -76,7 +76,7 @@ Useful flags:
 | `-p N` | Parallel jobs (default `min(16, nproc)`; `0` = sequential). Mind the memory: mainly under the quantified encodings, larger instances can take several GB |
 | `--limit N` | First N instances per suite (smoke runs) |
 | `--binary PATH` | Solver executable to run (any release or variant) |
-| `--solver-subcommand NAME` | Subcommand passed to the solver before the input file (default: `solve`; pass an empty string for binaries without subcommands, e.g. the deprecated `inference_problem_solver`) |
+| `--solver-subcommand NAME` | Subcommand passed to the solver before the input file (default: `infer`; pass an empty string for binaries without subcommands, e.g. the deprecated `inference_problem_solver`) |
 | `--prepare-only` | Download/unpack instances, then exit (do not run the solver) |
 | `-v` / `--verbose` | Pass `--verbose` to the solver, and collect and summarize its statistics from logs (see *Statistics*) |
 
@@ -91,7 +91,7 @@ solvers = [
 ]
 ```
 
-Labels must be unique within a suite, and the arguments must not make the solver print anything after its result line (see *Output*). Arguments are passed after the input file, so both solver-specific options and the global options of `solve` are accepted in the same way. For a one-off comparison without editing the file, use `--solver-args`, e.g. `--solver-args="--propagate-observations false"`; the batch's `run_info.txt` records it.
+Labels must be unique within a suite, and the arguments must not make the solver print anything after its result line (see *Output*). Arguments are passed after the input file, so both solver-specific options and the global options of `infer` are accepted in the same way. For a one-off comparison without editing the file, use `--solver-args`, e.g. `--solver-args="--propagate-observations false"`; the batch's `run_info.txt` records it.
 
 ## Experiment: `fixed-points`
 
