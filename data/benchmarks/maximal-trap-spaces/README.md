@@ -9,9 +9,11 @@ benchmark binary's `report` subcommand from a results directory.
 
 Typical runtime after the release build: the quick profile finishes in a few seconds (30 tasks,
 under 1 s of solver wall time total). The full profile is bounded by the per-case timeouts; the
-recorded run used 60 s / 3 GiB limits, 16 workers and a 100000-space cap, covered BBM models up to
-50 variables (445 tasks) and finished in about 2 minutes (436 ok, 9 timeout, 0 memory/error). The
-first BBM run also clones the BBM repository (several hundred MB).
+recorded run used 60 s / 3 GiB limits, 16 workers and a 100000-space cap, covered the full BBM
+dataset (647 BBM cases + 10 synthetic case definitions, 730 task runs) and finished in about 6
+minutes (672 ok, 55 timeout, 2 memory-limit, 1 error; the non-timeout failures are listed in
+`REPORT.md` and the `bbm_304` error is tracked in #23). The first BBM run also clones the BBM
+repository (several hundred MB).
 
 ## Running
 
@@ -21,8 +23,8 @@ From the repository root, one command builds and runs a profile:
 # Small smoke profile: synthetic stress cases + the 8 smallest BBM models.
 scripts/benchmark_maximal_trap_spaces.sh quick
 
-# Comprehensive profile: all synthetic stress cases across encodings + concrete BBM models and
-# unknown-function variants for models up to 50 variables (bounded by timeouts and solution cap).
+# Comprehensive profile: all synthetic stress cases across encodings + the full BBM dataset
+# (concrete models and unknown-function variants; bounded by timeouts and a solution cap).
 scripts/benchmark_maximal_trap_spaces.sh full
 ```
 
@@ -110,16 +112,17 @@ repository (lazily cloned into `.cache/` or passed with `--bbm-dir`).
   lines are removed, keeping the regulatory graph (including its monotonicity/essentiality
   constraints). Up to five fixed points of the original concrete model are found with Z3 (free
   input/source variables are left unconstrained) and appended as `state : fixed_point`
-  annotations; the full profile does this for models with at most 50 variables. Enumeration then
-  ranges over all valid networks with that topology and those fixed points. This stresses the
-  witness applications of `¬TrapSpace(X)` because every update function is now uninterpreted and
-  receives instantiated lemmas.
+  annotations; the full profile does this for every BBM model, with a 5 s Z3 timeout per model and
+  keeping whatever fixed points were found before the timeout. Enumeration then ranges over all
+  valid networks with that topology and those fixed points. This stresses the witness applications
+  of `¬TrapSpace(X)` because every update function is now uninterpreted and receives instantiated
+  lemmas.
 
 `quick` takes the 8 smallest BBM models (concrete: eager + lazy; unknown: eager for models with
-<= 10 variables). `full` takes concrete BBM models up to 50 variables (eager; plus lazy for <= 15
-variables) and the unknown-function variant of all models up to 50 variables that have a fixed
-point (eager; plus lazy for <= 10 variables). The full profile defaults to a per-case cap of
-100000 reported trap spaces.
+<= 10 variables). `full` takes the full BBM dataset: all parseable concrete models (eager; plus
+lazy for <= 15 variables) and the unknown-function variant of every model where at least one fixed
+point was found (eager; plus lazy for <= 10 variables). The full profile defaults to a per-case cap
+of 100000 reported trap spaces.
 
 ## What is measured
 

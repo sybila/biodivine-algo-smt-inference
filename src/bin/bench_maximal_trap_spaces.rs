@@ -28,6 +28,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+use z3::Params;
 use z3::ast::Bool;
 
 /// Number of fixed points (when available) added to BBM unknown-function variants.
@@ -920,11 +921,10 @@ fn bbm_cases(profile: &str, out_dir: &Path, bbm_dir: &Path) -> Result<Vec<CaseSp
             .and_then(|it| it.as_str())
             .unwrap_or("UNKNOWN")
             .to_string();
-        let max_unknown_variables = if profile == "quick" { 10 } else { 50 };
-        let fixed_points = if variables <= max_unknown_variables {
-            find_fixed_points(&network, FIXED_POINT_LIMIT)
-        } else {
+        let fixed_points = if profile == "quick" && variables > 10 {
             Vec::new()
+        } else {
+            find_fixed_points(&network, FIXED_POINT_LIMIT)
         };
         infos.push(BbmInfo {
             id: raw_id,
@@ -944,8 +944,7 @@ fn bbm_cases(profile: &str, out_dir: &Path, bbm_dir: &Path) -> Result<Vec<CaseSp
         // Eight smallest models, so the quick profile stays fast and reproducible.
         infos.iter().take(8).collect()
     } else {
-        // Keep the comprehensive run focused on models up to 50 variables.
-        infos.iter().filter(|info| info.variables <= 50).collect()
+        infos.iter().collect()
     };
 
     let mut cases = Vec::new();
@@ -971,11 +970,7 @@ fn bbm_cases(profile: &str, out_dir: &Path, bbm_dir: &Path) -> Result<Vec<CaseSp
             ),
         });
 
-        let unknown_eligible = if profile == "quick" {
-            info.variables <= 10
-        } else {
-            info.variables <= 50
-        };
+        let unknown_eligible = profile != "quick" || info.variables <= 10;
         if !unknown_eligible || info.fixed_points.is_empty() {
             continue;
         }
@@ -1058,6 +1053,9 @@ fn find_fixed_points(network: &BooleanNetwork, limit: usize) -> Vec<Vec<bool>> {
         .collect::<BTreeMap<_, _>>();
 
     let solver = z3::Solver::new();
+    let mut params = Params::new();
+    params.set_u32("timeout", 5_000);
+    solver.set_params(&params);
     for variable in &variables {
         if let Some(function) = network.get_update_function(*variable) {
             let Some(expression) = fn_update_to_z3(function, &atoms) else {
