@@ -1,4 +1,3 @@
-use crate::bn_inference::Encoder;
 use crate::bn_inference::InferenceProblem;
 use crate::bn_inference::ProblemEncoder;
 use crate::bn_inference::constraints::{StateIsFixedPoint, ValueComparison, space_bounds};
@@ -6,6 +5,7 @@ use crate::bn_inference::integration_tests::{
     assert_sidecars_block_solver, for_each_monotonicity_encoding, prepare_solver_for_exact,
     problem_from_aeon,
 };
+use crate::bn_inference::{DEFAULT_MAX_SPEC_EXPANSION_ARITY, Encoder};
 use crate::smt_solver::FnSpec;
 use crate::smt_solver::SoftConstraintStrategy;
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
@@ -109,7 +109,14 @@ fn fully_specified_breaks_monotonicity() {
 
     for_each_monotonicity_encoding(|encoding| {
         let problem = InferenceProblem::from_partially_specified_network(&psbn).unwrap();
-        let encoder = ProblemEncoder::prepare(problem, true, encoding, true).unwrap();
+        let encoder = ProblemEncoder::prepare(
+            problem,
+            true,
+            encoding,
+            true,
+            DEFAULT_MAX_SPEC_EXPANSION_ARITY,
+        )
+        .unwrap();
         assert_sidecars_block_solver(encoder)?;
         Ok(())
     })
@@ -131,7 +138,14 @@ fn fully_specified_breaks_essentiality() {
 
     for_each_monotonicity_encoding(|encoding| {
         let problem = InferenceProblem::from_partially_specified_network(&psbn).unwrap();
-        let encoder = ProblemEncoder::prepare(problem, true, encoding, true).unwrap();
+        let encoder = ProblemEncoder::prepare(
+            problem,
+            true,
+            encoding,
+            true,
+            DEFAULT_MAX_SPEC_EXPANSION_ARITY,
+        )
+        .unwrap();
         assert_sidecars_block_solver(encoder)?;
         Ok(())
     })
@@ -150,9 +164,14 @@ fn into_solver_requires_sidecar_check() {
     .unwrap();
 
     let problem = InferenceProblem::from_partially_specified_network(&psbn).unwrap();
-    let mut encoder =
-        ProblemEncoder::prepare(problem, true, MonotonicityEncoding::InstantiatedEager, true)
-            .unwrap();
+    let mut encoder = ProblemEncoder::prepare(
+        problem,
+        true,
+        MonotonicityEncoding::InstantiatedEager,
+        true,
+        DEFAULT_MAX_SPEC_EXPANSION_ARITY,
+    )
+    .unwrap();
     let Err(err) = encoder.into_solver(SoftConstraintStrategy::HARD, None) else {
         panic!("into_solver must reject a skipped sidecar check");
     };
@@ -209,8 +228,13 @@ fn fully_specified_trap_space_spec_is_not_quantified() -> Result<(), anyhow::Err
     };
 
     let problem = problem_from_aeon(aeon)?;
-    let encoder =
-        ProblemEncoder::prepare(problem, true, MonotonicityEncoding::InstantiatedEager, true)?;
+    let encoder = ProblemEncoder::prepare(
+        problem,
+        true,
+        MonotonicityEncoding::InstantiatedEager,
+        true,
+        DEFAULT_MAX_SPEC_EXPANSION_ARITY,
+    )?;
     let (b, spec) = spec_of(&encoder);
     let encoded = encoder.encode_update_function_spec(b, spec);
     let formula = encoded
@@ -224,7 +248,7 @@ fn fully_specified_trap_space_spec_is_not_quantified() -> Result<(), anyhow::Err
 
     // The expansion cutoff is configurable; lowering it keeps the quantified form.
     let problem = problem_from_aeon(aeon)?;
-    let encoder = ProblemEncoder::prepare_with_max_spec_expansion_arity(
+    let encoder = ProblemEncoder::prepare(
         problem,
         true,
         MonotonicityEncoding::InstantiatedEager,

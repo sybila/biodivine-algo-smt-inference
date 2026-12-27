@@ -599,7 +599,7 @@ fn main() -> Result<(), anyhow::Error> {
 
     info!("Inference problem initialized. Creating solver...");
 
-    let mut encoder = ProblemEncoder::prepare_with_max_spec_expansion_arity(
+    let mut encoder = ProblemEncoder::prepare(
         inference_problem,
         args.propagate_observations.unwrap_or(true),
         monotonicity_encoding,

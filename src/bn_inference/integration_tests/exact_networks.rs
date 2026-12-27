@@ -282,7 +282,13 @@ fn essentiality_negative() -> Result<(), anyhow::Error> {
 
     for_each_monotonicity_encoding(|encoding| {
         let problem = InferenceProblem::from_partially_specified_network(&bn)?;
-        let encoder = ProblemEncoder::prepare(problem, true, encoding, true)?;
+        let encoder = ProblemEncoder::prepare(
+            problem,
+            true,
+            encoding,
+            true,
+            crate::bn_inference::DEFAULT_MAX_SPEC_EXPANSION_ARITY,
+        )?;
         assert_sidecars_block_solver(encoder)?;
         Ok(())
     })
@@ -307,7 +313,13 @@ fn monotonicity_positive() -> Result<(), anyhow::Error> {
             .unwrap();
 
         let problem = InferenceProblem::from_partially_specified_network(&bn_neg)?;
-        let encoder = ProblemEncoder::prepare(problem, true, encoding, true)?;
+        let encoder = ProblemEncoder::prepare(
+            problem,
+            true,
+            encoding,
+            true,
+            crate::bn_inference::DEFAULT_MAX_SPEC_EXPANSION_ARITY,
+        )?;
         assert_sidecars_block_solver(encoder)?;
         Ok(())
     })
@@ -322,7 +334,13 @@ fn monotonicity_negative() -> Result<(), anyhow::Error> {
 
     for_each_monotonicity_encoding(|encoding| {
         let problem = InferenceProblem::from_partially_specified_network(&bn)?;
-        let encoder = ProblemEncoder::prepare(problem, true, encoding, true)?;
+        let encoder = ProblemEncoder::prepare(
+            problem,
+            true,
+            encoding,
+            true,
+            crate::bn_inference::DEFAULT_MAX_SPEC_EXPANSION_ARITY,
+        )?;
         assert_sidecars_block_solver(encoder)?;
 
         // Now make the update function negative in `a` and check that the solver is sat.

@@ -142,7 +142,13 @@ fn prepare_exact_solver_with(
     enumeration: Option<&EnumerationOptions>,
     strategy: SoftConstraintStrategy,
 ) -> Result<(ProblemEncoder, Solver), anyhow::Error> {
-    let mut encoder = ProblemEncoder::prepare(problem, propagate_observations, encoding, true)?;
+    let mut encoder = ProblemEncoder::prepare(
+        problem,
+        propagate_observations,
+        encoding,
+        true,
+        crate::bn_inference::DEFAULT_MAX_SPEC_EXPANSION_ARITY,
+    )?;
     anyhow::ensure!(
         encoder.check_sidecars()?,
         "sidecar checks must hold before into_solver"
@@ -164,7 +170,13 @@ fn prepare_solver_for_optimize(
     propagate_observations: bool,
     encoding: MonotonicityEncoding,
 ) -> Result<(ProblemEncoder, Solver), anyhow::Error> {
-    let mut encoder = ProblemEncoder::prepare(problem, propagate_observations, encoding, true)?;
+    let mut encoder = ProblemEncoder::prepare(
+        problem,
+        propagate_observations,
+        encoding,
+        true,
+        crate::bn_inference::DEFAULT_MAX_SPEC_EXPANSION_ARITY,
+    )?;
     anyhow::ensure!(
         encoder.check_sidecars()?,
         "sidecar checks must hold before into_solver"

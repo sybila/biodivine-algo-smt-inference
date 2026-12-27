@@ -1,6 +1,6 @@
 use super::{
-    DEFAULT_MAX_SPEC_EXPANSION_ARITY, Encoder, PerturbationEncoder, PerturbationSymbol,
-    ProblemEncoder, SidecarChecks, UpdateFunctionSpec,
+    Encoder, PerturbationEncoder, PerturbationSymbol, ProblemEncoder, SidecarChecks,
+    UpdateFunctionSpec,
 };
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{
@@ -168,28 +168,14 @@ impl ProblemEncoder {
     /// Fully specified monotonicity and essentiality constraints queue a `SidecarQuery`
     /// for [`Self::check_sidecars`].
     ///
+    /// `max_spec_expansion_arity` is the largest arity of a fully specified update function
+    /// whose subspace specification is expanded into a quantifier-free formula (see
+    /// [`crate::bn_inference::DEFAULT_MAX_SPEC_EXPANSION_ARITY`]); wider functions keep a
+    /// quantified specification.
+    ///
     /// Each inferred perturbation value gets its own atom here. Fails if a perturbation
     /// names an unknown variable or a fixed value outside the variable's domain.
     pub fn prepare(
-        problem: InferenceProblem,
-        propagate_observations: bool,
-        monotonicity: MonotonicityEncoding,
-        optimize_boolean_quantifiers: bool,
-    ) -> Result<Self, anyhow::Error> {
-        Self::prepare_with_max_spec_expansion_arity(
-            problem,
-            propagate_observations,
-            monotonicity,
-            optimize_boolean_quantifiers,
-            DEFAULT_MAX_SPEC_EXPANSION_ARITY,
-        )
-    }
-
-    /// Same as [`Self::prepare`], but allows setting the largest arity of a fully specified
-    /// update function whose subspace specification is expanded into a quantifier-free formula
-    /// (see [`DEFAULT_MAX_SPEC_EXPANSION_ARITY`]). Wider functions keep a quantified
-    /// specification.
-    pub fn prepare_with_max_spec_expansion_arity(
         problem: InferenceProblem,
         propagate_observations: bool,
         monotonicity: MonotonicityEncoding,
