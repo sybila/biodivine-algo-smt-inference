@@ -565,17 +565,16 @@ fn relations_work_with_maximal_trap_space_enumeration() -> Result<(), anyhow::Er
     for encoding in super::MONOTONICITY_ENCODINGS {
         let problem = problem_from_aeon(sat_model)?;
         let variables = Vec::from_iter(problem.variables());
-        // Maximality is assessed within the target `a = 1, b = *`.
-        let target = BTreeMap::from([(variables[0], One), (variables[1], Any)]);
         let result = enumerate_maximal_trap_spaces(
             problem,
-            &target,
+            "M",
             &MaximalTrapSpacesOptions {
                 encoding,
                 ..Default::default()
             },
         )?;
-        // With `f_a = 1` and `f_b = b`, the only maximal trap space is `a = 1, b = *`.
+        // With `f_a = 1` and `f_b = b`, the only maximal trap space satisfying the bindings
+        // (`a = 1, b = *`) and the disjointness constraint is `a = 1, b = *`.
         assert_eq!(
             result,
             vec![BTreeMap::from([(variables[0], One), (variables[1], Any)])],
@@ -585,7 +584,7 @@ fn relations_work_with_maximal_trap_space_enumeration() -> Result<(), anyhow::Er
         let problem = problem_from_aeon(unsat_model)?;
         let result = enumerate_maximal_trap_spaces(
             problem,
-            &target,
+            "M",
             &MaximalTrapSpacesOptions {
                 encoding,
                 ..Default::default()

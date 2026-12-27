@@ -12,15 +12,18 @@
 //! `full` profiles. See `data/benchmarks/maximal-trap-spaces/README.md`.
 
 use anyhow::{Context, Result, bail};
+use biodivine_algo_smt_inference::bn_inference::constraints::VariableInSpaceBinding;
 use biodivine_algo_smt_inference::bn_inference::{
-    InferenceProblem, MaximalTrapSpacesOptions, SpaceValue, for_each_maximal_trap_space,
+    Encoder, InferenceConstraint, InferenceProblem, MaximalTrapSpacesOptions, SpaceValue,
+    for_each_maximal_trap_space,
 };
+use biodivine_algo_smt_inference::smt_solver::Solver;
 use biodivine_algo_smt_inference::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use biodivine_lib_param_bn::{BinaryOp, BooleanNetwork, FnUpdate, ModelAnnotation, VariableId};
 use clap::{Parser, Subcommand};
 use log::{LevelFilter, Log, Metadata, Record};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -39,6 +42,10 @@ const ALL_ENCODINGS: &[&str] = &[
     "quantified-individual",
     "quantified-merge",
 ];
+
+/// Name of the declared space the harness enumerates. The space is declared by the harness for
+/// every case; generated models do not need to declare it.
+const BENCH_SPACE: &str = "M";
 
 #[derive(Parser)]
 #[command(about = "Internal benchmarks for maximal trap space enumeration.")]
@@ -125,15 +132,22 @@ struct SingleArgs {
     /// Path to the `.aeon` model.
     #[arg(long)]
     model: PathBuf,
-    /// Target space: `-` for all `*`, or one character (`0`, `1`, `*`) per variable in model order.
+    /// Name of the declared space to enumerate. The harness declares the space in the problem
+    /// when the model does not declare it, and constrains it from `--target`.
+    #[arg(long, default_value = BENCH_SPACE)]
+    space: String,
+    /// Target subspace constraint: `-` for no constraint (all `*`), or one character (`0`, `1`,
+    /// `*`) per variable in model order. A `0` or `1` fixes that variable of the enumerated space
+    /// (equivalent to `M ⊆ target` for a Boolean target).
     #[arg(long, default_value = "-")]
     target: String,
+    /// Require the enumerated space to be a proper subspace of the universal space (`M != top`),
+    /// i.e. at least one variable of the space is fixed.
+    #[arg(long)]
+    proper: bool,
     /// Monotonicity encoding.
     #[arg(long, default_value = "instantiated-eager")]
     encoding: String,
-    /// Whether the target itself is a candidate.
-    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
-    include_target: bool,
     /// Optional solution limit.
     #[arg(long)]
     max_solutions: Option<usize>,
@@ -430,6 +444,80 @@ fn load_problem(model_path: &Path) -> Result<(InferenceProblem, BooleanNetwork, 
     Ok((problem, psbn, variables))
 }
 
+/// Requires the declared space to be a proper subspace of the universal space: at least one of
+/// its variables is fixed. This reworks the old `include_target = false` benchmark option: the
+/// library enumerator itself has no target notion, so "maximal proper trap spaces" is expressed
+/// as an ordinary constraint on the enumerated space.
+#[derive(Debug)]
+struct ProperSpace {
+    space: String,
+}
+
+impl InferenceConstraint for ProperSpace {
+    fn validate(&self, problem: &InferenceProblem) -> Result<()> {
+        if problem.get_space(&self.space).is_none() {
+            bail!("Space `{}` is not declared.", self.space);
+        }
+        Ok(())
+    }
+
+    fn assert_self(&self, encoder: &dyn Encoder, solver: &mut Solver) -> Result<()> {
+        let space = encoder
+            .problem()
+            .get_space(&self.space)
+            .expect("the space is validated");
+        let fixed = encoder
+            .problem()
+            .variables()
+            .map(|variable| {
+                let low = encoder
+                    .state_atom(space.low(), variable)
+                    .as_bool()
+                    .expect("benchmark spaces are Boolean")
+                    .clone();
+                let high = encoder
+                    .state_atom(space.high(), variable)
+                    .as_bool()
+                    .expect("benchmark spaces are Boolean")
+                    .clone();
+                low.iff(&high)
+            })
+            .collect::<Vec<_>>();
+        solver.assert(&Bool::or(&fixed))?;
+        Ok(())
+    }
+}
+
+/// Declare `space` in `problem`, bind the target subspace constraints from `target` (`0` / `1`
+/// fix the variable, `*` leaves it free, which is equivalent to `M ⊆ target` for Boolean models),
+/// and optionally require the space to be proper.
+fn apply_space_constraints(
+    mut problem: InferenceProblem,
+    space: &str,
+    target: &BTreeMap<VariableId, SpaceValue>,
+    proper: bool,
+) -> Result<InferenceProblem> {
+    if problem.get_space(space).is_none() {
+        problem.declare_space(space)?;
+    }
+    for (variable, value) in target {
+        if *value == SpaceValue::Any {
+            continue;
+        }
+        problem.assert_constraint(VariableInSpaceBinding::new(
+            space,
+            *variable,
+            BTreeSet::from([*value]),
+        ))?;
+    }
+    if proper {
+        problem.assert_dyn_constraint(Box::new(ProperSpace {
+            space: space.to_string(),
+        }))?;
+    }
+    Ok(problem)
+}
+
 fn parse_target(variables: &[VariableId], spec: &str) -> Result<BTreeMap<VariableId, SpaceValue>> {
     let values: Vec<SpaceValue> = if spec == "-" {
         vec![SpaceValue::Any; variables.len()]
@@ -486,14 +574,14 @@ fn single(args: SingleArgs) -> Result<()> {
 
     let result = run_single_inner(&args, &stats);
     let value = match result {
-        Ok((variables, free_variables, spaces, elapsed, stats)) => json!({
+        Ok((variables, spaces, elapsed, stats)) => json!({
             "status": "ok",
             "case_id": args.case_id,
             "encoding": args.encoding,
             "witness_expansion_cutoff": args.witness_expansion_cutoff,
             "variables": variables,
-            "free_variables": free_variables,
-            "include_target": args.include_target,
+            "space": args.space,
+            "proper": args.proper,
             "spaces": spaces,
             "max_solutions": args.max_solutions,
             "capped": args.max_solutions.is_some_and(|limit| spaces >= limit),
@@ -561,24 +649,20 @@ fn level_json(level: &LevelStats) -> Value {
 fn run_single_inner(
     args: &SingleArgs,
     stats: &Arc<Mutex<LogStats>>,
-) -> Result<(usize, usize, usize, f64, LogStats)> {
+) -> Result<(usize, usize, f64, LogStats)> {
     let encoding = parse_encoding(&args.encoding)?;
     let (problem, _model, variables) = load_problem(&args.model)?;
     let target = parse_target(&variables, &args.target)?;
-    let free_variables = target
-        .values()
-        .filter(|value| **value == SpaceValue::Any)
-        .count();
+    let problem = apply_space_constraints(problem, &args.space, &target, args.proper)?;
     let options = MaximalTrapSpacesOptions {
         encoding,
-        include_target: args.include_target,
         max_solutions: args.max_solutions,
         witness_expansion_cutoff: args.witness_expansion_cutoff,
         ..MaximalTrapSpacesOptions::default()
     };
     let start = Instant::now();
     let mut spaces = 0usize;
-    let run = for_each_maximal_trap_space(problem, &target, &options, |_space| {
+    let run = for_each_maximal_trap_space(problem, &args.space, &options, |_space| {
         spaces += 1;
         Ok(())
     });
@@ -588,7 +672,7 @@ fn run_single_inner(
         .expect("benchmark logger lock poisoned")
         .clone();
     run?;
-    Ok((variables.len(), free_variables, spaces, elapsed, snapshot))
+    Ok((variables.len(), spaces, elapsed, snapshot))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -601,7 +685,7 @@ struct CaseSpec {
     group: String,
     model: String,
     target: String,
-    include_target: bool,
+    proper: bool,
     encodings: String,
     description: String,
 }
@@ -631,15 +715,16 @@ fn generate(args: GenerateArgs) -> Result<()> {
     }
 
     let mut manifest =
-        String::from("id\tgroup\tmodel\ttarget\tinclude_target\tencodings\tdescription\n");
+        String::from("id\tgroup\tmodel\tspace\ttarget\tproper\tencodings\tdescription\n");
     for case in &cases {
         manifest.push_str(&format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             case.id,
             case.group,
             case.model,
+            BENCH_SPACE,
             case.target,
-            case.include_target,
+            case.proper,
             case.encodings,
             case.description.replace(['\t', '\n'], " "),
         ));
@@ -669,7 +754,7 @@ fn synthetic_case(
     group: &str,
     model_text: String,
     target: String,
-    include_target: bool,
+    proper: bool,
     encodings: &str,
     description: &str,
 ) -> SyntheticFile {
@@ -680,7 +765,7 @@ fn synthetic_case(
             group: group.to_string(),
             model: format!("{id}.aeon"),
             target,
-            include_target,
+            proper,
             encodings: encodings.to_string(),
             description: description.to_string(),
         },
@@ -777,7 +862,7 @@ fn synthetic_cases(profile: &str) -> Vec<SyntheticFile> {
             "synthetic",
             model,
             target,
-            true,
+            false,
             encodings,
             &description,
         ));
@@ -802,14 +887,15 @@ fn synthetic_cases(profile: &str) -> Vec<SyntheticFile> {
             "instantiated-eager,instantiated-lazy",
         );
         let n = 30;
+        let levels = n + 1;
         cases.push(synthetic_case(
             &format!("synthetic_identity_levels_n{n}"),
             "synthetic",
             identity_model(n),
             "-".to_string(),
-            false,
+            true,
             "instantiated-eager,instantiated-lazy",
-            &format!("identity network with {n} variables; 2*{n} maximal proper trap spaces at level 1 and {n} levels"),
+            &format!("identity network with {n} variables; 2*{n} maximal proper trap spaces at level 1 and {levels} levels (k = 0..={n})"),
         ));
     } else {
         add_or_hub(&mut cases, "2x3", 2, 3, true, &ALL_ENCODINGS.join(","));
@@ -856,14 +942,15 @@ fn synthetic_cases(profile: &str) -> Vec<SyntheticFile> {
             "instantiated-eager,instantiated-lazy",
         );
         for n in [30usize, 50] {
+            let levels = n + 1;
             cases.push(synthetic_case(
                 &format!("synthetic_identity_levels_n{n}"),
                 "synthetic",
                 identity_model(n),
                 "-".to_string(),
-                false,
+                true,
                 "instantiated-eager,instantiated-lazy",
-                &format!("identity network with {n} variables; 2*{n} maximal proper trap spaces at level 1 and {n} levels"),
+                &format!("identity network with {n} variables; 2*{n} maximal proper trap spaces at level 1 and {levels} levels (k = 0..={n})"),
             ));
         }
     }
@@ -970,10 +1057,10 @@ fn bbm_cases(profile: &str, out_dir: &Path, bbm_dir: &Path) -> Result<Vec<CaseSp
             group: "bbm-concrete".to_string(),
             model: concrete_file,
             target: "-".to_string(),
-            include_target: false,
+            proper: true,
             encodings: encodings.to_string(),
             description: format!(
-                "BBM {} {} ({} variables), concrete model (uninterpreted free inputs fixed to 0); universal target excluded",
+                "BBM {} {} ({} variables), concrete model (uninterpreted free inputs fixed to 0); proper space (universal space excluded)",
                 info.id, info.name, info.variables
             ),
         });
@@ -1024,10 +1111,10 @@ fn bbm_cases(profile: &str, out_dir: &Path, bbm_dir: &Path) -> Result<Vec<CaseSp
             group: "bbm-unknown-fixed-points".to_string(),
             model: unknown_file,
             target: "-".to_string(),
-            include_target: false,
+            proper: true,
             encodings: unknown_encodings.to_string(),
             description: format!(
-                "BBM {} {} ({} variables), unknown functions with topology and {}; universal target excluded",
+                "BBM {} {} ({} variables), unknown functions with topology and {}; proper space (universal space excluded)",
                 info.id, info.name, info.variables, fixed_point_note
             ),
         });
@@ -1166,8 +1253,9 @@ struct Task {
     group: String,
     encoding: String,
     model: PathBuf,
+    space: String,
     target: String,
-    include_target: bool,
+    proper: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1199,13 +1287,13 @@ fn run(args: RunArgs) -> Result<()> {
             continue;
         }
         let fields = line.split('\t').collect::<Vec<_>>();
-        if fields.len() < 7 {
+        if fields.len() < 8 {
             bail!(
-                "malformed manifest line {}: expected 7 tab-separated fields",
+                "malformed manifest line {}: expected 8 tab-separated fields",
                 line_index + 1
             );
         }
-        let encodings = fields[5]
+        let encodings = fields[6]
             .split(',')
             .map(str::trim)
             .filter(|it| !it.is_empty())
@@ -1218,8 +1306,9 @@ fn run(args: RunArgs) -> Result<()> {
                 group: fields[1].to_string(),
                 encoding: encoding.to_string(),
                 model: args.cases_dir.join(fields[2]),
-                target: fields[3].to_string(),
-                include_target: fields[4].parse().unwrap_or(true),
+                space: fields[3].to_string(),
+                target: fields[4].to_string(),
+                proper: fields[5].parse().unwrap_or(false),
             });
         }
     }
@@ -1323,16 +1412,19 @@ fn execute_task(exe: &Path, task: &Task, out_dir: &Path, limits: ExecutionLimits
         .arg("single")
         .arg("--model")
         .arg(&task.model)
+        .arg("--space")
+        .arg(&task.space)
         .arg("--target")
         .arg(&task.target)
         .arg("--encoding")
         .arg(&task.encoding)
-        .arg("--include-target")
-        .arg(task.include_target.to_string())
         .arg("--case-id")
         .arg(&task.case_id)
         .arg("--output")
         .arg(&json_path);
+    if task.proper {
+        command.arg("--proper");
+    }
     if let Some(limit) = limits.max_solutions {
         command.arg("--max-solutions").arg(limit.to_string());
     }
@@ -1500,7 +1592,8 @@ fn write_results(out_dir: &Path, results: &[TaskResult]) -> Result<()> {
         "time_per_space_s",
         "peak_rss_mb",
         "variables",
-        "free_variables",
+        "space",
+        "proper",
         "spaces",
         "max_solutions",
         "capped",
@@ -1553,7 +1646,14 @@ fn write_results(out_dir: &Path, results: &[TaskResult]) -> Result<()> {
             time_per_space,
             format!("{:.3}", result.peak_rss_kb as f64 / 1024.0),
             json_usize(result, "variables").to_string(),
-            json_usize(result, "free_variables").to_string(),
+            field(result, "space")
+                .and_then(|it| it.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            field(result, "proper")
+                .and_then(|it| it.as_bool())
+                .unwrap_or(false)
+                .to_string(),
             spaces.to_string(),
             max_solutions,
             capped,
