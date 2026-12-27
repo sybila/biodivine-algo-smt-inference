@@ -1,0 +1,6 @@
+# A non-Boolean model, used to check that maximal trap space enumeration rejects it clearly.
+x -?? x
+
+#! variable : x : max_value : 2
+
+#! space : declare : M

@@ -1,0 +1,31 @@
+# Minimal fully specified Boolean network for maximal trap space enumeration.
+#
+# `a` and `b` form a mutual activation (toggle) pair, and `c` copies `a`.
+# The network has two fixed points, `000` and `111`.
+#
+# The candidate space `M` is declared below with position constraints: it must be a proper
+# subspace of the universal space `top` and disjoint from `avoid`. The maximal trap spaces of
+# the network satisfying these constraints are `a = 0, b = 0, c = *` and
+# `a = 1, b = 1, c = *`.
+
+b -> a
+a -> b
+a -> c
+
+$a: b
+$b: a
+$c: a
+
+#! space : declare : top
+#! comparison : equal : `#top/a` : `*` :
+#! comparison : equal : `#top/b` : `*` :
+#! comparison : equal : `#top/c` : `*` :
+
+#! space : declare : avoid
+#! comparison : equal : `#avoid/a` : 0 :
+#! comparison : equal : `#avoid/b` : 1 :
+#! comparison : equal : `#avoid/c` : `*` :
+
+#! space : declare : M
+#! space : proper_subspace : M : top :
+#! space : disjoint : M : avoid :

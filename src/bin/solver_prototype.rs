@@ -1,7 +1,7 @@
 use biodivine_algo_smt_inference::bn_inference::constraints::SoftConstraint;
 use biodivine_algo_smt_inference::bn_inference::{
     BlockingAtom, DEFAULT_MAX_SPEC_EXPANSION_ARITY, EnumerationOptions, InferenceProblem,
-    ProblemEncoder,
+    MaximalTrapSpacesOptions, ProblemEncoder, for_each_maximal_trap_space,
 };
 use biodivine_algo_smt_inference::smt_solver::extensions::all_fixed_points_cegar::{
     AllFixedPointsCegarExtension, DEFAULT_MAX_CEX_PER_PROP_PER_ROUND,
@@ -16,8 +16,8 @@ use biodivine_algo_smt_inference::smt_solver::{
     DEFAULT_CNF_EXPANSION_CUTOFF, SoftConstraintStrategy, Solver,
 };
 use biodivine_lib_param_bn::{BooleanNetwork, ModelAnnotation, VariableId};
-use clap::Parser;
 use clap::builder::PossibleValuesParser;
+use clap::{Args, Parser, Subcommand};
 use log::{debug, error, info};
 use num_rational::BigRational;
 use num_traits::Zero;
@@ -50,9 +50,92 @@ fn parse_cex_per_prop_per_round(input: &str) -> Result<usize, String> {
     parse_positive_count(input, "counterexamples per property and round")
 }
 
+// SMT solver and encoding options shared by all commands. They are global clap arguments, so
+// they may be given before or after the command name.
+#[derive(Args, Clone, Debug)]
+struct SolverOptions {
+    /// Used SMT monotonicity encoding type.
+    ///
+    // TODO: Perhaps rename this flag to `--monotonicity-encoding`. It stays `--solver`
+    // for now so the benchmark harness can call this binary and the deprecated one
+    // the same way.
+    #[clap(long, global = true, value_parser = PossibleValuesParser::new(["instantiated-eager", "instantiated-lazy", "quantified-individual", "quantified-merge"]), default_value = "instantiated-eager")]
+    solver: String,
+
+    /// Automatically eliminates some simple Boolean universal quantifiers.
+    /// This is relevant mainly for quantified-individual monotonicity encoding.
+    #[clap(long, global = true, default_value = "true")]
+    boolean_quantifier_optimization: Option<bool>,
+
+    /// Automatically propagates exact state observations and the space bounds fixed by trap-space
+    /// bindings, simplifying the SMT query
+    #[clap(long, global = true, default_value = "true")]
+    propagate_observations: Option<bool>,
+
+    /// A search heuristic that makes the solver prefer `*` for space values that are not
+    /// directly specified. This can help reduce the number of added trap space lemmas (under
+    /// instantiated strategies). It changes only which solution is found first, not which
+    /// solutions exist.
+    #[clap(long, global = true, default_value = "true")]
+    bias_subspaces_to_any: Option<bool>,
+
+    /// When solving a problem involving trap space constraints with the `instantiated-lazy`
+    /// strategy, only add the consistency lemmas between the trap spaces of an update function
+    /// once its other trap-space lemmas hold. Currently enabled by default.
+    #[clap(long, global = true, default_value = "true")]
+    defer_lazy_consistency_lemmas: Option<bool>,
+
+    /// When solving a problem involving trap space constraints with an `instantiated-*` strategy,
+    /// a consistency lemma between two trap spaces whose CNF has at most this many clauses is
+    /// asserted as that CNF, a larger one as a single disjunction (`0`: always a single
+    /// disjunction).
+    #[clap(long, global = true, default_value_t = DEFAULT_CNF_EXPANSION_CUTOFF)]
+    cnf_expansion_cutoff: u64,
+
+    /// The largest number of non-monotone arguments of a fully specified update function whose
+    /// trap-space or cube specification is expanded into a quantifier-free formula (`2^k`
+    /// extreme-point inputs for `k` non-monotone arguments). With no declared monotone arguments
+    /// this is its arity. Functions with more non-monotone arguments keep a quantified
+    /// specification, which Z3 may fail to decide when the space bounds are symbolic.
+    #[clap(long, global = true, default_value_t = DEFAULT_MAX_SPEC_EXPANSION_ARITY)]
+    max_spec_expansion_arity: usize,
+
+    /// Log level verbosity. Flag `-v` sets log level to 'info'. Manually, you can specify: 'trace', 'debug', 'info', 'warn', or 'error'.
+    /// Settings 'info', 'debug' and 'trace' also enable verbose logging within Z3.
+    #[arg(
+        long,
+        short,
+        global = true,
+        num_args = 0..=1,
+        default_missing_value = "info",
+        require_equals = true,
+        value_parser = ["trace", "debug", "info", "warn", "error"]
+    )]
+    verbose: Option<String>,
+}
+
 #[derive(Parser)]
 #[clap(about = "New-stack SMT prototype for BN inference.")]
-struct Arguments {
+struct Cli {
+    #[command(flatten)]
+    solver: SolverOptions,
+
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Infer a model (and optionally enumerate solutions).
+    Infer(InferArgs),
+    /// Enumerate maximal trap spaces of a declared candidate space.
+    #[command(name = "maximal-trap-spaces")]
+    MaximalTrapSpaces(MaximalTrapSpacesArgs),
+}
+
+/// Options of the `infer` command.
+#[derive(Args)]
+struct InferArgs {
     /// Path to an AEON file with a PSBN model and fixed point annotations.
     model_path: String,
 
@@ -62,56 +145,10 @@ struct Arguments {
     #[clap(short, long)]
     output_path: Option<String>,
 
-    /// Used SMT monotonicity encoding type.
-    ///
-    // TODO: Perhaps rename this flag to `--monotonicity-encoding`. It stays `--solver`
-    // for now so the benchmark harness can call this binary and the deprecated one
-    // the same way.
-    #[clap(long, value_parser = PossibleValuesParser::new(["instantiated-eager", "instantiated-lazy", "quantified-individual", "quantified-merge"]), default_value = "instantiated-eager")]
-    solver: String,
-
     /// How soft constraints are treated: `hard` asserts them, `enforced` optimizes them,
     /// `forbidden` rejects any problem that contains them, `ignored` records them without enforcing.
     #[clap(long, value_parser = PossibleValuesParser::new(["hard", "enforced", "forbidden", "ignored"]), default_value = "forbidden")]
     soft_constraint_strategy: String,
-
-    /// Automatically eliminates some simple Boolean universal quantifiers.
-    /// This is relevant mainly for quantified-individual monotonicity encoding.
-    #[clap(long, default_value = "true")]
-    boolean_quantifier_optimization: Option<bool>,
-
-    /// Automatically propagates exact state observations and the space bounds fixed by trap-space
-    /// bindings, simplifying the SMT query
-    #[clap(long, default_value = "true")]
-    propagate_observations: Option<bool>,
-
-    /// A search heuristic that makes the solver prefer `*` for space values that are not
-    /// directly specified. This can help reduce the number of added trap space lemmas (under
-    /// instantiated strategies). It changes only which solution is found first, not which
-    /// solutions exist.
-    #[clap(long, default_value = "true")]
-    bias_subspaces_to_any: Option<bool>,
-
-    /// When solving a problem involving trap space constraints with the `instantiated-lazy`
-    /// strategy, only add the consistency lemmas between the trap spaces of an update function
-    /// once its other trap-space lemmas hold. Currently enabled by default.
-    #[clap(long, default_value = "true")]
-    defer_lazy_consistency_lemmas: Option<bool>,
-
-    /// When solving a problem involving trap space constraints with an `instantiated-*` strategy,
-    /// a consistency lemma between two trap spaces whose CNF has at most this many clauses is
-    /// asserted as that CNF, a larger one as a single disjunction (`0`: always a single
-    /// disjunction).
-    #[clap(long, default_value_t = DEFAULT_CNF_EXPANSION_CUTOFF)]
-    cnf_expansion_cutoff: u64,
-
-    /// The largest number of non-monotone arguments of a fully specified update function whose
-    /// trap-space or cube specification is expanded into a quantifier-free formula (`2^k`
-    /// extreme-point inputs for `k` non-monotone arguments). With no declared monotone arguments
-    /// this is its arity. Functions with more non-monotone arguments keep a quantified
-    /// specification, which Z3 may fail to decide when the space bounds are symbolic.
-    #[clap(long, default_value_t = DEFAULT_MAX_SPEC_EXPANSION_ARITY)]
-    max_spec_expansion_arity: usize,
 
     /// If set to `true`, the solver will print the inferred update functions for all variables.
     #[clap(long, default_value = "false")]
@@ -198,6 +235,55 @@ struct Arguments {
     print_cegar_candidates: bool,
 }
 
+/// Options of the `maximal-trap-spaces` command.
+#[derive(Args)]
+struct MaximalTrapSpacesArgs {
+    /// Path to an AEON file with a PSBN model and annotations.
+    model_path: String,
+
+    /// Name of the candidate space declared in the input model (e.g., `space : declare : M`).
+    /// The model can constrain this space with position relations or variable bindings; the
+    /// enumerator adds trapness and maximality itself.
+    #[clap(long, value_name = "NAME")]
+    space: String,
+
+    /// Maximum number of maximal trap spaces to report (at least 1; unlimited by default).
+    #[clap(long = "solutions", value_parser = parse_solution_count)]
+    solutions: Option<usize>,
+
+    /// Named concrete fixed perturbation whose perturbed network is used to evaluate trap spaces.
+    /// The perturbation must be declared in the model and must not use candidate (`may`) or
+    /// inferred (`?`) entries.
+    #[clap(long)]
+    perturbation: Option<String>,
+
+    /// Maximum number of non-monotonic `*` regulators for which the `¬TrapSpace(X)` blocker
+    /// enumerates the box's input points concretely instead of using a fresh witness constant.
+    /// Monotonic regulators take only their worst-case extreme value. Default: 5.
+    #[clap(long, default_value_t = 5)]
+    witness_expansion_cutoff: usize,
+
+    /// Output format: `text` prints one `space: var = value, ...` line per space, `json` prints
+    /// an array of objects mapping variable names to `"0"`, `"1"`, or `"*"`.
+    #[clap(long, value_parser = PossibleValuesParser::new(["text", "json"]), default_value = "text")]
+    output_format: String,
+}
+
+/// The selected output format of `maximal-trap-spaces`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OutputFormat {
+    Text,
+    Json,
+}
+
+fn parse_output_format(output_format: &str) -> Result<OutputFormat, anyhow::Error> {
+    match output_format {
+        "text" => Ok(OutputFormat::Text),
+        "json" => Ok(OutputFormat::Json),
+        other => anyhow::bail!("Unknown output format: {other}"),
+    }
+}
+
 fn soft_constraint_strategy(soft_constraint_strategy: &str) -> SoftConstraintStrategy {
     match soft_constraint_strategy {
         "hard" => SoftConstraintStrategy::HARD,
@@ -230,7 +316,7 @@ fn parse_monotonicity_encoding(
 }
 
 /// Whether any part of a solution is printed (besides its header).
-fn has_printable_details(args: &Arguments) -> bool {
+fn has_printable_details(args: &InferArgs) -> bool {
     args.print_update_rules
         || args.print_state_valuations
         || args.print_perturbations
@@ -244,7 +330,7 @@ fn report_solution(
     solver: &Solver,
     model: &Model,
     psbn: &BooleanNetwork,
-    args: &Arguments,
+    args: &InferArgs,
     index: Option<usize>,
 ) -> Result<(), anyhow::Error> {
     if let Some(output_path) = &args.output_path {
@@ -310,7 +396,7 @@ fn print_cegar_candidate(
     functions: &BTreeMap<String, IntFunction>,
     counterexamples: &[(String, Vec<Vec<u32>>)],
     psbn: &BooleanNetwork,
-    args: &Arguments,
+    args: &InferArgs,
 ) -> Result<(), anyhow::Error> {
     // First print the counterexample fixed-points.
     println!("--- Counterexamples ---");
@@ -344,7 +430,7 @@ fn print_details(
     solver: Option<&Solver>,
     model: &Model,
     psbn: &BooleanNetwork,
-    args: &Arguments,
+    args: &InferArgs,
 ) -> Result<(), anyhow::Error> {
     if let Some(solver) = solver
         && args.print_update_rules
@@ -538,14 +624,8 @@ fn format_bound(bound: Option<Dynamic>) -> String {
     }
 }
 
-fn main() -> Result<(), anyhow::Error> {
-    let args = Arguments::parse();
-    let soft_strategy = soft_constraint_strategy(&args.soft_constraint_strategy);
-    let monotonicity_encoding = parse_monotonicity_encoding(&args.solver)?;
-    let args = Rc::new(args);
-    let start = Instant::now();
-
-    if let Some(ref log_level_str) = args.verbose {
+fn init_logging(options: &SolverOptions) {
+    if let Some(ref log_level_str) = options.verbose {
         let filter = match log_level_str.as_str() {
             "trace" => log::LevelFilter::Trace,
             "debug" => log::LevelFilter::Debug,
@@ -566,22 +646,21 @@ fn main() -> Result<(), anyhow::Error> {
     if log::max_level() >= log::LevelFilter::Info {
         set_global_param("verbose", "1");
     }
+}
 
-    let model_string = std::fs::read_to_string(&args.model_path)?;
+/// Load an `.aeon` model and initialize its inference problem, including soft constraint weights
+/// (so that a command can decide how to handle them).
+fn load_inference_problem(
+    model_path: &str,
+) -> Result<(Rc<BooleanNetwork>, InferenceProblem), anyhow::Error> {
+    let model_string = std::fs::read_to_string(model_path)?;
     let psbn = BooleanNetwork::try_from(model_string.as_str()).map_err(anyhow::Error::msg)?;
     let psbn = Rc::new(psbn.name_implicit_parameters());
 
     info!("Reading the annotations of the model...");
-
     let annotations = ModelAnnotation::from_model_string(&model_string);
 
-    info!(
-        "Building solver using `{}` soft constraint strategy and `{}` monotonicity encoding...",
-        args.soft_constraint_strategy, args.solver
-    );
-
     let mut inference_problem = InferenceProblem::new();
-
     for var in psbn.variables() {
         let name = psbn.get_variable_name(var);
         let max_value = annotations
@@ -593,19 +672,34 @@ fn main() -> Result<(), anyhow::Error> {
     }
 
     inference_problem.initialize_regulations(psbn.as_graph())?;
-    inference_problem.initialize_update_expressions(&psbn)?;
+    inference_problem.initialize_update_expressions(psbn.as_ref())?;
     inference_problem.initialize_regulation_constraints(psbn.as_graph())?;
+    inference_problem.initialize_constraints_and_weights(psbn.as_ref(), &annotations)?;
 
-    inference_problem.initialize_constraints_and_weights(&psbn, &annotations)?;
+    Ok((psbn, inference_problem))
+}
+
+fn run_infer(options: &SolverOptions, args: InferArgs) -> Result<(), anyhow::Error> {
+    let soft_strategy = soft_constraint_strategy(&args.soft_constraint_strategy);
+    let monotonicity_encoding = parse_monotonicity_encoding(&options.solver)?;
+    let args = Rc::new(args);
+    let start = Instant::now();
+
+    info!(
+        "Building solver using `{}` soft constraint strategy and `{}` monotonicity encoding...",
+        args.soft_constraint_strategy, options.solver
+    );
+
+    let (psbn, inference_problem) = load_inference_problem(&args.model_path)?;
 
     info!("Inference problem initialized. Creating solver...");
 
     let mut encoder = ProblemEncoder::prepare(
         inference_problem,
-        args.propagate_observations.unwrap_or(true),
+        options.propagate_observations.unwrap_or(true),
         monotonicity_encoding,
-        args.boolean_quantifier_optimization.unwrap_or(true),
-        args.max_spec_expansion_arity,
+        options.boolean_quantifier_optimization.unwrap_or(true),
+        options.max_spec_expansion_arity,
     )?;
     if !encoder.check_sidecars()? {
         info!("Sidecar check is UNSAT.");
@@ -627,15 +721,15 @@ fn main() -> Result<(), anyhow::Error> {
         all_fixed_points.set_max_cex_per_prop_per_round(args.cegar_max_cex_per_prop_per_round);
     }
     if let Some(trap_spaces) = solver.find_extension_mut::<InstantiatedEagerTrapSpaces>() {
-        trap_spaces.set_cnf_expansion_cutoff(args.cnf_expansion_cutoff);
+        trap_spaces.set_cnf_expansion_cutoff(options.cnf_expansion_cutoff);
     }
     if let Some(trap_spaces) = solver.find_extension_mut::<InstantiatedLazyTrapSpaces>() {
         trap_spaces
-            .set_defer_consistency_lemmas(args.defer_lazy_consistency_lemmas.unwrap_or(true));
-        trap_spaces.set_cnf_expansion_cutoff(args.cnf_expansion_cutoff);
+            .set_defer_consistency_lemmas(options.defer_lazy_consistency_lemmas.unwrap_or(true));
+        trap_spaces.set_cnf_expansion_cutoff(options.cnf_expansion_cutoff);
     }
 
-    if args.bias_subspaces_to_any.unwrap_or(true) {
+    if options.bias_subspaces_to_any.unwrap_or(true) {
         encoder.bias_subspaces_to_any(&mut solver);
     }
 
@@ -710,7 +804,7 @@ fn main() -> Result<(), anyhow::Error> {
         );
         let found = solver.check_enumerate(|solver, model, index| {
             info!("Found valid solution {index}.");
-            report_solution(&encoder, solver, model, &psbn, &args, Some(index))?;
+            report_solution(&encoder, solver, model, &psbn, args.as_ref(), Some(index))?;
             current_solution.set(index + 1);
             // Reset the counters of intermediate models and CEGAR candidates.
             intermediate_models.set(0);
@@ -721,7 +815,7 @@ fn main() -> Result<(), anyhow::Error> {
     } else {
         match solver.check()? {
             Some(model) => {
-                report_solution(&encoder, &solver, &model, &psbn, &args, None)?;
+                report_solution(&encoder, &solver, &model, &psbn, args.as_ref(), None)?;
                 true
             }
             None => false,
@@ -736,4 +830,77 @@ fn main() -> Result<(), anyhow::Error> {
     }
 
     Ok(())
+}
+
+fn run_maximal_trap_spaces(
+    options: &SolverOptions,
+    args: MaximalTrapSpacesArgs,
+) -> Result<(), anyhow::Error> {
+    let encoding = parse_monotonicity_encoding(&options.solver)?;
+    let output_format = parse_output_format(&args.output_format)?;
+
+    let (_psbn, problem) = load_inference_problem(&args.model_path)?;
+    let variables = problem.variables().collect::<Vec<_>>();
+    let names = variables
+        .iter()
+        .map(|variable| (*variable, problem[*variable].name.clone()))
+        .collect::<BTreeMap<_, _>>();
+    let space_name = args.space;
+
+    let trap_options = MaximalTrapSpacesOptions {
+        encoding,
+        propagate_observations: options.propagate_observations.unwrap_or(true),
+        optimize_boolean_quantifiers: options.boolean_quantifier_optimization.unwrap_or(true),
+        max_spec_expansion_arity: options.max_spec_expansion_arity,
+        max_solutions: args.solutions,
+        perturbation: args.perturbation,
+        witness_expansion_cutoff: args.witness_expansion_cutoff,
+        bias_subspaces_to_any: options.bias_subspaces_to_any.unwrap_or(true),
+        defer_lazy_consistency_lemmas: options.defer_lazy_consistency_lemmas.unwrap_or(true),
+        cnf_expansion_cutoff: options.cnf_expansion_cutoff,
+    };
+
+    info!("Enumerating maximal trap spaces of space `{space_name}`...");
+
+    match output_format {
+        OutputFormat::Text => {
+            for_each_maximal_trap_space(problem, &space_name, &trap_options, |space| {
+                let values = variables
+                    .iter()
+                    .map(|variable| format!("{} = {}", names[variable], space[variable]))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                println!("space: {values}");
+                Ok(())
+            })?;
+        }
+        OutputFormat::Json => {
+            print!("[");
+            let mut first = true;
+            for_each_maximal_trap_space(problem, &space_name, &trap_options, |space| {
+                if !first {
+                    print!(",");
+                }
+                first = false;
+                let object = variables
+                    .iter()
+                    .map(|variable| (names[variable].as_str(), space[variable].to_string()))
+                    .collect::<BTreeMap<_, _>>();
+                print!("{}", serde_json::to_string(&object)?);
+                Ok(())
+            })?;
+            println!("]");
+        }
+    }
+
+    Ok(())
+}
+
+fn main() -> Result<(), anyhow::Error> {
+    let cli = Cli::parse();
+    init_logging(&cli.solver);
+    match cli.command {
+        Commands::Infer(args) => run_infer(&cli.solver, args),
+        Commands::MaximalTrapSpaces(args) => run_maximal_trap_spaces(&cli.solver, args),
+    }
 }

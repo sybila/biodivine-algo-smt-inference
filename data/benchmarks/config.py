@@ -14,8 +14,11 @@ CACHE_DIR = ROOT / ".cache"
 RESULTS_DIR = ROOT / "results"
 
 # Default cargo bin when --binary is omitted. Pass --binary to compare any other build (e.g. the
-# deprecated `inference_problem_solver`, which takes the same `--solver` values).
+# deprecated `inference_problem_solver`, which takes the same `--solver` values but has no
+# subcommands; pass `--solver-subcommand ""` for such a binary).
 DEFAULT_BINARY_NAME = "solver_prototype"
+# Subcommand of the default binary that runs fixed-point / trap-space inference.
+DEFAULT_SOLVER_SUBCOMMAND = "infer"
 
 ALL_STRATEGIES = (
     "instantiated-eager",

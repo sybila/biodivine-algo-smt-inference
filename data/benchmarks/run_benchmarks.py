@@ -15,6 +15,7 @@ from config import (
     ALL_STRATEGIES,
     CRATE_ROOT,
     DEFAULT_BINARY_NAME,
+    DEFAULT_SOLVER_SUBCOMMAND,
     RESULTS_DIR,
     SolverRun,
     Suite,
@@ -133,6 +134,15 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--prepare-only", action="store_true", help="Download/unpack, then exit")
     parser.add_argument("--binary", type=Path, help="Path to the solver executable")
     parser.add_argument(
+        "--solver-subcommand",
+        default=DEFAULT_SOLVER_SUBCOMMAND,
+        help=(
+            "Subcommand passed to the solver before the input file (default: `infer`). "
+            "Pass an empty string for binaries without subcommands, e.g. the deprecated "
+            "`inference_problem_solver`."
+        ),
+    )
+    parser.add_argument(
         "-v",
         "--verbose",
         action="store_true",
@@ -176,8 +186,9 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Results batch: {batch_dir}")
     # The selected runs with their solver arguments, as `experiments.toml` may change later.
     selected = [(suite, resolve_solvers(suite, args.solvers, args.runs)) for suite in suites]
+    subcommand = [args.solver_subcommand] if args.solver_subcommand else []
     run_lines = [
-        f"run {suite.id}_{run.label}: {shlex.join(['--solver', run.strategy, *run.args, *extra_args])}\n"
+        f"run {suite.id}_{run.label}: {shlex.join([*subcommand, '--solver', run.strategy, *run.args, *extra_args])}\n"
         for suite, runs in selected
         for run in runs
     ]
@@ -185,6 +196,7 @@ def main(argv: list[str] | None = None) -> int:
         f"command: {shlex.join(sys.argv)}\n"
         f"binary: {binary}\n"
         f"crate revision: {git_revision()}\n"
+        f"solver subcommand: {args.solver_subcommand or '(none)'}\n"
         f"timeout: {args.timeout}\n"
         f"parallel: {parallel}\n"
         f"solver args: {shlex.join(extra_args)}\n" + "".join(run_lines)
@@ -200,7 +212,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"\n--- {label} ---")
 
             def argv_for_input(input_file: Path, _solver: SolverRun = solver) -> list[str]:
-                command = [str(binary), str(input_file), "--solver", _solver.strategy]
+                command = [
+                    str(binary),
+                    *subcommand,
+                    str(input_file),
+                    "--solver",
+                    _solver.strategy,
+                ]
                 command += [*_solver.args, *extra_args]
                 if args.verbose:
                     command.append("--verbose")
