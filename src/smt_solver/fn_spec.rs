@@ -1,4 +1,6 @@
-use crate::smt_solver::utils::{MapDynAst, Monotonicity, fold_not, model_eval_bool};
+use crate::smt_solver::utils::{
+    MapDynAst, Monotonicity, boolean_box_extremes, fold_not, model_eval_bool,
+};
 use std::collections::BTreeMap;
 use z3::ast::{Ast, Bool, forall_const};
 use z3::{FuncDecl, Model};
@@ -392,68 +394,18 @@ impl FnSpec {
             return self.mk_condition(&[], &output(&[]));
         }
 
-        // Enumerate the boundary values of every non-monotonic argument.
-        let non_monotone_choices = self
-            .args
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| !monotone_arguments.contains_key(index))
-            .map(|(_, (low, high))| {
-                if low == high {
-                    vec![low.clone()]
-                } else {
-                    vec![low.clone(), high.clone()]
-                }
-            })
-            .collect::<Vec<_>>();
-        let mut non_monotone_assignments: Vec<Vec<Bool>> = vec![Vec::new()];
-        for choices in &non_monotone_choices {
-            let mut next = Vec::with_capacity(non_monotone_assignments.len() * choices.len());
-            for assignment in &non_monotone_assignments {
-                for choice in choices {
-                    let mut extended = assignment.clone();
-                    extended.push(choice.clone());
-                    next.push(extended);
-                }
-            }
-            non_monotone_assignments = next;
-        }
-
         // For each assignment of the non-monotonic arguments, check the two extreme points of
         // the monotonic arguments: the minimum (`low` of positive, `high` of negative) and the
         // maximum (`high` of positive, `low` of negative).
         let mut conjuncts = Vec::new();
-        for non_monotone_assignment in &non_monotone_assignments {
-            let mut assignment = non_monotone_assignment.iter();
-            let mut minimum = Vec::with_capacity(arity);
-            let mut maximum = Vec::with_capacity(arity);
-            for (index, (low, high)) in self.args.iter().enumerate() {
-                match monotone_arguments.get(&index) {
-                    Some(Monotonicity::Positive) => {
-                        minimum.push(low.clone());
-                        maximum.push(high.clone());
-                    }
-                    Some(Monotonicity::Negative) => {
-                        minimum.push(high.clone());
-                        maximum.push(low.clone());
-                    }
-                    None => {
-                        let value = assignment
-                            .next()
-                            .expect("Correctness violation: Missing non-monotone assignment.");
-                        minimum.push(value.clone());
-                        maximum.push(value.clone());
-                    }
-                }
-            }
-
+        for extremes in boolean_box_extremes(&self.args, monotone_arguments) {
             // `out.low <= output(minimum)`: the lower output bound implies the minimum value.
-            let lower = self.out.0.implies(output(&minimum));
+            let lower = self.out.0.implies(output(&extremes.minimum));
             if lower.as_bool() != Some(true) {
                 conjuncts.push(lower);
             }
             // `output(maximum) <= out.high`: the maximum value implies the upper output bound.
-            let upper = output(&maximum).implies(&self.out.1);
+            let upper = output(&extremes.maximum).implies(&self.out.1);
             if upper.as_bool() != Some(true) {
                 conjuncts.push(upper);
             }

@@ -88,7 +88,8 @@ use crate::bn_inference::{
     PerturbationValue, ProblemEncoder, SpaceValue,
 };
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
-use crate::smt_solver::{Monotonicity, SoftConstraintStrategy, Solver};
+use crate::smt_solver::utils::{boolean_box_extremes, is_monotone_argument};
+use crate::smt_solver::{SoftConstraintStrategy, Solver};
 use anyhow::bail;
 use biodivine_lib_param_bn::VariableId;
 use log::info;
@@ -107,10 +108,11 @@ pub struct MaximalTrapSpacesOptions {
     pub propagate_observations: bool,
     /// Forwarded to [`ProblemEncoder::prepare`]: simplify Boolean universal quantifiers.
     pub optimize_boolean_quantifiers: bool,
-    /// Forwarded to [`ProblemEncoder::prepare`]: the largest arity of a fully specified update
-    /// function whose specification is expanded into a quantifier-free formula. Wider functions
-    /// keep a quantified specification, which Z3 may fail to decide when the space bounds are
-    /// symbolic.
+    /// Forwarded to [`ProblemEncoder::prepare`]: the largest number of non-monotone arguments
+    /// of a fully specified update function whose specification is expanded into a
+    /// quantifier-free formula. With no declared monotone arguments this is its arity. Functions
+    /// with more non-monotone arguments keep a quantified specification, which Z3 may fail to
+    /// decide when the space bounds are symbolic.
     pub max_spec_expansion_arity: usize,
     /// Whether the target space itself is a candidate. If `false`, enumeration starts at level
     /// `k = 1` and `T` must be a proper subspace of the target, so maximality is assessed among
@@ -639,8 +641,11 @@ fn extreme_expansion_non_monotone_count(
     expansion_cutoff: usize,
 ) -> Option<usize> {
     let is_uninterpreted = encoder.problem()[variable].update_expression().is_none();
-    let monotone_arguments = encoder.update_function_monotone_arguments(variable);
-    if !is_uninterpreted && monotone_arguments.is_none_or(|it| it.is_empty()) {
+    let empty = BTreeMap::new();
+    let monotone_arguments = encoder
+        .update_function_monotone_arguments(variable)
+        .unwrap_or(&empty);
+    if !is_uninterpreted && monotone_arguments.is_empty() {
         return None;
     }
     let count = regulators
@@ -648,14 +653,17 @@ fn extreme_expansion_non_monotone_count(
         .enumerate()
         .filter(|(index, regulator)| {
             assignment[regulator] == SpaceValue::Any
-                && !monotone_arguments.is_some_and(|it| it.contains_key(index))
+                && !is_monotone_argument(monotone_arguments, *index)
         })
         .count();
     (count <= expansion_cutoff).then_some(count)
 }
 
-/// [`mk_not_trap_space_formula`] with an explicit witness-expansion cutoff (used by tests to
-/// exercise both the expanded and the fresh-witness paths).
+/// [`mk_not_trap_space_formula`] with an explicit cutoff on the number of non-monotonic `*`
+/// regulators for which the box is expanded to extreme points instead of using fresh witness
+/// constants. With declared monotone regulators, a cutoff of `0` still expands boxes whose `*`
+/// regulators are all monotone (or fixed). Used by tests to exercise both expansion paths; on
+/// networks without declared monotonicity a cutoff of `0` selects the fresh-witness path.
 pub(crate) fn mk_not_trap_space_formula_with_cutoff(
     encoder: &dyn Encoder,
     assignment: &BTreeMap<VariableId, SpaceValue>,
@@ -688,30 +696,26 @@ pub(crate) fn mk_not_trap_space_formula_with_cutoff(
             // violates: the maximum point for required `0`, the minimum point for required `1`.
             // Non-monotonic `*` regulators are enumerated over both values. These applications
             // are reused between blockers, instead of creating fresh witness constants.
-            let monotone_arguments = encoder.update_function_monotone_arguments(*variable);
-            let mut inputs = vec![Vec::<Bool>::new()];
-            for (index, regulator) in regulators.iter().enumerate() {
-                let choices: Vec<Bool> = match assignment[regulator] {
-                    SpaceValue::Zero => vec![Bool::from_bool(false)],
-                    SpaceValue::One => vec![Bool::from_bool(true)],
-                    SpaceValue::Any => match monotone_arguments.and_then(|it| it.get(&index)) {
-                        // For required `0` check the maximum: positive -> 1, negative -> 0.
-                        // For required `1` check the minimum: positive -> 0, negative -> 1.
-                        Some(Monotonicity::Positive) => vec![Bool::from_bool(!required)],
-                        Some(Monotonicity::Negative) => vec![Bool::from_bool(required)],
-                        None => vec![Bool::from_bool(false), Bool::from_bool(true)],
-                    },
-                };
-                let mut expanded = Vec::with_capacity(inputs.len() * choices.len());
-                for input in &inputs {
-                    for choice in &choices {
-                        let mut next = input.clone();
-                        next.push(choice.clone());
-                        expanded.push(next);
+            let bounds = regulators
+                .iter()
+                .map(|regulator| {
+                    let (low, high) = value_bounds(assignment[regulator]);
+                    (Bool::from_bool(low), Bool::from_bool(high))
+                })
+                .collect::<Vec<_>>();
+            let empty = BTreeMap::new();
+            let monotone_arguments = encoder
+                .update_function_monotone_arguments(*variable)
+                .unwrap_or(&empty);
+            let inputs = boolean_box_extremes(&bounds, monotone_arguments)
+                .into_iter()
+                .map(|extremes| {
+                    if required {
+                        extremes.minimum
+                    } else {
+                        extremes.maximum
                     }
-                }
-                inputs = expanded;
-            }
+                });
             for args in inputs {
                 let output = encoder
                     .mk_update_function_call(

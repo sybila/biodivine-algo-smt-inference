@@ -106,7 +106,8 @@ struct RunArgs {
     /// Optional limit on the number of enumerated trap spaces per case (forwarded to `single`).
     #[arg(long)]
     max_solutions: Option<usize>,
-    /// Witness-expansion cutoff forwarded to `single` (0 disables expansion).
+    /// Witness-expansion cutoff forwarded to `single`: expand boxes with at most this many
+    /// non-monotonic `*` regulators to extreme points.
     #[arg(long, default_value_t = 5)]
     witness_expansion_cutoff: usize,
     /// Number of cases run in parallel (each in its own process).
@@ -138,7 +139,9 @@ struct SingleArgs {
     #[arg(long)]
     max_solutions: Option<usize>,
     /// Maximum number of non-monotonic `*` regulators for which `¬TrapSpace(X)` is expanded to
-    /// concrete extreme points (0 disables expansion and always uses fresh witness constants).
+    /// concrete extreme points. With declared monotone regulators, `0` still takes the
+    /// extreme-point path for boxes without non-monotonic `*` regulators; other boxes use fresh
+    /// witness constants.
     #[arg(long, default_value_t = 5)]
     witness_expansion_cutoff: usize,
     /// Write the JSON result here instead of stdout.

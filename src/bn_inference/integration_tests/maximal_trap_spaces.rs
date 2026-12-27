@@ -7,7 +7,8 @@
 //! condition.
 
 use crate::bn_inference::constraints::{
-    AllFixedPoints, CmpOp, ComparedValue, SoftConstraint, StateIsFixedPoint, ValueComparison,
+    AllFixedPoints, CmpOp, ComparedValue, RegulatorIsMonotone, SoftConstraint, StateIsFixedPoint,
+    ValueComparison,
 };
 use crate::bn_inference::integration_tests::{
     MONOTONICITY_ENCODINGS, problem_from_aeon, problem_from_aeon_with,
@@ -20,11 +21,14 @@ use crate::bn_inference::{
     PerturbedElement, ProblemEncoder, SpaceValue, enumerate_maximal_trap_spaces,
     for_each_maximal_trap_space,
 };
+use crate::smt_solver::Monotonicity;
+use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
+use crate::smt_solver::utils::extract_function_applications;
 use biodivine_lib_param_bn::{BooleanNetwork, VariableId};
 use num_rational::BigRational;
 use num_traits::One;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use z3::ast::Bool;
+use z3::ast::{Ast, Bool};
 
 /// A tiny truth-table representation of a Boolean network with `n` variables.
 /// `tables[var][input]` is the output of `f_var` at the input encoded in `input` (least
@@ -68,6 +72,28 @@ fn all_networks(regulators: &[Vec<usize>]) -> Vec<Vec<Vec<bool>>> {
         networks = extended;
     }
     networks
+}
+
+/// Whether a truth table of `arity` arguments is monotone in `argument` with the given polarity.
+fn table_is_monotone(
+    table: &[bool],
+    arity: usize,
+    argument: usize,
+    monotonicity: Monotonicity,
+) -> bool {
+    for input in 0..(1usize << arity) {
+        if (input >> argument) & 1 != 0 {
+            continue;
+        }
+        let low = table[input];
+        let high = table[input | (1usize << argument)];
+        match monotonicity {
+            Monotonicity::Positive if low && !high => return false,
+            Monotonicity::Negative if high && !low => return false,
+            _ => {}
+        }
+    }
+    true
 }
 
 /// Is `sub` a subspace of `sup`?
@@ -119,7 +145,37 @@ impl Oracle {
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
-        let networks = all_networks(&regulators);
+        let monotone_arguments = variables
+            .iter()
+            .enumerate()
+            .map(|(variable, data)| {
+                let arguments = problem
+                    .constraints()
+                    .filter_map(|(constraint, _)| constraint.downcast_ref::<RegulatorIsMonotone>())
+                    .filter(|constraint| constraint.target() == *data)
+                    .filter_map(|constraint| {
+                        constraint
+                            .argument_index(problem)
+                            .map(|argument| (argument, constraint.monotonicity()))
+                    })
+                    .collect::<Vec<_>>();
+                (variable, arguments)
+            })
+            .collect::<BTreeMap<_, _>>();
+        let mut networks = all_networks(&regulators);
+        // Keep only the networks that satisfy every declared monotonicity constraint.
+        networks.retain(|network| {
+            monotone_arguments.iter().all(|(variable, arguments)| {
+                arguments.iter().all(|(argument, monotonicity)| {
+                    table_is_monotone(
+                        &network[*variable],
+                        regulators[*variable].len(),
+                        *argument,
+                        *monotonicity,
+                    )
+                })
+            })
+        });
         let properties = problem
             .constraints()
             .filter_map(|(constraint, _)| constraint.downcast_ref::<AllFixedPoints>().cloned())
@@ -651,7 +707,7 @@ fn check_not_trap_formula(
                 mk_not_trap_space_formula(trap_encoder, &assignment),
             ),
             (
-                "fresh-witness",
+                "cutoff-0",
                 mk_not_trap_space_formula_with_cutoff(trap_encoder, &assignment, 0),
             ),
             (
@@ -866,6 +922,103 @@ fn perturbed_not_trap_formula_matches_fully_specified_network() -> Result<(), an
     let problem = problem_from_aeon(aeon)?;
     let tables = fully_specified_tables(aeon, &problem)?;
     check_not_trap_formula(problem, &tables, true, Some("p"))
+}
+
+/// The `¬TrapSpace(X)` helper actually takes the worst-case extreme-point path when
+/// monotonicity is declared: one application at the maximum for required `0` (or minimum for
+/// required `1`), instead of all `2^k` box points. Without declared monotonicity the box is still
+/// enumerated concretely.
+#[test]
+fn not_trap_formula_uses_worst_case_extreme_point() -> Result<(), anyhow::Error> {
+    let make_formula = |aeon: &str, required: SpaceValue| -> Result<Bool, anyhow::Error> {
+        let problem = problem_from_aeon(aeon)?;
+        let encoder = ProblemEncoder::prepare(
+            problem,
+            true,
+            MonotonicityEncoding::InstantiatedEager,
+            true,
+            crate::bn_inference::DEFAULT_MAX_SPEC_EXPANSION_ARITY,
+        )?;
+        let target = resolve_target(
+            &encoder.problem,
+            &[
+                ("a", SpaceValue::Any),
+                ("c", SpaceValue::Any),
+                ("b", required),
+            ],
+        );
+        let assignment = target_map(&encoder.problem, &target);
+        Ok(mk_not_trap_space_formula(&encoder, &assignment))
+    };
+
+    // Two positive monotone regulators: required `0` checks the maximum `(1, 1)`, required `1`
+    // checks the minimum `(0, 0)`, each with exactly one function application.
+    for (required, expected) in [(SpaceValue::Zero, true), (SpaceValue::One, false)] {
+        let formula = make_formula("a ->? b\nc ->? b\n", required)?;
+        let applications = extract_function_applications(&formula);
+        assert_eq!(
+            applications.len(),
+            1,
+            "the extreme-point expansion must produce one application: {formula}"
+        );
+        let arguments = applications
+            .iter()
+            .next()
+            .expect("there is one application")
+            .children();
+        assert_eq!(arguments.len(), 2);
+        for argument in arguments {
+            assert_eq!(
+                argument.as_bool().and_then(|it| it.as_bool()),
+                Some(expected),
+                "wrong extreme point in {formula}"
+            );
+        }
+    }
+
+    // Without monotonicity declarations the same box is enumerated concretely (4 points).
+    let non_monotone = make_formula("a -?? b\nc -?? b\n", SpaceValue::Zero)?;
+    assert_eq!(extract_function_applications(&non_monotone).len(), 4);
+
+    // A fully specified monotone function no longer needs fresh witness constants.
+    let fully_specified = make_formula(
+        "a ->? b\nc ->? b\n$a: 1\n$c: 1\n$b: (a & c)\n",
+        SpaceValue::Zero,
+    )?;
+    let text = fully_specified.to_string();
+    assert!(
+        !text.contains("__maximal_trap_space_witness"),
+        "a monotone fully specified function must not use fresh witnesses: {text}"
+    );
+    Ok(())
+}
+
+/// End-to-end maximal trap space enumeration agrees with the exhaustive oracle when
+/// monotonicity constraints (positive, negative, mixed, and fully specified) are declared.
+#[test]
+fn matches_oracle_with_monotonicity() -> Result<(), anyhow::Error> {
+    // Positive and negative monotonicity on uninterpreted functions.
+    check_target(
+        "a ->? b\nb -|? a\n",
+        &[("a", SpaceValue::Any), ("b", SpaceValue::Any)],
+    )?;
+
+    // A non-monotone argument mixed with a monotone one.
+    check_target(
+        "a -?? c\na ->? b\nb -|? c\n",
+        &[
+            ("a", SpaceValue::Any),
+            ("b", SpaceValue::Any),
+            ("c", SpaceValue::Any),
+        ],
+    )?;
+
+    // Fully specified monotone update functions.
+    check_target(
+        "a ->? b\nb -|? a\n$a: !b\n$b: a\n",
+        &[("a", SpaceValue::Any), ("b", SpaceValue::Any)],
+    )?;
+    Ok(())
 }
 
 /// Two variables with both variables as regulators: 16 functions per variable, 256 networks.

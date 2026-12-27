@@ -13,8 +13,9 @@
 #   --memory-mb MiB      Per-case resident-memory limit (default: 4096).
 #   --max-solutions N    Limit enumerated trap spaces per case (default: 100000; empty = no cap).
 #   --witness-expansion-cutoff N
-#                        Expand ¬TrapSpace boxes with at most N `*` regulators to concrete points
-#                        (default: 5; 0 disables expansion).
+#                        Expand ¬TrapSpace boxes with at most N non-monotonic `*` regulators
+#                        to extreme points (default: 5; monotone regulators use one worst-case
+#                        value; 0 still expands boxes without non-monotonic `*` regulators).
 #   --parallel N         Concurrent case processes (default: min(nproc, 4/8)).
 #   --verbose            Keep the solver INFO log of each case in `<task_id>.log`.
 #

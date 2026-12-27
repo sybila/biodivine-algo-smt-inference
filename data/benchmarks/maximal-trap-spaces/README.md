@@ -57,7 +57,7 @@ Other options:
 | `--timeout SECONDS` | Per-case wall-clock timeout (default: 60). |
 | `--memory-mb MiB` | Per-case resident-memory limit (default: 4096). The driver kills a child whose `VmRSS` exceeds it. |
 | `--max-solutions N` | Limit enumerated trap spaces per case (default: 100000; empty string = no limit). |
-| `--witness-expansion-cutoff N` | Expand `¬TrapSpace(X)` boxes with at most N `*` regulators to concrete points (default: 5; 0 disables expansion). |
+| `--witness-expansion-cutoff N` | Expand `¬TrapSpace(X)` boxes with at most N non-monotonic `*` regulators to extreme points (default: 5; monotone regulators take one worst-case value; 0 still expands boxes without non-monotonic `*` regulators). |
 | `--parallel N` | Concurrent isolated case processes (default: `min(nproc, 4)` quick, `min(nproc, 8)` full). |
 | `--verbose` | Keep the solver INFO log of each case (`<task_id>.log`). Statistics are collected regardless. |
 
@@ -180,12 +180,14 @@ The driver writes per task:
 
 ## Implementation note: witness expansion
 
-`mk_not_trap_space_formula` has two exact encodings for an uninterpreted update function with a
-fixed output in `X`:
+`mk_not_trap_space_formula` has two exact encodings for an update function with a fixed output
+in `X`:
 
 - if the box has at most `MaximalTrapSpacesOptions::witness_expansion_cutoff` (default 5)
-  regulators marked `*`, enumerate all `2^k` concrete input points (applications to constants), so
-  the same applications and lemmas are reused across blockers;
+  non-monotonic `*` regulators, enumerate the extreme points of the box: monotone regulators
+  take their worst-case extreme value (maximum for required `0`, minimum for required `1`) and
+  non-monotonic `*` regulators are enumerated over their values, so the same applications and
+  lemmas are reused across blockers;
 - otherwise use the compact fresh-witness constant encoding (one application per fixed variable,
   witnesses shared by argument position).
 
@@ -193,4 +195,5 @@ The cutoff is a per-call option (`--witness-expansion-cutoff` in this benchmark 
 the formula small for high-arity functions while avoiding the quadratic instantiated-lemma growth
 observed for fresh witness points on typical BBM-scale in-degrees. Both paths are covered by the
 existing `¬TrapSpace(X)` oracle test (it checks the default formula and explicitly calls the
-helper with cutoffs `0` and `2`).
+helper with cutoffs `0` and `2`); tests with declared monotonicity also assert that the
+extreme-point path is taken (including cutoff `0` for boxes with only monotone `*` regulators).

@@ -25,11 +25,13 @@ mod sidecar;
 
 pub(crate) use sidecar::SidecarQuery;
 
-/// The default largest arity of a fully specified update function for which its subspace
-/// specification is expanded into a quantifier-free formula (`2^arity` conjuncts, see
-/// [`crate::smt_solver::FnSpec::mk_expanded_with`]). Wider functions keep a quantified
-/// specification, which Z3 may
-/// fail to decide (`UNKNOWN`) when the space bounds are symbolic.
+/// The default largest number of non-monotone arguments of a fully specified update function
+/// for which its subspace specification is expanded into a quantifier-free formula (`2^k`
+/// extreme-point inputs for `k` non-monotone arguments; monotone arguments only need their
+/// extreme points, see [`crate::smt_solver::FnSpec::mk_expanded_monotone_with`]). With no
+/// declared monotone arguments this equals the function's arity. Functions with more
+/// non-monotone arguments keep a quantified specification, which Z3 may fail to decide
+/// (`UNKNOWN`) when the space bounds are symbolic.
 pub const DEFAULT_MAX_SPEC_EXPANSION_ARITY: usize = 16;
 
 /// Encoding methods constraints use while building assertions.
@@ -155,10 +157,11 @@ pub struct ProblemEncoder {
     /// Largest arity of a fully specified update function whose specification is expanded into a
     /// quantifier-free formula instead of a quantified one.
     max_spec_expansion_arity: usize,
-    /// Monotone arguments of each variable's update function, as declared by
-    /// `RegulatorIsMonotone` constraints and, for fully specified functions, verified by the
-    /// sidecar checks. Complete after [`Self::prepare`].
-    monotone_arguments: BTreeMap<VariableId, BTreeMap<usize, Monotonicity>>,
+    /// Monotone arguments of fully specified update functions, as declared by
+    /// `RegulatorIsMonotone` constraints and verified by the sidecar checks. Uninterpreted
+    /// functions use [`FunctionData::monotone_arguments`] instead. Complete after
+    /// [`Self::prepare`].
+    fully_specified_monotone_arguments: BTreeMap<VariableId, BTreeMap<usize, Monotonicity>>,
 }
 
 /// SMT constants of one element (variable or regulation) listed under a perturbation.

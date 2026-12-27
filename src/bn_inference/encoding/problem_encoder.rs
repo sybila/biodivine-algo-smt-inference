@@ -18,7 +18,7 @@ use crate::smt_solver::extensions::monotonicity::{
     MonotonicityEncoding, build_monotonicity_extension,
 };
 use crate::smt_solver::extensions::trap_spaces::build_trap_space_extension;
-use crate::smt_solver::utils::{MapDynAst, Monotonicity, TypedAst};
+use crate::smt_solver::utils::{MapDynAst, Monotonicity, TypedAst, non_monotone_arity};
 use crate::smt_solver::{
     FnSpec, FunctionData, FunctionDataRegistry, SoftConstraintStrategy, Solver,
 };
@@ -102,7 +102,15 @@ impl Encoder for ProblemEncoder {
         &self,
         variable: VariableId,
     ) -> Option<&BTreeMap<usize, Monotonicity>> {
-        self.monotone_arguments.get(&variable)
+        match self.update_function(variable) {
+            UpdateFunctionDefinition::Uninterpreted(declaration) => self
+                .function_data
+                .get(&declaration.name())
+                .map(FunctionData::monotone_arguments),
+            UpdateFunctionDefinition::FullySpecified(_) => {
+                self.fully_specified_monotone_arguments.get(&variable)
+            }
+        }
     }
 
     /// The wild-type encoding of `spec`:
@@ -143,16 +151,18 @@ impl Encoder for ProblemEncoder {
                         .expect("Precondition violation: Specifications are Boolean only.")
                         .clone()
                 };
-                // The expansion has `2^arity` conjuncts. For an unusually wide function, fall
-                // back to the quantified form rather than build an enormous formula.
-                // Monotone arguments let us check only the extreme points of the box instead
-                // of all `2^arity` inputs.
-                let formula = if spec.arity() <= self.max_spec_expansion_arity {
-                    match self.update_function_monotone_arguments(variable) {
-                        Some(monotone_arguments) if !monotone_arguments.is_empty() => {
-                            spec.mk_expanded_monotone_with(output, monotone_arguments)
-                        }
-                        _ => spec.mk_expanded_with(output),
+                // The expansion has at most `2^(non-monotone arity)` extreme-point checks.
+                // Monotone arguments are checked at their extreme points; if there are too
+                // many non-monotone arguments, fall back to the quantified form.
+                let monotone_arguments = self.update_function_monotone_arguments(variable);
+                let empty = BTreeMap::new();
+                let monotone_arguments = monotone_arguments.unwrap_or(&empty);
+                let non_monotone_arity = non_monotone_arity(spec.arity(), monotone_arguments);
+                let formula = if non_monotone_arity <= self.max_spec_expansion_arity {
+                    if monotone_arguments.is_empty() {
+                        spec.mk_expanded_with(output)
+                    } else {
+                        spec.mk_expanded_monotone_with(output, monotone_arguments)
                     }
                 } else {
                     spec.mk_quantified_with(output)
@@ -182,10 +192,11 @@ impl ProblemEncoder {
     /// Fully specified monotonicity and essentiality constraints queue a `SidecarQuery`
     /// for [`Self::check_sidecars`].
     ///
-    /// `max_spec_expansion_arity` is the largest arity of a fully specified update function
-    /// whose subspace specification is expanded into a quantifier-free formula (see
-    /// [`crate::bn_inference::DEFAULT_MAX_SPEC_EXPANSION_ARITY`]); wider functions keep a
-    /// quantified specification.
+    /// `max_spec_expansion_arity` is the largest number of non-monotone arguments of a fully
+    /// specified update function whose subspace specification is expanded into a
+    /// quantifier-free formula (see
+    /// [`crate::bn_inference::DEFAULT_MAX_SPEC_EXPANSION_ARITY`]); functions with more
+    /// non-monotone arguments keep a quantified specification.
     ///
     /// Each inferred perturbation value gets its own atom here. Fails if a perturbation
     /// names an unknown variable or a fixed value outside the variable's domain.
@@ -220,7 +231,7 @@ impl ProblemEncoder {
             extensions: None,
             sidecars: SidecarChecks::Pending(Vec::new()),
             max_spec_expansion_arity,
-            monotone_arguments: BTreeMap::new(),
+            fully_specified_monotone_arguments: BTreeMap::new(),
         };
 
         if propagate_observations {
@@ -289,22 +300,29 @@ impl ProblemEncoder {
         // perturbation, one per perturbation).
         // TODO: New constraint types that need pre-registration must be added here.
 
-        // Record the declared monotonicity of update functions for expansion of specifications
-        // and `¬TrapSpace(X)`. For fully specified functions the sidecar queries queued below
-        // verify it before the solver is built.
-        let mut monotone_arguments: BTreeMap<VariableId, BTreeMap<usize, Monotonicity>> =
-            BTreeMap::new();
+        // Record the declared monotonicity of fully specified update functions for expansion of
+        // specifications and `¬TrapSpace(X)`. For fully specified functions the sidecar queries
+        // queued below verify it before the solver is built. Uninterpreted functions keep their
+        // monotonicity in `function_data` only.
+        let mut fully_specified_monotone_arguments: BTreeMap<
+            VariableId,
+            BTreeMap<usize, Monotonicity>,
+        > = BTreeMap::new();
         for (constraint, _) in encoder.problem.constraints() {
             if let Some(c) = constraint.downcast_ref::<RegulatorIsMonotone>()
+                && encoder
+                    .problem
+                    .get_variable(c.target())
+                    .is_some_and(|variable| variable.update_expression().is_some())
                 && let Some(argument_index) = c.argument_index(&encoder.problem)
             {
-                monotone_arguments
+                fully_specified_monotone_arguments
                     .entry(c.target())
                     .or_default()
                     .insert(argument_index, c.monotonicity());
             }
         }
-        encoder.monotone_arguments = monotone_arguments;
+        encoder.fully_specified_monotone_arguments = fully_specified_monotone_arguments;
 
         let mut sidecars = Vec::new();
         let mut all_fixed_points = Vec::new();

@@ -327,3 +327,86 @@ fn monotone_fully_specified_spec_uses_extreme_points() -> Result<(), anyhow::Err
     assert_eq!(solver.check(), z3::SatResult::Unsat);
     Ok(())
 }
+
+/// Build the encoded trap-space specification formula of a fully specified `b` with `arity`
+/// regulators whose declared monotonicity is given by `arrow` (`->?` positive or `-??` none).
+fn encoded_wide_spec(arrow: &str, arity: usize, cutoff: usize) -> Result<String, anyhow::Error> {
+    let mut aeon = String::new();
+    for i in 0..arity {
+        aeon.push_str(&format!("r_{i} {arrow} b\n"));
+    }
+    let conjunction = (0..arity)
+        .map(|i| format!("r_{i}"))
+        .collect::<Vec<_>>()
+        .join(" & ");
+    aeon.push_str(&format!("$b: {conjunction}\n"));
+    aeon.push_str("#! space : declare : ts\n");
+    for i in 0..arity {
+        aeon.push_str(&format!("#! comparison : equal : `#ts/r_{i}` : `*` :\n"));
+    }
+    aeon.push_str("#! comparison : equal : `#ts/b` : `*` :\n");
+    aeon.push_str("#! space : trap_space : ts :\n");
+
+    let problem = problem_from_aeon(&aeon)?;
+    let encoder = ProblemEncoder::prepare(
+        problem,
+        true,
+        MonotonicityEncoding::InstantiatedEager,
+        true,
+        cutoff,
+    )?;
+    let b = encoder.problem().find_variable("b").unwrap();
+    let arguments = (0..arity)
+        .map(|i| {
+            let regulator = encoder
+                .problem()
+                .find_variable(&format!("r_{i}"))
+                .expect("the regulator exists");
+            space_bounds(&encoder, "ts", regulator)
+        })
+        .collect();
+    let spec = FnSpec::new(arguments, space_bounds(&encoder, "ts", b));
+    Ok(encoder
+        .encode_update_function_spec(b, spec)
+        .formula
+        .expect("a fully specified function is a formula")
+        .to_string())
+}
+
+#[test]
+fn spec_expansion_cutoff_counts_non_monotone_arguments() -> Result<(), anyhow::Error> {
+    // Arity 17 exceeds the default cutoff 16, but all 17 arguments are declared positive
+    // monotone, so there are zero non-monotone arguments and the extreme-point expansion is used.
+    let all_monotone = encoded_wide_spec("->?", 17, DEFAULT_MAX_SPEC_EXPANSION_ARITY)?;
+    assert!(
+        !all_monotone.contains("forall"),
+        "a wide all-monotone function must still be expanded: {all_monotone}"
+    );
+
+    // Even cutoff 0 expands a function whose arguments are all monotone.
+    let all_monotone_cutoff_zero = encoded_wide_spec("->?", 17, 0)?;
+    assert!(
+        !all_monotone_cutoff_zero.contains("forall"),
+        "cutoff 0 must still expand an all-monotone function: {all_monotone_cutoff_zero}"
+    );
+
+    // With no monotone declarations, all 17 arguments are non-monotone and exceed the cutoff.
+    let all_non_monotone = encoded_wide_spec("-??", 17, DEFAULT_MAX_SPEC_EXPANSION_ARITY)?;
+    assert!(
+        all_non_monotone.contains("forall"),
+        "a wide non-monotone function must stay quantified: {all_non_monotone}"
+    );
+
+    // Exactly `cutoff` non-monotone arguments are expanded; one more stays quantified.
+    let at_cutoff = encoded_wide_spec("-??", 3, 3)?;
+    assert!(
+        !at_cutoff.contains("forall"),
+        "non-monotone arity equal to the cutoff is expanded: {at_cutoff}"
+    );
+    let above_cutoff = encoded_wide_spec("-??", 4, 3)?;
+    assert!(
+        above_cutoff.contains("forall"),
+        "non-monotone arity above the cutoff is quantified: {above_cutoff}"
+    );
+    Ok(())
+}
