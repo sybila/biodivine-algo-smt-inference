@@ -23,6 +23,10 @@ mod all_fixed_points;
 /// projections, and rejected inputs.
 mod trap_spaces;
 
+/// Space position relations: exhaustive encoding tests, parsing, and composition with trap
+/// spaces and maximal trap space enumeration.
+mod space_relations;
+
 /// The legacy JSON annotations `#! fix` and `#! trap`.
 mod legacy_annotations;
 
