@@ -971,7 +971,7 @@ fn bbm_cases(profile: &str, out_dir: &Path, bbm_dir: &Path) -> Result<Vec<CaseSp
         });
 
         let unknown_eligible = profile != "quick" || info.variables <= 10;
-        if !unknown_eligible || info.fixed_points.is_empty() {
+        if !unknown_eligible {
             continue;
         }
         let names = info
@@ -979,9 +979,11 @@ fn bbm_cases(profile: &str, out_dir: &Path, bbm_dir: &Path) -> Result<Vec<CaseSp
             .variables()
             .map(|var| info.network.get_variable_name(var).clone())
             .collect::<Vec<_>>();
-        if names.iter().any(|name| !safe_variable_name(name)) {
-            continue;
-        }
+        let fixed_points = if names.iter().all(|name| safe_variable_name(name)) {
+            info.fixed_points.as_slice()
+        } else {
+            &[]
+        };
         let stripped = info
             .model_text
             .lines()
@@ -990,7 +992,7 @@ fn bbm_cases(profile: &str, out_dir: &Path, bbm_dir: &Path) -> Result<Vec<CaseSp
             .join("\n");
         let mut derived = stripped;
         derived.push('\n');
-        for (index, fixed_point) in info.fixed_points.iter().enumerate() {
+        for (index, fixed_point) in fixed_points.iter().enumerate() {
             let state = format!("bench_fp_{index}");
             derived.push_str(&format!("#! state : declare : {state}\n"));
             derived.push_str(&format!("#! state : fixed_point : {state} :\n"));
@@ -1008,6 +1010,11 @@ fn bbm_cases(profile: &str, out_dir: &Path, bbm_dir: &Path) -> Result<Vec<CaseSp
         } else {
             "instantiated-eager"
         };
+        let fixed_point_note = if fixed_points.is_empty() {
+            "no fixed-point annotation (none found)".to_string()
+        } else {
+            format!("{} fixed point(s)", fixed_points.len())
+        };
         cases.push(CaseSpec {
             id: format!("{base}_unknown"),
             group: "bbm-unknown-fixed-points".to_string(),
@@ -1016,11 +1023,8 @@ fn bbm_cases(profile: &str, out_dir: &Path, bbm_dir: &Path) -> Result<Vec<CaseSp
             include_target: false,
             encodings: unknown_encodings.to_string(),
             description: format!(
-                "BBM {} {} ({} variables), unknown functions with topology and {} fixed point(s); universal target excluded",
-                info.id,
-                info.name,
-                info.variables,
-                info.fixed_points.len()
+                "BBM {} {} ({} variables), unknown functions with topology and {}; universal target excluded",
+                info.id, info.name, info.variables, fixed_point_note
             ),
         });
     }

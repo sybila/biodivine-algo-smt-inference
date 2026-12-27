@@ -10,10 +10,10 @@ benchmark binary's `report` subcommand from a results directory.
 Typical runtime after the release build: the quick profile finishes in a few seconds (30 tasks,
 under 1 s of solver wall time total). The full profile is bounded by the per-case timeouts; the
 recorded run used 60 s / 3 GiB limits, 16 workers and a 100000-space cap, covered the full BBM
-dataset (647 BBM cases + 10 synthetic case definitions, 730 task runs) and finished in about 6
-minutes (672 ok, 55 timeout, 2 memory-limit, 1 error; the non-timeout failures are listed in
-`REPORT.md` and the `bbm_304` error is tracked in #23). The first BBM run also clones the BBM
-repository (several hundred MB).
+dataset (328 concrete + 328 unknown-function cases + 10 synthetic case definitions, 750 task
+runs) and finished in about 7 minutes (680 ok, 67 timeout, 2 memory-limit, 1 error; the
+non-timeout failures are listed in `REPORT.md` and the `bbm_304` error is tracked in #23). The
+first BBM run also clones the BBM repository (several hundred MB).
 
 ## Running
 
@@ -113,16 +113,16 @@ repository (lazily cloned into `.cache/` or passed with `--bbm-dir`).
   constraints). Up to five fixed points of the original concrete model are found with Z3 (free
   input/source variables are left unconstrained) and appended as `state : fixed_point`
   annotations; the full profile does this for every BBM model, with a 5 s Z3 timeout per model and
-  keeping whatever fixed points were found before the timeout. Enumeration then ranges over all
-  valid networks with that topology and those fixed points. This stresses the witness applications
-  of `¬TrapSpace(X)` because every update function is now uninterpreted and receives instantiated
-  lemmas.
+  keeping whatever fixed points were found before the timeout. Models with no fixed points get a
+  topology-only unknown-function variant (no fixed-point annotations). Enumeration then ranges
+  over all valid networks with that topology (and fixed points, when present). This stresses the
+  witness applications of `¬TrapSpace(X)` because every update function is now uninterpreted and
+  receives instantiated lemmas.
 
 `quick` takes the 8 smallest BBM models (concrete: eager + lazy; unknown: eager for models with
 <= 10 variables). `full` takes the full BBM dataset: all parseable concrete models (eager; plus
-lazy for <= 15 variables) and the unknown-function variant of every model where at least one fixed
-point was found (eager; plus lazy for <= 10 variables). The full profile defaults to a per-case cap
-of 100000 reported trap spaces.
+lazy for <= 15 variables) and an unknown-function variant of every model (eager; plus lazy for
+<= 10 variables). The full profile defaults to a per-case cap of 100000 reported trap spaces.
 
 ## What is measured
 
