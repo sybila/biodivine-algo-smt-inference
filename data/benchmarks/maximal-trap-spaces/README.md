@@ -15,30 +15,17 @@ unknown-function cases + 10 synthetic case definitions, 1386 task runs) and fini
 23 minutes (1030 ok, 328 timeout, 28 memory-limit, 0 errors). The first BBM run also clones the
 BBM repository (several hundred MB).
 
-### Effect of the #23 fix
+### Tracked results
 
-Result directories are named by UTC date and the code commit they were run with.
-`results/2026-12-27_e688fb7-old-main/` is old `main` (before #23) on the same 340 concrete BBM
-models and encodings; `results/2026-12-27_fb6782b/` is the patched branch. The fix replaces the
-quantified trap-space specification of fully specified update functions with a finite
-quantifier-free expansion, so only concrete BBM models are affected (unknown-function variants
-are unchanged).
+Result directories are named by UTC date and the code commit they were run with:
 
-| Concrete BBM tasks (340 models × 2 encodings) | old main | patched |
-|-----------------------------------------------|---------:|--------:|
-| ok | 576 | 639 |
-| timeout | 89 | 13 |
-| memory limit | 4 | 28 |
-| error | 11 | 0 |
+- `results/2026-12-27_fb6782b/` — full run with the #23 fix (340 BBM models, 1386 tasks).
+- `results/2026-12-27_e688fb7/` — concrete BBM baseline on the same cases with the pre-fix
+  commit (680 tasks).
 
-The 11 old `error` tasks were Z3 `UNKNOWN: (incomplete quantifiers)`. Per task, the patched run
-changed 61 `timeout -> ok`, 6 `error -> ok`, 3 `error -> memory`, 2 `error -> timeout`,
-17 `timeout -> memory`, and 4 `ok -> memory`. The expansion removes the quantifier and makes
-many concrete models finish, at the cost of a larger formula and higher peak memory for some
-large models; the expansion arity cutoff is configurable
-(`MaximalTrapSpacesOptions::max_spec_expansion_arity`, default 16). Unknown-function results in
-the other two tables changed only because the BBM snapshot gained 12 models since the previous
-report.
+Each directory contains `results.csv`, `summary.csv` and `run_info.txt` (plus `REPORT.md` for the
+baseline). The #23 fix removes the concrete BBM Z3 `UNKNOWN` errors present in the baseline; see
+`REPORT.md` for the current full run.
 
 ## Running
 
