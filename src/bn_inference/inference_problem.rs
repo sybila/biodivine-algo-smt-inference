@@ -1,7 +1,7 @@
 use crate::bn_inference::constraints::{
     AllFixedPoints, ConstraintStrings, RawConstraint, RegulatorIsEssential, RegulatorIsMonotone,
-    SoftConstraint, SpaceIsTrapSpace, StateComparison, StateIsFixedPoint,
-    check_perturbation_exists, read_comparisons, sorted_map,
+    SoftConstraint, SpaceIsTrapSpace, SpaceRelation, SpaceRelationKind, StateComparison,
+    StateIsFixedPoint, check_perturbation_exists, read_comparisons, sorted_map,
 };
 use crate::bn_inference::{
     DynInferenceConstraint, InferenceConstraint, PerturbationEntry, PerturbationMode,
@@ -678,6 +678,10 @@ impl InferenceProblem {
             self.assert_constraint(c)?;
         }
 
+        for c in SpaceRelation::read_from(annotation)? {
+            self.assert_constraint(c)?;
+        }
+
         for c in AllFixedPoints::read_from(psbn, annotation, false)? {
             self.assert_constraint(c)?;
         }
@@ -704,9 +708,9 @@ impl InferenceProblem {
     }
 
     /// Read the native space declarations `space : declare : <name>` ([`Self::declare_space`]).
-    /// The other keys of `space` are only `trap_space` (read with the other constraints, see
-    /// [`SpaceIsTrapSpace::read_from`]); variables are bound by space comparisons
-    /// ([`read_comparisons`]).
+    /// The other keys of `space` are `trap_space` ([`SpaceIsTrapSpace::read_from`]) and the space
+    /// position relations ([`SpaceRelation::read_from`]); variables are bound by space
+    /// comparisons ([`read_comparisons`]).
     fn initialize_space_declarations(
         &mut self,
         annotation: &ModelAnnotation,
@@ -715,18 +719,19 @@ impl InferenceProblem {
             return Ok(());
         };
 
-        // `space` can currently only contain keys `declare` and `trap_space`, nothing else.
+        // `space` can only contain declarations, trap spaces, and position relations.
         if let Some(value) = root.value() {
             anyhow::bail!(
-                "Unexpected value `{value}` in `space`; expected `space : declare : <name>` or `space : trap_space : <name> :`"
+                "Unexpected value `{value}` in `space`; expected `space : declare : <name>`, `space : trap_space : <name> :`, or a space relation"
             );
         }
-        if let Some(key) = sorted_map(root.children())
-            .into_keys()
-            .find(|key| *key != ConstraintStrings::DECLARE && *key != ConstraintStrings::TRAP_SPACE)
-        {
+        if let Some(key) = sorted_map(root.children()).into_keys().find(|key| {
+            *key != ConstraintStrings::DECLARE
+                && *key != ConstraintStrings::TRAP_SPACE
+                && !SpaceRelationKind::is_key(key)
+        }) {
             anyhow::bail!(
-                "Unexpected `{key}` in `space`; expected `declare` or `trap_space` (bind variables with `comparison : in : `#<space>/<variable>` : <values> :`)"
+                "Unexpected `{key}` in `space`; expected `declare`, `trap_space`, `subspace`, `disjoint`, `intersects`, or `equal` (bind variables with `comparison : in : `#<space>/<variable>` : <values> :`)"
             );
         }
 
@@ -899,9 +904,9 @@ impl InferenceProblem {
     /// `perturbed / <name>`) in that perturbation's context.
     ///
     /// A perturbation only changes update functions, so it plays no role in a constraint that
-    /// involves none: a state comparison, a value comparison without `$<variable>/<state>`, or a
-    /// space comparison. Such a constraint is the same as for the wild type; it is allowed, with a
-    /// warning.
+    /// involves none: a state comparison, a value comparison without `$<variable>/<state>`, a
+    /// space comparison, or a space position relation. Such a constraint is the same as for the
+    /// wild type; it is allowed, with a warning.
     fn assert_perturbed_annotations(
         &mut self,
         psbn: &BooleanNetwork,
@@ -929,17 +934,20 @@ impl InferenceProblem {
         annotation: &ModelAnnotation,
         with_weights: bool,
     ) -> Result<(), anyhow::Error> {
-        // Spaces are declared at the top level; under `perturbed`, `space` only has `trap_space`.
+        // Spaces are declared at the top level; under `perturbed`, `space` only has `trap_space`
+        // and the position relations.
         if let Some(space) = annotation.get_child(&[ConstraintStrings::SPACE]) {
             let unexpected = space.value().map(String::as_str).or_else(|| {
                 sorted_map(space.children())
                     .into_keys()
-                    .find(|key| *key != ConstraintStrings::TRAP_SPACE)
+                    .find(|key| {
+                        *key != ConstraintStrings::TRAP_SPACE && !SpaceRelationKind::is_key(key)
+                    })
                     .map(String::as_str)
             });
             if let Some(unexpected) = unexpected {
                 anyhow::bail!(
-                    "Unexpected `{unexpected}` in `space`; expected `space : trap_space : <name> :` (spaces are declared at the top level)"
+                    "Unexpected `{unexpected}` in `space`; expected `space : trap_space : <name> :` or a space relation (spaces are declared at the top level)"
                 );
             }
         }
@@ -962,6 +970,10 @@ impl InferenceProblem {
             self.assert_perturbed_constraint(perturbation, c)?;
         }
         for c in SpaceIsTrapSpace::read_from(annotation)? {
+            self.assert_perturbed_constraint(perturbation, c)?;
+        }
+        for c in SpaceRelation::read_from(annotation)? {
+            Self::warn_perturbation_plays_no_role(perturbation, &format!("`{}`", c.annotation()));
             self.assert_perturbed_constraint(perturbation, c)?;
         }
         Ok(())
@@ -1051,6 +1063,10 @@ impl InferenceProblem {
         }
 
         for c in SpaceIsTrapSpace::read_from(annotation)? {
+            self.assert_constraint(c)?;
+        }
+
+        for c in SpaceRelation::read_from(annotation)? {
             self.assert_constraint(c)?;
         }
 

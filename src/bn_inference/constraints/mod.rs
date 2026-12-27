@@ -21,6 +21,9 @@ pub use variable_in_space_binding::VariableInSpaceBinding;
 mod space_is_trap_space;
 pub use space_is_trap_space::SpaceIsTrapSpace;
 
+mod space_relation;
+pub use space_relation::{SpaceRelation, SpaceRelationKind};
+
 mod update_function_on_space;
 pub use update_function_on_space::UpdateFunctionOnSpace;
 

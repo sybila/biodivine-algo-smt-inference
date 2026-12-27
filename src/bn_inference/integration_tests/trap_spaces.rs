@@ -6,7 +6,8 @@
 //! annotations (`#! trap`, `#! fix`) are tested in `legacy_annotations.rs`.
 
 use crate::bn_inference::constraints::{
-    SpaceIsTrapSpace, UpdateFunctionOnSpace, VariableInSpaceBinding,
+    SpaceIsTrapSpace, SpaceRelation, SpaceRelationKind, UpdateFunctionOnSpace,
+    VariableInSpaceBinding,
 };
 use crate::bn_inference::integration_tests::{
     for_each_monotonicity_encoding, prepare_solver_for_enumeration, prepare_solver_for_exact,
@@ -18,7 +19,7 @@ use crate::bn_inference::{
 use crate::smt_solver::Solver;
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use SpaceValue::{Any, One, Zero};
-use biodivine_lib_param_bn::RegulatoryGraph;
+use biodivine_lib_param_bn::{RegulatoryGraph, VariableId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 use z3::Model;
@@ -37,6 +38,37 @@ fn values(space_value: SpaceValue) -> Vec<u32> {
         SpaceValue::Zero => vec![0],
         SpaceValue::One => vec![1],
         SpaceValue::Any => vec![0, 1],
+    }
+}
+
+/// The mathematical truth of a space relation for two concrete spaces.
+fn space_relation_holds(
+    kind: SpaceRelationKind,
+    left: &BTreeMap<VariableId, SpaceValue>,
+    right: &BTreeMap<VariableId, SpaceValue>,
+) -> bool {
+    let bounds = |value: SpaceValue| match value {
+        SpaceValue::Zero => (false, false),
+        SpaceValue::One => (true, true),
+        SpaceValue::Any => (false, true),
+    };
+    match kind {
+        SpaceRelationKind::Subspace => left.iter().all(|(var, a)| {
+            let (la, ha) = bounds(*a);
+            let (lb, hb) = bounds(right[var]);
+            (!lb || la) && (!ha || hb)
+        }),
+        SpaceRelationKind::Disjoint => left.iter().any(|(var, a)| {
+            let (la, ha) = bounds(*a);
+            let (lb, hb) = bounds(right[var]);
+            (la && !hb) || (lb && !ha)
+        }),
+        SpaceRelationKind::Intersects => left.iter().all(|(var, a)| {
+            let (la, ha) = bounds(*a);
+            let (lb, hb) = bounds(right[var]);
+            (!la || hb) && (!lb || ha)
+        }),
+        SpaceRelationKind::Equal => left == right,
     }
 }
 
@@ -123,6 +155,16 @@ fn check_trap_spaces(
                 problem[var].name,
                 binding.values()
             );
+        } else if let Some(relation) = constraint.downcast_ref::<SpaceRelation>() {
+            anyhow::ensure!(
+                space_relation_holds(
+                    relation.kind(),
+                    &spaces[relation.left()],
+                    &spaces[relation.right()]
+                ),
+                "space relation `{}` does not hold",
+                relation.annotation()
+            );
         } else if let Some(trap_space) = constraint.downcast_ref::<SpaceIsTrapSpace>() {
             let space = trap_space.space();
             for var in problem.variables() {
@@ -186,6 +228,7 @@ fn example_models_have_their_trap_spaces() -> Result<(), anyhow::Error> {
         "legacy-json-trap",
         "update-function-on-space",
         "update-function-on-space-larger",
+        "position-constraints",
         "3v-trap-hierarchy",
         "4v-trap-hierarchy",
         "fully-spec-fp",

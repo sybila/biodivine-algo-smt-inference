@@ -150,6 +150,22 @@ Spaces are declared like states, and the values of their variables are bound by 
 
 A value that no constraint fixes is chosen by the solver, like an unconstrained state value; to require `*`, write it. `--print-state-valuations` prints each space as one line (`ts1: x = 1, y = *, z = 0`), instead of its two internal bound states (`ts1__low` and `ts1__high`), which constraints and projections cannot reference (just use `#ts1/x`). Examples are in `data/example_trap_space/` (`perturbed-trap.aeon` and `perturbed-trap-candidate.aeon` for perturbed networks).
 
+**Space position relations** Two declared spaces can be related with `space : <relation> : <A> : <B> :`:
+
+ - `subspace`: `A ⊆ B` (every state of `A` is also in `B`);
+ - `disjoint`: `A ∩ B = ∅` (the spaces have no state in common);
+ - `intersects`: `A ∩ B ≠ ∅` (the spaces share at least one state, not necessarily a subspace relation);
+ - `equal`: `A = B` (both spaces contain the same states).
+
+The relations are always hard (no `weight` or `priority_class`), Boolean-only, and hold regardless of the chosen update functions. Several relations can be combined by repeating the annotation (they must all hold). They read no update function, so under `perturbed : <name>` the perturbation plays no role (a warning is shown with `--verbose=warn`). Example: `data/example_trap_space/position-constraints.aeon`.
+
+```
+# `M` is inside `target` and does not intersect `avoid`; `overlap` shares a state with `M`.
+#! space : subspace : M : target :
+#! space : disjoint : M : avoid :
+#! space : intersects : M : overlap :
+```
+
 **Update functions on spaces** `$v/#space` is the update function of `v` on every state in a given space (projected to the regulators of `v`), as `$v/state` is the update function of `v` in single state. Compared with a constant, it requires one output on the whole cube: `equal` with `0` / `1`, or `not_equal` (the other output). The right side must be a constant, and the line is always hard (no `weight` or `priority_class` for now). Under `perturbed : <name>`, it constrains the update function of the perturbed network. If some variable is not specified in the space (not bound to `1`/`0`/`*`), the solver chooses what it evaluates to. Examples: `data/example_trap_space/update-function-on-space.aeon` and, with the cube below in a whole network, `update-function-on-space-larger.aeon`.
 
 ```
