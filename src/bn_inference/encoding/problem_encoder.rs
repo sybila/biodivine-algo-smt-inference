@@ -18,7 +18,7 @@ use crate::smt_solver::extensions::monotonicity::{
     MonotonicityEncoding, build_monotonicity_extension,
 };
 use crate::smt_solver::extensions::trap_spaces::build_trap_space_extension;
-use crate::smt_solver::utils::{MapDynAst, TypedAst};
+use crate::smt_solver::utils::{MapDynAst, Monotonicity, TypedAst};
 use crate::smt_solver::{
     FnSpec, FunctionData, FunctionDataRegistry, SoftConstraintStrategy, Solver,
 };
@@ -98,6 +98,13 @@ impl Encoder for ProblemEncoder {
         }
     }
 
+    fn update_function_monotone_arguments(
+        &self,
+        variable: VariableId,
+    ) -> Option<&BTreeMap<usize, Monotonicity>> {
+        self.monotone_arguments.get(&variable)
+    }
+
     /// The wild-type encoding of `spec`:
     /// - An uninterpreted update function keeps `spec` as it is;
     /// - A fully specified one has no symbol to attach `spec` to, so it becomes the formula
@@ -138,8 +145,15 @@ impl Encoder for ProblemEncoder {
                 };
                 // The expansion has `2^arity` conjuncts. For an unusually wide function, fall
                 // back to the quantified form rather than build an enormous formula.
+                // Monotone arguments let us check only the extreme points of the box instead
+                // of all `2^arity` inputs.
                 let formula = if spec.arity() <= self.max_spec_expansion_arity {
-                    spec.mk_expanded_with(output)
+                    match self.update_function_monotone_arguments(variable) {
+                        Some(monotone_arguments) if !monotone_arguments.is_empty() => {
+                            spec.mk_expanded_monotone_with(output, monotone_arguments)
+                        }
+                        _ => spec.mk_expanded_with(output),
+                    }
                 } else {
                     spec.mk_quantified_with(output)
                 };
@@ -206,6 +220,7 @@ impl ProblemEncoder {
             extensions: None,
             sidecars: SidecarChecks::Pending(Vec::new()),
             max_spec_expansion_arity,
+            monotone_arguments: BTreeMap::new(),
         };
 
         if propagate_observations {
@@ -274,6 +289,23 @@ impl ProblemEncoder {
         // perturbation, one per perturbation).
         // TODO: New constraint types that need pre-registration must be added here.
 
+        // Record the declared monotonicity of update functions for expansion of specifications
+        // and `¬TrapSpace(X)`. For fully specified functions the sidecar queries queued below
+        // verify it before the solver is built.
+        let mut monotone_arguments: BTreeMap<VariableId, BTreeMap<usize, Monotonicity>> =
+            BTreeMap::new();
+        for (constraint, _) in encoder.problem.constraints() {
+            if let Some(c) = constraint.downcast_ref::<RegulatorIsMonotone>()
+                && let Some(argument_index) = c.argument_index(&encoder.problem)
+            {
+                monotone_arguments
+                    .entry(c.target())
+                    .or_default()
+                    .insert(argument_index, c.monotonicity());
+            }
+        }
+        encoder.monotone_arguments = monotone_arguments;
+
         let mut sidecars = Vec::new();
         let mut all_fixed_points = Vec::new();
         let mut perturbation_encoders = BTreeMap::new();
@@ -282,11 +314,12 @@ impl ProblemEncoder {
 
             // TODO: New constraint types that need pre-registration must be added here.
             if let Some(c) = constraint.downcast_ref::<RegulatorIsMonotone>() {
-                if encoder
+                let is_fully_specified = encoder
                     .update_function(c.target())
                     .as_fully_specified()
-                    .is_some()
-                {
+                    .is_some();
+                if is_fully_specified {
+                    // The sidecar verifies that the fully specified expression is monotone.
                     sidecars.push(c.sidecar_query(&encoder)?);
                 } else {
                     // Monotonicity of uninterpreted functions has to be registered

@@ -355,6 +355,126 @@ impl FnSpec {
         Bool::and(&conjuncts)
     }
 
+    /// The whole specification as a quantifier-free formula that exploits the monotonicity
+    /// of `monotone_arguments`: instead of every Boolean input, it evaluates `output` at the
+    /// extreme points of the box, enumerating only non-monotonic arguments.
+    ///
+    /// If `f` is positive (negative) monotone in an argument, its minimum over a box is at
+    /// the lower (upper) bound and its maximum at the upper (lower) bound. Hence, for a
+    /// non-empty box, `f` stays inside the output interval on the whole box iff its minimum
+    /// is at least the lower output bound and its maximum is at most the upper output bound.
+    /// An argument without a known monotonicity is enumerated at its lower and upper bound
+    /// (only one value if they are syntactically equal). The formula is guarded so an empty
+    /// box still satisfies the specification vacuously.
+    ///
+    /// The result is equivalent to [`Self::mk_expanded_with`] (and [`Self::mk_quantified_with`])
+    /// for every function monotone in `monotone_arguments`. With no monotone arguments, it
+    /// evaluates at the box boundaries instead of all constant inputs; for the common concrete
+    /// boxes these coincide. The number of evaluations is `2^(number of non-monotonic
+    /// arguments)` times the number of non-trivial output-bound checks (at most two).
+    ///
+    /// # Panics
+    ///
+    /// Every index in `monotone_arguments` must be a valid argument index.
+    pub fn mk_expanded_monotone_with(
+        &self,
+        output: impl Fn(&[Bool]) -> Bool,
+        monotone_arguments: &BTreeMap<usize, Monotonicity>,
+    ) -> Bool {
+        let arity = self.arity();
+        assert!(
+            monotone_arguments.keys().all(|index| *index < arity),
+            "Precondition violation: Monotone argument index out of range."
+        );
+
+        // A function without arguments is just the output condition.
+        if arity == 0 {
+            return self.mk_condition(&[], &output(&[]));
+        }
+
+        // Enumerate the boundary values of every non-monotonic argument.
+        let non_monotone_choices = self
+            .args
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !monotone_arguments.contains_key(index))
+            .map(|(_, (low, high))| {
+                if low == high {
+                    vec![low.clone()]
+                } else {
+                    vec![low.clone(), high.clone()]
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut non_monotone_assignments: Vec<Vec<Bool>> = vec![Vec::new()];
+        for choices in &non_monotone_choices {
+            let mut next = Vec::with_capacity(non_monotone_assignments.len() * choices.len());
+            for assignment in &non_monotone_assignments {
+                for choice in choices {
+                    let mut extended = assignment.clone();
+                    extended.push(choice.clone());
+                    next.push(extended);
+                }
+            }
+            non_monotone_assignments = next;
+        }
+
+        // For each assignment of the non-monotonic arguments, check the two extreme points of
+        // the monotonic arguments: the minimum (`low` of positive, `high` of negative) and the
+        // maximum (`high` of positive, `low` of negative).
+        let mut conjuncts = Vec::new();
+        for non_monotone_assignment in &non_monotone_assignments {
+            let mut assignment = non_monotone_assignment.iter();
+            let mut minimum = Vec::with_capacity(arity);
+            let mut maximum = Vec::with_capacity(arity);
+            for (index, (low, high)) in self.args.iter().enumerate() {
+                match monotone_arguments.get(&index) {
+                    Some(Monotonicity::Positive) => {
+                        minimum.push(low.clone());
+                        maximum.push(high.clone());
+                    }
+                    Some(Monotonicity::Negative) => {
+                        minimum.push(high.clone());
+                        maximum.push(low.clone());
+                    }
+                    None => {
+                        let value = assignment
+                            .next()
+                            .expect("Correctness violation: Missing non-monotone assignment.");
+                        minimum.push(value.clone());
+                        maximum.push(value.clone());
+                    }
+                }
+            }
+
+            // `out.low <= output(minimum)`: the lower output bound implies the minimum value.
+            let lower = self.out.0.implies(output(&minimum));
+            if lower.as_bool() != Some(true) {
+                conjuncts.push(lower);
+            }
+            // `output(maximum) <= out.high`: the maximum value implies the upper output bound.
+            let upper = output(&maximum).implies(&self.out.1);
+            if upper.as_bool() != Some(true) {
+                conjuncts.push(upper);
+            }
+        }
+
+        // The extreme points lie in the box only when the box is non-empty. An empty box
+        // satisfies the specification vacuously, so guard the extreme conditions.
+        let non_empty = Bool::and(
+            &self
+                .args
+                .iter()
+                .map(|(low, high)| low.implies(high))
+                .collect::<Vec<_>>(),
+        );
+        if non_empty.as_bool() == Some(true) {
+            Bool::and(&conjuncts)
+        } else {
+            non_empty.implies(Bool::and(&conjuncts))
+        }
+    }
+
     /// The `(low, high)` values of the argument bounds in `model` (with model completion).
     pub fn eval_arguments(&self, model: &Model) -> Vec<(bool, bool)> {
         self.args
@@ -681,6 +801,84 @@ mod tests {
         let mut query = non_empty.to_vec();
         query.push(expanded.iff(&quantified).not());
         assert!(!is_sat(&query));
+    }
+
+    #[test]
+    fn monotone_expanded_spec_is_equivalent_to_the_quantified_spec() {
+        // `output` is monotone (positive) in `x0`, (negative) in `x1`, and non-monotonic in `x2`.
+        let monotone =
+            BTreeMap::from_iter([(0, Monotonicity::Positive), (1, Monotonicity::Negative)]);
+        let output = |arguments: &[Bool]| {
+            let [x0, x1, x2] = arguments else {
+                panic!("expected 3 arguments");
+            };
+            Bool::and(&[x0.clone(), x1.not(), x2.clone()])
+        };
+
+        // Every combination of concrete interval bounds (including empty intervals), for both
+        // the arguments and the output.
+        let intervals = [(false, false), (true, true), (false, true), (true, false)];
+        for first in intervals {
+            for second in intervals {
+                for third in intervals {
+                    for out in intervals {
+                        let spec = FnSpec::new(
+                            vec![
+                                (Bool::from_bool(first.0), Bool::from_bool(first.1)),
+                                (Bool::from_bool(second.0), Bool::from_bool(second.1)),
+                                (Bool::from_bool(third.0), Bool::from_bool(third.1)),
+                            ],
+                            (Bool::from_bool(out.0), Bool::from_bool(out.1)),
+                        );
+                        let expanded = spec.mk_expanded_monotone_with(output, &monotone);
+                        let quantified = spec.mk_quantified_with(output);
+                        assert!(
+                            !is_sat(&[expanded.iff(&quantified).not()]),
+                            "bounds {first:?} {second:?} {third:?}, output {out:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // Symbolic bounds, as in a candidate trap space whose values the solver chooses.
+        let bound = |name: &str| Bool::new_const(name);
+        let [l0, h0, l1, h1, l2, h2, ol, oh] =
+            ["l0", "h0", "l1", "h1", "l2", "h2", "ol", "oh"].map(bound);
+        let spec = FnSpec::new(
+            vec![
+                (l0.clone(), h0.clone()),
+                (l1.clone(), h1.clone()),
+                (l2.clone(), h2.clone()),
+            ],
+            (ol.clone(), oh.clone()),
+        );
+        let expanded = spec.mk_expanded_monotone_with(output, &monotone);
+        let quantified = spec.mk_quantified_with(output);
+        assert!(
+            !is_sat(&[expanded.iff(&quantified).not()]),
+            "symbolic bounds must be equivalent (including empty boxes)"
+        );
+    }
+
+    #[test]
+    fn monotone_expansion_enumerates_non_monotone_arguments() {
+        // `x0` is positive, `x1` negative, and `x2 ^ x3` is genuinely non-monotonic in `x2`, `x3`.
+        let monotone =
+            BTreeMap::from_iter([(0, Monotonicity::Positive), (1, Monotonicity::Negative)]);
+        let output = |arguments: &[Bool]| {
+            let [x0, x1, x2, x3] = arguments else {
+                panic!("expected 4 arguments");
+            };
+            Bool::and(&[x0.clone(), x1.not(), x2.iff(x3).not()])
+        };
+        let bound = |name: &str| Bool::new_const(name);
+        let [l0, h0, l1, h1, l2, h2, l3, h3, ol, oh] =
+            ["l0", "h0", "l1", "h1", "l2", "h2", "l3", "h3", "ol", "oh"].map(bound);
+        let spec = FnSpec::new(vec![(l0, h0), (l1, h1), (l2, h2), (l3, h3)], (ol, oh));
+        let expanded = spec.mk_expanded_monotone_with(output, &monotone);
+        let quantified = spec.mk_quantified_with(output);
+        assert!(!is_sat(&[expanded.iff(&quantified).not()]));
     }
 
     #[test]

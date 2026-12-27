@@ -747,6 +747,85 @@ fn not_trap_formula_matches_fully_specified_network() -> Result<(), anyhow::Erro
     check_not_trap_formula(problem, &tables, true, None)
 }
 
+/// The `¬TrapSpace(X)` helper agrees with exhaustive evaluation when arguments are declared
+/// monotone (positive, negative, and a mix with a non-monotone argument). This exercises the
+/// extreme-point expansion: only the worst-case extreme point of each monotone argument is
+/// checked, while non-monotone arguments are still enumerated.
+#[test]
+fn not_trap_formula_matches_monotone_uninterpreted_network() -> Result<(), anyhow::Error> {
+    let tables_for = |problem: &InferenceProblem, tables: &[(&str, Vec<bool>)]| {
+        tables
+            .iter()
+            .map(|(name, table)| {
+                (
+                    problem
+                        .find_variable(name)
+                        .expect("the test variable exists"),
+                    table.clone(),
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+
+    // Positive monotonicity.
+    let aeon = "a -?? b\nb ->? c\n";
+    let graph = problem_from_aeon(aeon)?;
+    let tables = tables_for(
+        &graph,
+        &[
+            ("a", vec![true]),
+            ("b", vec![false, true]),
+            ("c", vec![false, true]),
+        ],
+    );
+    check_not_trap_formula(problem_from_aeon(aeon)?, &tables, false, None)?;
+
+    // Negative monotonicity.
+    let aeon = "a -?? b\nb -|? c\n";
+    let graph = problem_from_aeon(aeon)?;
+    let tables = tables_for(
+        &graph,
+        &[
+            ("a", vec![true]),
+            ("b", vec![false, true]),
+            ("c", vec![true, false]),
+        ],
+    );
+    check_not_trap_formula(problem_from_aeon(aeon)?, &tables, false, None)?;
+
+    // `c` is positive in both regulators; `b` has an unknown (non-monotone) regulator.
+    let aeon = "a -?? b\na ->? c\nb ->? c\n";
+    let graph = problem_from_aeon(aeon)?;
+    let tables = tables_for(
+        &graph,
+        &[
+            ("a", vec![true]),
+            ("b", vec![false, true]),
+            ("c", vec![false, false, false, true]),
+        ],
+    );
+    check_not_trap_formula(problem_from_aeon(aeon)?, &tables, false, None)
+}
+
+/// The same check for fully specified functions with declared monotonicity, including a
+/// perturbed context.
+#[test]
+fn not_trap_formula_matches_monotone_fully_specified_network() -> Result<(), anyhow::Error> {
+    let aeon = "a -?? b\na ->? c\nb ->? c\n$a: 1\n$b: a\n$c: (a & b)\n";
+    let problem = problem_from_aeon(aeon)?;
+    let tables = fully_specified_tables(aeon, &problem)?;
+    check_not_trap_formula(problem, &tables, true, None)?;
+
+    // A concrete fixed regulation perturbation keeps the monotonicity of `c` in its remaining
+    // argument; the monotone extreme-point expansion must also apply under the perturbation.
+    let perturbed = "a -?? b\na ->? c\nb ->? c\n$a: 1\n$b: a\n$c: (a & b)\n\
+                     #! perturbation : declare : p\n\
+                     #! perturbation : p : must : regulation : a : c : 0\n";
+    let problem = problem_from_aeon(perturbed)?;
+    let tables = fully_specified_tables(perturbed, &problem)?;
+    check_not_trap_formula(problem, &tables, true, Some("p"))
+}
+
 /// Under a concrete fixed variable perturbation and a regulation perturbation, `¬TrapSpace(X)`
 /// agrees with exhaustive evaluation of the perturbed network: the perturbed output ignores its
 /// inputs and the perturbed regulation argument is replaced by its value.

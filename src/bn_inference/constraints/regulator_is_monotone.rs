@@ -51,6 +51,22 @@ impl RegulatorIsMonotone {
         self.target
     }
 
+    /// The argument index of `regulator` in the update function of `target`, if both exist.
+    pub(crate) fn argument_index(&self, problem: &InferenceProblem) -> Option<usize> {
+        problem
+            .get_variable(self.target)?
+            .regulator_index(self.regulator)
+    }
+
+    /// The monotonicity polarity as understood by the solver extensions.
+    pub(crate) fn monotonicity(&self) -> crate::smt_solver::Monotonicity {
+        if self.is_positive {
+            crate::smt_solver::Monotonicity::Positive
+        } else {
+            crate::smt_solver::Monotonicity::Negative
+        }
+    }
+
     /// Build a sidecar query that the fully specified update is monotone in `regulator`.
     ///
     /// The query is unsat iff no counterexample exists (increasing the regulator never

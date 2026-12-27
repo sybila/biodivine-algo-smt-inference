@@ -40,6 +40,13 @@ impl Encoder for PerturbationEncoder<'_> {
         self.apply(element, entry, wild_type)
     }
 
+    fn update_function_monotone_arguments(
+        &self,
+        variable: VariableId,
+    ) -> Option<&std::collections::BTreeMap<usize, crate::smt_solver::Monotonicity>> {
+        self.wild_type.update_function_monotone_arguments(variable)
+    }
+
     /// Transforms the specification `spec` of the update function of `variable`:
     /// - a `must` output perturbation gives only a formula: "the value lies in the output
     ///   interval";

@@ -137,8 +137,8 @@ struct SingleArgs {
     /// Optional solution limit.
     #[arg(long)]
     max_solutions: Option<usize>,
-    /// Maximum number of `*` regulators for which `¬TrapSpace(X)` is expanded to concrete inputs
-    /// (0 disables expansion and always uses fresh witness constants).
+    /// Maximum number of non-monotonic `*` regulators for which `¬TrapSpace(X)` is expanded to
+    /// concrete extreme points (0 disables expansion and always uses fresh witness constants).
     #[arg(long, default_value_t = 5)]
     witness_expansion_cutoff: usize,
     /// Write the JSON result here instead of stdout.

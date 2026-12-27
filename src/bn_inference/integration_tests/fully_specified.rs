@@ -266,3 +266,64 @@ fn fully_specified_trap_space_spec_is_not_quantified() -> Result<(), anyhow::Err
     );
     Ok(())
 }
+
+#[test]
+fn monotone_fully_specified_spec_uses_extreme_points() -> Result<(), anyhow::Error> {
+    // `a ->? b` declares that the fully specified `$b: a` is positive monotone in `a`.
+    let aeon = r#"
+        a ->? b
+        $b: a
+        #! space : declare : ts
+        #! comparison : equal : `#ts/a` : `*` :
+        #! comparison : equal : `#ts/b` : `*` :
+        #! space : trap_space : ts :
+    "#;
+    let problem = problem_from_aeon(aeon)?;
+    let encoder = ProblemEncoder::prepare(
+        problem,
+        true,
+        MonotonicityEncoding::InstantiatedEager,
+        true,
+        DEFAULT_MAX_SPEC_EXPANSION_ARITY,
+    )?;
+    let a = encoder.problem().find_variable("a").unwrap();
+    let b = encoder.problem().find_variable("b").unwrap();
+    let spec = FnSpec::new(
+        vec![space_bounds(&encoder, "ts", a)],
+        space_bounds(&encoder, "ts", b),
+    );
+    let formula = encoder
+        .encode_update_function_spec(b, spec.clone())
+        .formula
+        .expect("a fully specified function is a formula");
+    let monotone_arguments = encoder
+        .update_function_monotone_arguments(b)
+        .expect("the declared monotonicity must be available");
+    assert!(monotone_arguments.contains_key(&0));
+
+    let output = |inputs: &[z3::ast::Bool]| {
+        let inputs = inputs
+            .iter()
+            .cloned()
+            .map(crate::smt_solver::TypedAst::Bool)
+            .collect::<Vec<_>>();
+        encoder
+            .mk_update_function_call(b, &inputs)
+            .as_bool()
+            .expect("Boolean update function")
+            .clone()
+    };
+    let expected = spec.mk_expanded_monotone_with(output, monotone_arguments);
+    assert_eq!(
+        formula.to_string(),
+        expected.to_string(),
+        "the monotone extreme-point expansion must be used"
+    );
+
+    // The extreme-point expansion is equivalent to the quantified specification.
+    let quantified = spec.mk_quantified_with(output);
+    let solver = z3::Solver::new();
+    solver.assert(formula.iff(&quantified).not());
+    assert_eq!(solver.check(), z3::SatResult::Unsat);
+    Ok(())
+}

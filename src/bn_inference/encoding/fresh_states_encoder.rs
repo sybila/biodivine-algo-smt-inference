@@ -55,6 +55,13 @@ impl Encoder for FreshStatesEncoder<'_> {
         self.inner.mk_update_function_call(variable, args)
     }
 
+    fn update_function_monotone_arguments(
+        &self,
+        variable: VariableId,
+    ) -> Option<&std::collections::BTreeMap<usize, crate::smt_solver::Monotonicity>> {
+        self.inner.update_function_monotone_arguments(variable)
+    }
+
     fn encode_update_function_spec(
         &self,
         variable: VariableId,
