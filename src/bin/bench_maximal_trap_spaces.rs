@@ -106,6 +106,9 @@ struct RunArgs {
     /// Optional limit on the number of enumerated trap spaces per case (forwarded to `single`).
     #[arg(long)]
     max_solutions: Option<usize>,
+    /// Witness-expansion cutoff forwarded to `single` (0 disables expansion).
+    #[arg(long, default_value_t = 5)]
+    witness_expansion_cutoff: usize,
     /// Number of cases run in parallel (each in its own process).
     #[arg(long, default_value_t = 4)]
     parallel: usize,
@@ -134,6 +137,10 @@ struct SingleArgs {
     /// Optional solution limit.
     #[arg(long)]
     max_solutions: Option<usize>,
+    /// Maximum number of `*` regulators for which `¬TrapSpace(X)` is expanded to concrete inputs
+    /// (0 disables expansion and always uses fresh witness constants).
+    #[arg(long, default_value_t = 5)]
+    witness_expansion_cutoff: usize,
     /// Write the JSON result here instead of stdout.
     #[arg(long)]
     output: Option<PathBuf>,
@@ -481,6 +488,7 @@ fn single(args: SingleArgs) -> Result<()> {
             "status": "ok",
             "case_id": args.case_id,
             "encoding": args.encoding,
+            "witness_expansion_cutoff": args.witness_expansion_cutoff,
             "variables": variables,
             "free_variables": free_variables,
             "include_target": args.include_target,
@@ -563,6 +571,7 @@ fn run_single_inner(
         encoding,
         include_target: args.include_target,
         max_solutions: args.max_solutions,
+        witness_expansion_cutoff: args.witness_expansion_cutoff,
         ..MaximalTrapSpacesOptions::default()
     };
     let start = Instant::now();
@@ -952,11 +961,7 @@ fn bbm_cases(profile: &str, out_dir: &Path, bbm_dir: &Path) -> Result<Vec<CaseSp
         let base = format!("bbm_{}", info.id);
         let concrete_file = format!("{base}_concrete.aeon");
         fs::write(out_dir.join(&concrete_file), &info.model_text)?;
-        let encodings = if profile == "full" && info.variables > 15 {
-            "instantiated-eager"
-        } else {
-            "instantiated-eager,instantiated-lazy"
-        };
+        let encodings = "instantiated-eager,instantiated-lazy";
         cases.push(CaseSpec {
             id: format!("{base}_concrete"),
             group: "bbm-concrete".to_string(),
@@ -1005,11 +1010,7 @@ fn bbm_cases(profile: &str, out_dir: &Path, bbm_dir: &Path) -> Result<Vec<CaseSp
         }
         let unknown_file = format!("{base}_unknown.aeon");
         fs::write(out_dir.join(&unknown_file), derived)?;
-        let unknown_encodings = if profile == "full" && info.variables <= 10 {
-            "instantiated-eager,instantiated-lazy"
-        } else {
-            "instantiated-eager"
-        };
+        let unknown_encodings = "instantiated-eager,instantiated-lazy";
         let fixed_point_note = if fixed_points.is_empty() {
             "no fixed-point annotation (none found)".to_string()
         } else {
@@ -1143,6 +1144,15 @@ struct TaskResult {
     error: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+struct ExecutionLimits {
+    timeout: Duration,
+    memory_mb: u64,
+    max_solutions: Option<usize>,
+    witness_expansion_cutoff: usize,
+    verbose: bool,
+}
+
 fn run(args: RunArgs) -> Result<()> {
     let cases_path = args.cases_dir.join("cases.tsv");
     let manifest = fs::read_to_string(&cases_path)
@@ -1183,7 +1193,7 @@ fn run(args: RunArgs) -> Result<()> {
     fs::create_dir_all(&args.out_dir)?;
     let exe = std::env::current_exe()?;
     let run_info = format!(
-        "command: {:?}\ncases: {}\ntasks: {}\ntimeout_s: {}\nmemory_mb: {}\nmax_solutions: {}\nparallel: {}\n",
+        "command: {:?}\ncases: {}\ntasks: {}\ntimeout_s: {}\nmemory_mb: {}\nmax_solutions: {}\nwitness_expansion_cutoff: {}\nparallel: {}\n",
         std::env::args().collect::<Vec<_>>(),
         cases_path.display(),
         tasks.len(),
@@ -1191,6 +1201,7 @@ fn run(args: RunArgs) -> Result<()> {
         args.memory_mb,
         args.max_solutions
             .map_or_else(|| "none".to_string(), |limit| limit.to_string()),
+        args.witness_expansion_cutoff,
         args.parallel,
     );
     fs::write(args.out_dir.join("run_info.txt"), run_info)?;
@@ -1201,6 +1212,13 @@ fn run(args: RunArgs) -> Result<()> {
     let queue = Arc::new(Mutex::new(tasks));
     let results = Arc::new(Mutex::new(Vec::<TaskResult>::new()));
     let workers = args.parallel.max(1).min(queue.lock().unwrap().len());
+    let limits = ExecutionLimits {
+        timeout: Duration::from_secs(args.timeout_s),
+        memory_mb: args.memory_mb,
+        max_solutions: args.max_solutions,
+        witness_expansion_cutoff: args.witness_expansion_cutoff,
+        verbose: args.verbose,
+    };
     thread::scope(|scope| {
         for _ in 0..workers {
             let queue = queue.clone();
@@ -1246,15 +1264,7 @@ fn run(args: RunArgs) -> Result<()> {
                         results.lock().unwrap().push(result);
                         continue;
                     }
-                    let result = execute_task(
-                        exe,
-                        &task,
-                        &args.out_dir,
-                        Duration::from_secs(args.timeout_s),
-                        args.memory_mb,
-                        args.max_solutions,
-                        args.verbose,
-                    );
+                    let result = execute_task(exe, &task, &args.out_dir, limits);
                     results.lock().unwrap().push(result);
                 }
             });
@@ -1268,15 +1278,7 @@ fn run(args: RunArgs) -> Result<()> {
     Ok(())
 }
 
-fn execute_task(
-    exe: &Path,
-    task: &Task,
-    out_dir: &Path,
-    timeout: Duration,
-    memory_mb: u64,
-    max_solutions: Option<usize>,
-    verbose: bool,
-) -> TaskResult {
+fn execute_task(exe: &Path, task: &Task, out_dir: &Path, limits: ExecutionLimits) -> TaskResult {
     let json_path = out_dir.join(format!("{}.json", task.task_id));
     let log_path = out_dir.join(format!("{}.log", task.task_id));
     let _ = fs::remove_file(&json_path);
@@ -1295,10 +1297,13 @@ fn execute_task(
         .arg(&task.case_id)
         .arg("--output")
         .arg(&json_path);
-    if let Some(limit) = max_solutions {
+    if let Some(limit) = limits.max_solutions {
         command.arg("--max-solutions").arg(limit.to_string());
     }
-    if verbose {
+    command
+        .arg("--witness-expansion-cutoff")
+        .arg(limits.witness_expansion_cutoff.to_string());
+    if limits.verbose {
         command.arg("--verbose");
     }
     command
@@ -1333,7 +1338,7 @@ fn execute_task(
     };
     let pid = child.id();
     let mut peak_rss_kb = 0u64;
-    let limit_kb = memory_mb.saturating_mul(1024);
+    let limit_kb = limits.memory_mb.saturating_mul(1024);
     let outcome = loop {
         match child.try_wait() {
             Ok(Some(_status)) => break None,
@@ -1351,11 +1356,11 @@ fn execute_task(
                 ));
             }
         }
-        if started.elapsed() >= timeout {
+        if started.elapsed() >= limits.timeout {
             let _ = child.kill();
             let _ = child.wait();
             let _ = fs::remove_file(&json_path);
-            break Some(format!("timeout after {}s", timeout.as_secs()));
+            break Some(format!("timeout after {}s", limits.timeout.as_secs()));
         }
         thread::sleep(Duration::from_millis(20));
     };
@@ -1781,12 +1786,13 @@ fn report(args: ReportArgs) -> Result<()> {
         count_status("error"),
     ));
     md.push_str(&format!(
-        "- Per-case limits: timeout {} s, memory {} MiB, max solutions {}, parallel {}\n",
+        "- Per-case limits: timeout {} s, memory {} MiB, max solutions {}, witness expansion cutoff {}, parallel {}\n",
         cfg("timeout_s"),
         cfg("memory_mb"),
         cfg("max_solutions")
             .trim_start_matches("Some(")
             .trim_end_matches(')'),
+        cfg("witness_expansion_cutoff"),
         cfg("parallel"),
     ));
     md.push_str(

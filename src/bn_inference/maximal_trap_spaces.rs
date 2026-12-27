@@ -117,6 +117,10 @@ pub struct MaximalTrapSpacesOptions {
     /// (the default) uses the wild-type network. The perturbation must be declared in the
     /// inference problem and consist only of `must` entries with fixed constant values.
     pub perturbation: Option<String>,
+    /// Maximum number of `*` regulators for which `¬TrapSpace(X)` enumerates the box's input
+    /// points concretely instead of introducing a fresh witness constant. Larger boxes keep the
+    /// compact fresh-witness encoding. The default is 5 (`2^5 = 32` points per function).
+    pub witness_expansion_cutoff: usize,
 }
 
 impl Default for MaximalTrapSpacesOptions {
@@ -128,6 +132,7 @@ impl Default for MaximalTrapSpacesOptions {
             include_target: true,
             max_solutions: None,
             perturbation: None,
+            witness_expansion_cutoff: DEFAULT_WITNESS_EXPANSION_CUTOFF,
         }
     }
 }
@@ -475,8 +480,13 @@ where
             }
             // If this blocker is identically `false` (e.g. the universal trap space), Z3
             // handles it and later checks are UNSAT; no special-case early stop is needed.
-            let (blocker, stats) =
-                mk_blocker_with_stats(encoder, trap_encoder, candidate_space, &space);
+            let (blocker, stats) = mk_blocker_with_stats(
+                encoder,
+                trap_encoder,
+                candidate_space,
+                &space,
+                options.witness_expansion_cutoff,
+            );
             solver.assert(&blocker)?;
             level_blockers += 1;
             total_blockers += 1;
@@ -563,9 +573,9 @@ fn mk_subspace(
     Bool::and(&terms)
 }
 
-/// Maximum number of `*` regulators for which `¬TrapSpace(X)` enumerates the box's input points
-/// concretely (`2^k` applications) instead of using a fresh witness constant.
-const WITNESS_EXPANSION_CUTOFF: usize = 5;
+/// Default maximum number of `*` regulators for which `¬TrapSpace(X)` enumerates the box's input
+/// points concretely (`2^k` applications) instead of using a fresh witness constant.
+const DEFAULT_WITNESS_EXPANSION_CUTOFF: usize = 5;
 
 /// The Boolean formula `¬TrapSpace(X)` for a concrete Boolean space assignment `X` of the
 /// problem's variables.
@@ -582,23 +592,25 @@ const WITNESS_EXPANSION_CUTOFF: usize = 5;
 /// `∨_v ∃ w violation_v(w)` and at most the highest indegree many constants are needed. Distinct
 /// argument positions of one variable still use distinct constants.
 ///
-/// For an uninterpreted update function whose box has at most [`WITNESS_EXPANSION_CUTOFF`] `*`
-/// regulators, the violating input is enumerated concretely (`2^k` applications of the function
-/// to constants) instead of being represented by a fresh witness constant. This keeps the formula
-/// exact while reusing the same function applications across blockers, so the instantiated
-/// monotonicity and trap-space extensions do not keep generating lemmas for fresh witness points.
-/// Larger boxes keep the compact fresh-witness encoding (`2^k` would be too large).
+/// For an uninterpreted update function whose box has at most the configured
+/// [`MaximalTrapSpacesOptions::witness_expansion_cutoff`] `*` regulators (default 5), the
+/// violating input is enumerated concretely (`2^k` applications of the function to constants)
+/// instead of being represented by a fresh witness constant. This keeps the formula exact while
+/// reusing the same function applications across blockers, so the instantiated monotonicity and
+/// trap-space extensions do not keep generating lemmas for fresh witness points. Larger boxes keep
+/// the compact fresh-witness encoding (`2^k` would be too large).
 ///
 /// The result is a formula over the update functions of the network encoded by `encoder` (the
 /// wild-type encoder, or the [`crate::bn_inference::PerturbationEncoder`] of a concrete fixed
 /// perturbation); the fresh witness constants are existentially chosen by the surrounding solver
 /// query. Under a perturbation, the update function call replaces perturbed regulator arguments
 /// and perturbed variable outputs, so the witnesses are interpreted in the perturbed network.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn mk_not_trap_space_formula(
     encoder: &dyn Encoder,
     assignment: &BTreeMap<VariableId, SpaceValue>,
 ) -> Bool {
-    mk_not_trap_space_formula_with_cutoff(encoder, assignment, WITNESS_EXPANSION_CUTOFF)
+    mk_not_trap_space_formula_with_cutoff(encoder, assignment, DEFAULT_WITNESS_EXPANSION_CUTOFF)
 }
 
 /// [`mk_not_trap_space_formula`] with an explicit witness-expansion cutoff (used by tests to
@@ -708,6 +720,7 @@ struct WitnessStats {
 fn witness_stats(
     encoder: &dyn Encoder,
     assignment: &BTreeMap<VariableId, SpaceValue>,
+    expansion_cutoff: usize,
 ) -> WitnessStats {
     let mut witness_applications = 0usize;
     let mut witness_constants = 0usize;
@@ -724,7 +737,7 @@ fn witness_stats(
             .iter()
             .filter(|regulator| assignment[regulator] == SpaceValue::Any)
             .count();
-        if is_uninterpreted && any_regulators <= WITNESS_EXPANSION_CUTOFF {
+        if is_uninterpreted && any_regulators <= expansion_cutoff {
             witness_applications += 1usize << any_regulators;
             continue;
         }
@@ -767,11 +780,13 @@ fn mk_blocker_with_stats(
     trap_encoder: &dyn Encoder,
     candidate_space: &str,
     assignment: &BTreeMap<VariableId, SpaceValue>,
+    expansion_cutoff: usize,
 ) -> (Bool, BlockerStats) {
     let not_exact = mk_space_eq(encoder, candidate_space, assignment).not();
     let not_subspace = mk_subspace(encoder, candidate_space, assignment).not();
-    let not_trap = mk_not_trap_space_formula(trap_encoder, assignment);
-    let witness = witness_stats(trap_encoder, assignment);
+    let not_trap =
+        mk_not_trap_space_formula_with_cutoff(trap_encoder, assignment, expansion_cutoff);
+    let witness = witness_stats(trap_encoder, assignment, expansion_cutoff);
     let stats = BlockerStats {
         variables: assignment.len(),
         witness_applications: witness.witness_applications,

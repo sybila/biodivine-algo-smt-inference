@@ -12,6 +12,9 @@
 #   --timeout SECONDS    Per-case wall-clock timeout (default: 60).
 #   --memory-mb MiB      Per-case resident-memory limit (default: 4096).
 #   --max-solutions N    Limit enumerated trap spaces per case (default: 100000; empty = no cap).
+#   --witness-expansion-cutoff N
+#                        Expand ¬TrapSpace boxes with at most N `*` regulators to concrete points
+#                        (default: 5; 0 disables expansion).
 #   --parallel N         Concurrent case processes (default: min(nproc, 4/8)).
 #   --verbose            Keep the solver INFO log of each case in `<task_id>.log`.
 #
@@ -26,6 +29,7 @@ SYNTHETIC_ONLY=0
 TIMEOUT=""
 MEMORY_MB=4096
 MAX_SOLUTIONS=100000
+WITNESS_CUTOFF=5
 PARALLEL=""
 VERBOSE=0
 
@@ -57,6 +61,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --max-solutions)
             MAX_SOLUTIONS="$2"
+            shift 2
+            ;;
+        --witness-expansion-cutoff)
+            WITNESS_CUTOFF="$2"
             shift 2
             ;;
         --parallel)
@@ -141,6 +149,7 @@ RUN_ARGS=(
 if [[ -n "$MAX_SOLUTIONS" ]]; then
     RUN_ARGS+=(--max-solutions "$MAX_SOLUTIONS")
 fi
+RUN_ARGS+=(--witness-expansion-cutoff "$WITNESS_CUTOFF")
 if [[ "$VERBOSE" -eq 1 ]]; then
     RUN_ARGS+=(--verbose)
 fi
