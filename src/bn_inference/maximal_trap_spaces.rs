@@ -360,24 +360,28 @@ fn level_assumption(
     }
 }
 
-/// Decode the concrete space assignment from `model`; an empty space is an error.
+/// Decode the concrete space assignment from `model`.
+///
+/// [`ProblemEncoder`] asserts that every space is non-empty (`low <= high`), so a decoded `None`
+/// would be a correctness violation.
 fn decode_space_assignment(
     encoder: &ProblemEncoder,
     space: &str,
     model: &Model,
-) -> Result<BTreeMap<VariableId, SpaceValue>, anyhow::Error> {
-    let decoded = encoder.decode_space(space, model);
-    decoded
-        .iter()
+) -> BTreeMap<VariableId, SpaceValue> {
+    encoder
+        .decode_space(space, model)
+        .into_iter()
         .map(|(variable, value)| {
-            value.map(|value| (*variable, value)).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "The solver produced an empty space (variable `{}`).",
-                    encoder.problem[*variable].name
+            let value = value.unwrap_or_else(|| {
+                panic!(
+                    "Correctness violation: the solver produced an empty space (variable `{}`).",
+                    encoder.problem[variable].name
                 )
-            })
+            });
+            (variable, value)
         })
-        .collect::<Result<BTreeMap<_, _>, _>>()
+        .collect()
 }
 
 /// Enumerate levels by increasing bound `k` on the number of variables fixed by `M`, streaming
@@ -433,7 +437,7 @@ where
             let Some(model) = solver.check_with_assumptions(&assumption)? else {
                 break;
             };
-            let found = decode_space_assignment(encoder, space, &model)?;
+            let found = decode_space_assignment(encoder, space, &model);
             callback(&found)?;
             count += 1;
             level_spaces += 1;
