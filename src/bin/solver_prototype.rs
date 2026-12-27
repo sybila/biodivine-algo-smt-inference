@@ -875,21 +875,23 @@ fn run_maximal_trap_spaces(
             })?;
         }
         OutputFormat::Json => {
-            print!("[");
-            let mut first = true;
+            // Buffer the result so that an enumeration error cannot leave a partial JSON
+            // document on stdout.
+            let mut spaces = Vec::new();
             for_each_maximal_trap_space(problem, &space_name, &trap_options, |space| {
-                if !first {
-                    print!(",");
-                }
-                first = false;
-                let object = variables
-                    .iter()
-                    .map(|variable| (names[variable].as_str(), space[variable].to_string()))
-                    .collect::<BTreeMap<_, _>>();
-                print!("{}", serde_json::to_string(&object)?);
+                spaces.push(space.clone());
                 Ok(())
             })?;
-            println!("]");
+            let objects = spaces
+                .iter()
+                .map(|space| {
+                    variables
+                        .iter()
+                        .map(|variable| (names[variable].as_str(), space[variable].to_string()))
+                        .collect::<BTreeMap<_, _>>()
+                })
+                .collect::<Vec<_>>();
+            println!("{}", serde_json::to_string(&objects)?);
         }
     }
 
