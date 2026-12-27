@@ -207,14 +207,6 @@ fn read_relation_kind(
         if rights.is_empty() {
             bail!("`{line}` is incomplete; expected `{expected}`");
         }
-        if rights.len() != 1 {
-            let names = rights
-                .keys()
-                .map(|it| format!("`{it}`"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            bail!("`{line}` names multiple second spaces ({names}); expected `{expected}`");
-        }
 
         for (right, right_node) in rights {
             if right.trim().is_empty() {

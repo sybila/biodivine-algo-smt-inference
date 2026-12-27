@@ -194,6 +194,124 @@ fn relations_are_parsed_top_level_and_under_perturbation() -> Result<(), anyhow:
     Ok(())
 }
 
+/// Several relations with the same kind and left space are read as separate constraints, both
+/// at the top level and under `perturbed`.
+#[test]
+fn repeated_left_relations_are_parsed() -> Result<(), anyhow::Error> {
+    let model = "a -?? a\n\
+        #! space : declare : M\n\
+        #! space : declare : avoid1\n\
+        #! space : declare : avoid2\n\
+        #! space : declare : t1\n\
+        #! space : declare : t2\n\
+        #! perturbation : declare : p\n\
+        #! space : disjoint : M : avoid1 :\n\
+        #! space : disjoint : M : avoid2 :\n\
+        #! space : subspace : M : t1 :\n\
+        #! space : subspace : M : t2 :\n\
+        #! perturbed : p : space : disjoint : M : avoid1 :\n\
+        #! perturbed : p : space : disjoint : M : avoid2 :\n\
+        #! perturbed : p : space : subspace : M : t1 :\n\
+        #! perturbed : p : space : subspace : M : t2 :\n";
+    let problem = problem_from_aeon(model)?;
+    let relations = problem
+        .constraints()
+        .filter_map(|(constraint, perturbation)| {
+            constraint.downcast_ref::<SpaceRelation>().map(|relation| {
+                (
+                    relation.kind().key().to_string(),
+                    relation.left().to_string(),
+                    relation.right().to_string(),
+                    perturbation.clone(),
+                )
+            })
+        })
+        .collect::<BTreeSet<_>>();
+    let entries: [(&str, &str, &str, Option<&str>); 8] = [
+        ("disjoint", "M", "avoid1", None),
+        ("disjoint", "M", "avoid2", None),
+        ("subspace", "M", "t1", None),
+        ("subspace", "M", "t2", None),
+        ("disjoint", "M", "avoid1", Some("p")),
+        ("disjoint", "M", "avoid2", Some("p")),
+        ("subspace", "M", "t1", Some("p")),
+        ("subspace", "M", "t2", Some("p")),
+    ];
+    let expected = entries
+        .into_iter()
+        .map(|(kind, left, right, perturbation)| {
+            (
+                kind.to_string(),
+                left.to_string(),
+                right.to_string(),
+                perturbation.map(str::to_string),
+            )
+        })
+        .collect::<BTreeSet<_>>();
+    assert_eq!(relations, expected);
+    Ok(())
+}
+
+/// Repeated relations with different right spaces are enforced together: the second relation
+/// can make the problem unsatisfiable on its own.
+#[test]
+fn repeated_left_relations_are_enforced_together() -> Result<(), anyhow::Error> {
+    let mk_model = |avoid2_a: &str, t2_bindings: &str| {
+        format!(
+            "a -?? a\nb -?? b\n\
+             #! space : declare : M\n\
+             #! comparison : equal : `#M/a` : 1 :\n\
+             #! comparison : equal : `#M/b` : 0 :\n\
+             #! space : declare : avoid1\n\
+             #! comparison : equal : `#avoid1/a` : 0 :\n\
+             #! comparison : equal : `#avoid1/b` : 0 :\n\
+             #! space : declare : avoid2\n\
+             #! comparison : equal : `#avoid2/a` : {avoid2_a} :\n\
+             #! comparison : equal : `#avoid2/b` : 0 :\n\
+             #! space : declare : t1\n\
+             #! comparison : equal : `#t1/a` : 1 :\n\
+             #! space : declare : t2\n\
+             {t2_bindings}\
+             #! space : disjoint : M : avoid1 :\n\
+             #! space : disjoint : M : avoid2 :\n\
+             #! space : subspace : M : t1 :\n\
+             #! space : subspace : M : t2 :\n"
+        )
+    };
+    let unsat_models = [
+        // `avoid2` becomes `10`, the same as `M`, so the second disjointness fails.
+        ("second disjoint", mk_model("1", "")),
+        // `t2` becomes `00`, which does not contain `M = 10`, so the second subspace fails.
+        (
+            "second subspace",
+            mk_model(
+                "0",
+                "#! comparison : equal : `#t2/a` : 0 :\n\
+                 #! comparison : equal : `#t2/b` : 0 :\n",
+            ),
+        ),
+    ];
+
+    for_each_monotonicity_encoding(|encoding| {
+        let sat_model = mk_model("0", "");
+        let (_, mut solver) =
+            prepare_solver_for_exact(problem_from_aeon(&sat_model)?, true, encoding)?;
+        anyhow::ensure!(
+            solver.check()?.is_some(),
+            "both repeated relations must hold together"
+        );
+        for (name, unsat_model) in &unsat_models {
+            let (_, mut solver) =
+                prepare_solver_for_exact(problem_from_aeon(unsat_model)?, true, encoding)?;
+            anyhow::ensure!(
+                solver.check()?.is_none(),
+                "the `{name}` conflict must be unsatisfiable"
+            );
+        }
+        Ok(())
+    })
+}
+
 /// Malformed position relations, metadata on them (always hard), and unknown keys under
 /// `space` are rejected with a clear message.
 #[test]
@@ -216,7 +334,23 @@ fn malformed_relations_are_rejected() {
             "always hard",
         ),
         (
-            "#! space : declare : A\n#! space : declare : B\n#! space : equal : A : B : extra : 1",
+            "#! space : declare : A\n#! space : declare : B\n#! space : declare : C\n\
+             #! space : disjoint : A : B :\n#! space : disjoint : A : C : weight : 1",
+            "always hard",
+        ),
+        (
+            "#! space : declare : A\n#! space : declare : B\n#! space : declare : C\n\
+             #! space : disjoint : A : B :\n#! space : disjoint : A : C : priority_class : 2",
+            "always hard",
+        ),
+        (
+            "#! space : declare : A\n#! space : declare : B\n#! space : declare : C\n\
+             #! space : disjoint : A : B : C :",
+            "Unexpected `C`",
+        ),
+        (
+            "#! space : declare : A\n#! space : declare : B\n#! space : declare : C\n\
+             #! space : equal : A : B : extra : 1",
             "Unexpected `extra`",
         ),
         (
@@ -225,6 +359,13 @@ fn malformed_relations_are_rejected() {
         ),
         (
             "#! space : declare : A\n#! perturbation : declare : p\n#! perturbed : p : space : intersects : A : B : weight : 1",
+            "always hard",
+        ),
+        (
+            "#! space : declare : A\n#! space : declare : B\n#! space : declare : C\n\
+             #! perturbation : declare : p\n\
+             #! perturbed : p : space : subspace : A : B :\n\
+             #! perturbed : p : space : subspace : A : C : priority_class : 2",
             "always hard",
         ),
         (
