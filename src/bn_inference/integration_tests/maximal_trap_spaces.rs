@@ -51,16 +51,45 @@ fn all_tables(arity: usize) -> Vec<Vec<bool>> {
         .collect()
 }
 
-/// The truth tables of all update functions allowed by a problem with no monotonicity or
-/// essentiality constraints (only the regulator sets matter).
-fn all_networks(regulators: &[Vec<usize>]) -> Vec<Vec<Vec<bool>>> {
-    // Mixed-radix product of the possible tables of each variable.
-    let table_sets = regulators
-        .iter()
-        .map(|regs| all_tables(regs.len()))
-        .collect::<Vec<_>>();
+/// The networks allowed by a problem: a fixed table for every fully specified update function
+/// and every table satisfying the declared monotonicity constraints for uninterpreted ones. The
+/// oracle ignores essentiality constraints (the tests that use it declare non-observable
+/// regulations).
+fn all_networks(
+    problem: &InferenceProblem,
+    variables: &[VariableId],
+    regulators: &[Vec<usize>],
+    monotone_arguments: &BTreeMap<usize, Vec<(usize, Monotonicity)>>,
+) -> Vec<Vec<Vec<bool>>> {
     let mut networks = vec![Vec::new()];
-    for tables in table_sets {
+    for (variable, variable_id) in variables.iter().enumerate() {
+        let arity = regulators[variable].len();
+        let mut tables = match problem[*variable_id].update_expression() {
+            Some(expression) => {
+                let arguments = problem[*variable_id].regulators_iter().collect::<Vec<_>>();
+                let table = (0..(1usize << arity))
+                    .map(|input| {
+                        let values = arguments
+                            .iter()
+                            .enumerate()
+                            .map(|(i, regulator)| (*regulator, (input >> i) & 1 == 1))
+                            .collect::<HashMap<_, _>>();
+                        expression
+                            .evaluate(&values)
+                            .expect("a fully specified update function is total")
+                    })
+                    .collect::<Vec<_>>();
+                vec![table]
+            }
+            None => all_tables(arity),
+        };
+        tables.retain(|table| {
+            monotone_arguments[&variable]
+                .iter()
+                .all(|(argument, monotonicity)| {
+                    table_is_monotone(table, arity, *argument, *monotonicity)
+                })
+        });
         let mut extended = Vec::with_capacity(networks.len() * tables.len());
         for network in &networks {
             for table in &tables {
@@ -162,20 +191,7 @@ impl Oracle {
                 (variable, arguments)
             })
             .collect::<BTreeMap<_, _>>();
-        let mut networks = all_networks(&regulators);
-        // Keep only the networks that satisfy every declared monotonicity constraint.
-        networks.retain(|network| {
-            monotone_arguments.iter().all(|(variable, arguments)| {
-                arguments.iter().all(|(argument, monotonicity)| {
-                    table_is_monotone(
-                        &network[*variable],
-                        regulators[*variable].len(),
-                        *argument,
-                        *monotonicity,
-                    )
-                })
-            })
-        });
+        let networks = all_networks(problem, &variables, &regulators, &monotone_arguments);
         let properties = problem
             .constraints()
             .filter_map(|(constraint, _)| constraint.downcast_ref::<AllFixedPoints>().cloned())
@@ -481,6 +497,41 @@ fn check_target_with(
     include_target: bool,
 ) -> Result<BTreeSet<Vec<SpaceValue>>, anyhow::Error> {
     check_target_full(aeon, target, include_target, None, true)
+}
+
+/// Assert that `expected` is not just the target itself, so an oracle test cannot be vacuous.
+fn assert_nontrivial_expected(
+    aeon: &str,
+    target: &[(&str, SpaceValue)],
+    expected: &BTreeSet<Vec<SpaceValue>>,
+) -> Result<(), anyhow::Error> {
+    let problem = problem_from_aeon(aeon)?;
+    let target_vector = resolve_target(&problem, target);
+    assert_ne!(
+        expected,
+        &BTreeSet::from([target_vector]),
+        "expected set must not be just the target ({aeon:?}, {target:?})"
+    );
+    Ok(())
+}
+
+/// Check a monotone target against the oracle and assert both that the expectation is not just
+/// the target and that removing the monotonicity declarations changes the expected result.
+fn check_target_changes_with_monotonicity(
+    monotone_aeon: &str,
+    unconstrained_aeon: &str,
+    target: &[(&str, SpaceValue)],
+) -> Result<BTreeSet<Vec<SpaceValue>>, anyhow::Error> {
+    let expected = check_target(monotone_aeon, target)?;
+    assert_nontrivial_expected(monotone_aeon, target, &expected)?;
+    let unconstrained_problem = problem_from_aeon(unconstrained_aeon)?;
+    let target_vector = resolve_target(&unconstrained_problem, target);
+    let unconstrained = Oracle::new(&unconstrained_problem).maximal_trap_spaces(&target_vector);
+    assert_ne!(
+        expected, unconstrained,
+        "declaring monotonicity must change the expected result ({monotone_aeon:?}, {target:?})"
+    );
+    Ok(expected)
 }
 
 fn check_target_full(
@@ -995,28 +1046,113 @@ fn not_trap_formula_uses_worst_case_extreme_point() -> Result<(), anyhow::Error>
 
 /// End-to-end maximal trap space enumeration agrees with the exhaustive oracle when
 /// monotonicity constraints (positive, negative, mixed, and fully specified) are declared.
+/// Targets fix at least one variable, the expectations are asserted not to be just the target,
+/// and uninterpreted cases also assert that removing monotonicity changes the expectation.
 #[test]
 fn matches_oracle_with_monotonicity() -> Result<(), anyhow::Error> {
-    // Positive and negative monotonicity on uninterpreted functions.
-    check_target(
-        "a ->? b\nb -|? a\n",
-        &[("a", SpaceValue::Any), ("b", SpaceValue::Any)],
+    // Positive and negative monotonicity on uninterpreted functions. `a` has two non-monotone
+    // regulators (16 tables); `b` is positive in `a`, negative in `b` (6 tables) = 96 networks.
+    let uninterpreted = "a -?? a\nb -?? a\na ->? b\nb -|? b\n";
+    let uninterpreted_plain = "a -?? a\nb -?? a\na -?? b\nb -?? b\n";
+    check_target_changes_with_monotonicity(
+        uninterpreted,
+        uninterpreted_plain,
+        &[("a", SpaceValue::Any), ("b", SpaceValue::Zero)],
+    )?;
+    check_target_changes_with_monotonicity(
+        uninterpreted,
+        uninterpreted_plain,
+        &[("a", SpaceValue::Any), ("b", SpaceValue::One)],
+    )?;
+    let excluding = check_target_excluding(
+        uninterpreted,
+        &[("a", SpaceValue::Any), ("b", SpaceValue::Zero)],
+    )?;
+    assert!(
+        !excluding.is_empty(),
+        "excluding the target must still have maximal trap spaces"
+    );
+    assert_nontrivial_expected(
+        uninterpreted,
+        &[("a", SpaceValue::Any), ("b", SpaceValue::Zero)],
+        &excluding,
     )?;
 
     // A non-monotone argument mixed with a monotone one.
-    check_target(
-        "a -?? c\na ->? b\nb -|? c\n",
+    let mixed = "a -?? c\na ->? b\nb -|? c\n";
+    let mixed_plain = "a -?? c\na -?? b\nb -?? c\n";
+    check_target_changes_with_monotonicity(
+        mixed,
+        mixed_plain,
+        &[
+            ("a", SpaceValue::Zero),
+            ("b", SpaceValue::Any),
+            ("c", SpaceValue::Zero),
+        ],
+    )?;
+    check_target_changes_with_monotonicity(
+        mixed,
+        mixed_plain,
         &[
             ("a", SpaceValue::Any),
-            ("b", SpaceValue::Any),
+            ("b", SpaceValue::Zero),
             ("c", SpaceValue::Any),
         ],
     )?;
+    check_target_changes_with_monotonicity(
+        mixed,
+        mixed_plain,
+        &[
+            ("a", SpaceValue::Any),
+            ("b", SpaceValue::Any),
+            ("c", SpaceValue::Zero),
+        ],
+    )?;
 
-    // Fully specified monotone update functions.
-    check_target(
-        "a ->? b\nb -|? a\n$a: !b\n$b: a\n",
-        &[("a", SpaceValue::Any), ("b", SpaceValue::Any)],
+    // Fully specified monotone update functions: the oracle must be the single specified
+    // network, not all monotone networks.
+    let fully_positive = "a ->? b\nb ->? a\n$a: b\n$b: a\n";
+    let fully_negative = "a -|? b\nb -|? a\n$a: 1\n$b: !a\n";
+    for (aeon, targets) in [
+        (
+            fully_positive,
+            vec![
+                vec![("a", SpaceValue::Zero), ("b", SpaceValue::Any)],
+                vec![("a", SpaceValue::Any), ("b", SpaceValue::Zero)],
+            ],
+        ),
+        (
+            fully_negative,
+            vec![
+                vec![("a", SpaceValue::Any), ("b", SpaceValue::Zero)],
+                vec![("a", SpaceValue::Zero), ("b", SpaceValue::Any)],
+                vec![("a", SpaceValue::One), ("b", SpaceValue::One)],
+            ],
+        ),
+    ] {
+        let problem = problem_from_aeon(aeon)?;
+        assert_eq!(
+            Oracle::new(&problem).networks.len(),
+            1,
+            "a fully specified problem must have a single-network oracle ({aeon:?})"
+        );
+        for target in targets {
+            let expected = check_target_full(aeon, &target, true, None, false)?;
+            assert_nontrivial_expected(aeon, &target, &expected)?;
+        }
+    }
+    let excluding = check_target_excluding(
+        fully_negative,
+        &[("a", SpaceValue::One), ("b", SpaceValue::Any)],
+    )?;
+    assert!(
+        !excluding.is_empty(),
+        "excluding the target must still have the fixed-point trap space"
+    );
+    assert_nontrivial_expected(
+        fully_negative,
+        &[("a", SpaceValue::One), ("b", SpaceValue::Any)],
+        &excluding,
     )?;
     Ok(())
 }

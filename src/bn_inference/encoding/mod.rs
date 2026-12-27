@@ -61,10 +61,12 @@ pub trait Encoder {
 
     /// The declared monotone arguments of the update function of `variable`, by argument index.
     ///
-    /// Only present for uninterpreted functions with `RegulatorIsMonotone` constraints and for
-    /// fully specified functions whose `RegulatorIsMonotone` sidecar queries hold. `None` when
-    /// no argument is known to be monotone. Monotonicity is preserved by perturbations (fixing
-    /// an argument or replacing the output with a constant keeps the function monotone).
+    /// For a prepared [`ProblemEncoder`], an uninterpreted function returns `Some` (possibly
+    /// empty) from [`FunctionData::monotone_arguments`], and a fully specified function returns
+    /// `Some` only when it has declared `RegulatorIsMonotone` constraints (verified by the
+    /// sidecar queries). `None` when no information is available. Monotonicity is preserved by
+    /// perturbations (fixing an argument or replacing the output with a constant keeps the
+    /// function monotone).
     fn update_function_monotone_arguments(
         &self,
         _variable: VariableId,
@@ -154,8 +156,8 @@ pub struct ProblemEncoder {
     /// These must exist before the `Solver` so their domains can be declared, and they must outlive
     /// every short-lived [`PerturbationEncoder`] that references them.
     perturbation_symbols: BTreeMap<String, BTreeMap<PerturbedElement, PerturbationSymbol>>,
-    /// Largest arity of a fully specified update function whose specification is expanded into a
-    /// quantifier-free formula instead of a quantified one.
+    /// Largest number of non-monotone arguments of a fully specified update function whose
+    /// specification is expanded into a quantifier-free formula instead of a quantified one.
     max_spec_expansion_arity: usize,
     /// Monotone arguments of fully specified update functions, as declared by
     /// `RegulatorIsMonotone` constraints and verified by the sidecar checks. Uninterpreted
