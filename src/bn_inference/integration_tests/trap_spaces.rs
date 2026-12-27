@@ -69,6 +69,9 @@ fn space_relation_holds(
             (!la || hb) && (!lb || ha)
         }),
         SpaceRelationKind::Equal => left == right,
+        SpaceRelationKind::ProperSubspace => {
+            space_relation_holds(SpaceRelationKind::Subspace, left, right) && left != right
+        }
     }
 }
 

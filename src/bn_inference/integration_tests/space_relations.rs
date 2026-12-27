@@ -1,4 +1,4 @@
-//! Space position relations (`space : subspace/disjoint/intersects/equal : A : B :`):
+//! Space position relations (`space : subspace/proper_subspace/disjoint/intersects/equal : A : B :`):
 //! exhaustive verification of the encoding on small Boolean models, parser and validation
 //! errors, and integration with bindings, trap spaces, perturbations, and maximal trap space
 //! enumeration.
@@ -13,7 +13,7 @@ use crate::bn_inference::{
     ProblemEncoder, SpaceValue, enumerate_maximal_trap_spaces,
 };
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
-use SpaceRelationKind::{Disjoint, Equal, Intersects, Subspace};
+use SpaceRelationKind::{Disjoint, Equal, Intersects, ProperSubspace, Subspace};
 use SpaceValue::{Any, One, Zero};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -46,6 +46,7 @@ fn relation_holds(kind: SpaceRelationKind, left: &[SpaceValue], right: &[SpaceVa
             (!la || hb) && (!lb || ha)
         }),
         Equal => left == right,
+        ProperSubspace => relation_holds(Subspace, left, right) && left != right,
     }
 }
 
@@ -98,7 +99,7 @@ fn formula_encoding_is_exhaustively_correct() -> Result<(), anyhow::Error> {
                 .collect::<BTreeSet<_>>()
         };
 
-        for kind in [Subspace, Disjoint, Intersects, Equal] {
+        for kind in [Subspace, ProperSubspace, Disjoint, Intersects, Equal] {
             let expected = expected_pairs(kind);
             let mut problem = InferenceProblem::new();
             for index in 0..n {
@@ -134,7 +135,7 @@ fn formula_encoding_is_exhaustively_correct() -> Result<(), anyhow::Error> {
     Ok(())
 }
 
-/// All four relation annotations are read at the top level and under `perturbed`, where the
+/// All five relation annotations are read at the top level and under `perturbed`, where the
 /// perturbation plays no role.
 #[test]
 fn relations_are_parsed_top_level_and_under_perturbation() -> Result<(), anyhow::Error> {
@@ -145,6 +146,7 @@ fn relations_are_parsed_top_level_and_under_perturbation() -> Result<(), anyhow:
         #! space : declare : target\n\
         #! perturbation : declare : p\n\
         #! space : subspace : A : B :\n\
+        #! space : proper_subspace : A : B :\n\
         #! space : disjoint : A : B :\n\
         #! space : intersects : A : B :\n\
         #! space : equal : A : B :\n\
@@ -173,6 +175,12 @@ fn relations_are_parsed_top_level_and_under_perturbation() -> Result<(), anyhow:
         ("equal".to_string(), "A".to_string(), "B".to_string(), None),
         (
             "intersects".to_string(),
+            "A".to_string(),
+            "B".to_string(),
+            None,
+        ),
+        (
+            "proper_subspace".to_string(),
             "A".to_string(),
             "B".to_string(),
             None,
@@ -330,6 +338,10 @@ fn malformed_relations_are_rejected() {
             "always hard",
         ),
         (
+            "#! space : declare : A\n#! space : declare : B\n#! space : proper_subspace : A : B : weight : 1",
+            "always hard",
+        ),
+        (
             "#! space : declare : A\n#! space : declare : B\n#! space : intersects : A : B : priority_class : 2",
             "always hard",
         ),
@@ -387,7 +399,13 @@ fn malformed_relations_are_rejected() {
 /// unknown space.
 #[test]
 fn unknown_spaces_are_rejected() {
-    for key in ["subspace", "disjoint", "intersects", "equal"] {
+    for key in [
+        "subspace",
+        "proper_subspace",
+        "disjoint",
+        "intersects",
+        "equal",
+    ] {
         let model = format!("a -?? a\n#! space : declare : A\n#! space : {key} : A : missing :\n");
         let message = problem_from_aeon(&model)
             .err()
@@ -432,7 +450,7 @@ fn non_boolean_models_are_rejected() -> Result<(), anyhow::Error> {
     Ok(())
 }
 
-/// A satisfiable model combining all four relations with bindings, `trap_space`, and a
+/// A satisfiable model combining all five relations with bindings, `trap_space`, and a
 /// `perturbed` relation, plus unsatisfiable variants for each individual composition.
 #[test]
 fn relations_compose_with_bindings_trap_spaces_and_solver() -> Result<(), anyhow::Error> {
@@ -449,6 +467,7 @@ fn relations_compose_with_bindings_trap_spaces_and_solver() -> Result<(), anyhow
         #! comparison : equal : `#M/a` : 1 :\n\
         #! comparison : equal : `#M/b` : 0 :\n\
         #! space : subspace : M : target :\n\
+        #! space : proper_subspace : M : target :\n\
         #! space : disjoint : M : avoid :\n\
         #! space : intersects : M : overlap :\n\
         #! space : equal : overlap : M :\n\
@@ -506,6 +525,18 @@ fn relations_compose_with_bindings_trap_spaces_and_solver() -> Result<(), anyhow
              #! comparison : equal : `#target/b` : `*` :\n\
              #! space : equal : M : target :\n",
         ),
+        // `M = 10` and `target = 10` are equal, so `M` is not a proper subspace of `target`.
+        (
+            "proper_subspace",
+            "a -?? a\nb -?? b\n\
+             #! space : declare : M\n\
+             #! comparison : equal : `#M/a` : 1 :\n\
+             #! comparison : equal : `#M/b` : 0 :\n\
+             #! space : declare : target\n\
+             #! comparison : equal : `#target/a` : 1 :\n\
+             #! comparison : equal : `#target/b` : 0 :\n\
+             #! space : proper_subspace : M : target :\n",
+        ),
     ];
 
     for_each_monotonicity_encoding(|encoding| {
@@ -526,6 +557,7 @@ fn relations_compose_with_bindings_trap_spaces_and_solver() -> Result<(), anyhow
         assert_eq!(m, vec![One, Zero]);
         assert_eq!(overlap, vec![One, Zero]);
         assert!(relation_holds(Subspace, &m, &target));
+        assert!(relation_holds(ProperSubspace, &m, &target));
         assert!(relation_holds(Disjoint, &m, &avoid));
         assert!(relation_holds(Intersects, &m, &overlap));
         assert!(relation_holds(Equal, &overlap, &m));
@@ -565,17 +597,16 @@ fn relations_work_with_maximal_trap_space_enumeration() -> Result<(), anyhow::Er
     for encoding in super::MONOTONICITY_ENCODINGS {
         let problem = problem_from_aeon(sat_model)?;
         let variables = Vec::from_iter(problem.variables());
-        // Maximality is assessed within the target `a = 1, b = *`.
-        let target = BTreeMap::from([(variables[0], One), (variables[1], Any)]);
         let result = enumerate_maximal_trap_spaces(
             problem,
-            &target,
+            "M",
             &MaximalTrapSpacesOptions {
                 encoding,
                 ..Default::default()
             },
         )?;
-        // With `f_a = 1` and `f_b = b`, the only maximal trap space is `a = 1, b = *`.
+        // With `f_a = 1` and `f_b = b`, the only maximal trap space satisfying the bindings
+        // (`a = 1, b = *`) and the disjointness constraint is `a = 1, b = *`.
         assert_eq!(
             result,
             vec![BTreeMap::from([(variables[0], One), (variables[1], Any)])],
@@ -585,7 +616,7 @@ fn relations_work_with_maximal_trap_space_enumeration() -> Result<(), anyhow::Er
         let problem = problem_from_aeon(unsat_model)?;
         let result = enumerate_maximal_trap_spaces(
             problem,
-            &target,
+            "M",
             &MaximalTrapSpacesOptions {
                 encoding,
                 ..Default::default()

@@ -136,8 +136,8 @@ impl Encoder for ProblemEncoder {
             //       function symbols, but the shared atoms may require some reasoning).
             //
             // The specification is expanded into a quantifier-free formula over the finitely many
-            // Boolean inputs. Keeping it quantified would leave free symbolic bounds (e.g. the
-            // candidate space of maximal trap space enumeration) under a quantifier, where Z3
+            // Boolean inputs. Keeping it quantified would leave free symbolic bounds (e.g. a
+            // space declared for maximal trap space enumeration) under a quantifier, where Z3
             // returns `UNKNOWN` with `(incomplete quantifiers)`.
             UpdateFunctionDefinition::FullySpecified(_) => {
                 let output = |inputs: &[Bool]| {
