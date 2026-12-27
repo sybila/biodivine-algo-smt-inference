@@ -731,7 +731,7 @@ impl InferenceProblem {
                 && !SpaceRelationKind::is_key(key)
         }) {
             anyhow::bail!(
-                "Unexpected `{key}` in `space`; expected `declare`, `trap_space`, `subspace`, `disjoint`, `intersects`, or `equal` (bind variables with `comparison : in : `#<space>/<variable>` : <values> :`)"
+                "Unexpected `{key}` in `space`; expected `declare`, `trap_space`, `subspace`, `proper_subspace`, `disjoint`, `intersects`, or `equal` (bind variables with `comparison : in : `#<space>/<variable>` : <values> :`)"
             );
         }
 

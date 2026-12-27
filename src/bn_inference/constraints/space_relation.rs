@@ -51,6 +51,58 @@ impl SpaceRelationKind {
     pub fn is_key(key: &str) -> bool {
         Self::from_key(key).is_some()
     }
+
+    /// Encode this relation over the per-variable `(low, high)` bound atoms of the left and
+    /// right space. The two slices must follow the same variable order.
+    pub(crate) fn mk_formula(self, left: &[(Bool, Bool)], right: &[(Bool, Bool)]) -> Bool {
+        assert_eq!(
+            left.len(),
+            right.len(),
+            "Correctness violation: Space bound vectors of different lengths."
+        );
+
+        let mut terms = Vec::new();
+        let mut differences = Vec::new();
+        for ((low_left, high_left), (low_right, high_right)) in left.iter().zip(right) {
+            match self {
+                SpaceRelationKind::Subspace => {
+                    terms.push(low_right.implies(low_left));
+                    terms.push(high_left.implies(high_right));
+                }
+                SpaceRelationKind::ProperSubspace => {
+                    terms.push(low_right.implies(low_left));
+                    terms.push(high_left.implies(high_right));
+                    differences.push(low_left.xor(low_right));
+                    differences.push(high_left.xor(high_right));
+                }
+                SpaceRelationKind::Disjoint => {
+                    // The intervals are disjoint iff one lies strictly before the other.
+                    let left_before_right = Bool::and(&[low_left.clone(), high_right.not()]);
+                    let right_before_left = Bool::and(&[low_right.clone(), high_left.not()]);
+                    terms.push(Bool::or(&[left_before_right, right_before_left]));
+                }
+                SpaceRelationKind::Intersects => {
+                    // The intervals intersect iff `low_left <= high_right` and
+                    // `low_right <= high_left`.
+                    terms.push(Bool::or(&[low_left.not(), high_right.clone()]));
+                    terms.push(Bool::or(&[low_right.not(), high_left.clone()]));
+                }
+                SpaceRelationKind::Equal => {
+                    terms.push(low_left.iff(low_right));
+                    terms.push(high_left.iff(high_right));
+                }
+            }
+        }
+
+        match self {
+            SpaceRelationKind::Disjoint => Bool::or(&terms),
+            // `A ⊊ B` is `A ⊆ B` and at least one bound differs.
+            SpaceRelationKind::ProperSubspace => {
+                Bool::and(&[Bool::and(&terms), Bool::or(&differences)])
+            }
+            _ => Bool::and(&terms),
+        }
+    }
 }
 
 /// A hard, Boolean-only position relation between two declared spaces:
@@ -264,49 +316,16 @@ impl SimpleInferenceConstraint for SpaceRelation {
 
     /// Encode the relation over the `low` / `high` bound atoms of both spaces.
     fn mk_assertion(&self, encoder: &dyn Encoder) -> Result<Bool, Error> {
-        let mut terms = Vec::new();
-        let mut differences = Vec::new();
-        for variable in encoder.problem().variables() {
-            let (low_left, high_left) = space_bounds(encoder, &self.left, variable);
-            let (low_right, high_right) = space_bounds(encoder, &self.right, variable);
-            match self.kind {
-                SpaceRelationKind::Subspace => {
-                    terms.push(low_right.implies(&low_left));
-                    terms.push(high_left.implies(&high_right));
-                }
-                SpaceRelationKind::ProperSubspace => {
-                    terms.push(low_right.implies(&low_left));
-                    terms.push(high_left.implies(&high_right));
-                    differences.push(low_left.xor(&low_right));
-                    differences.push(high_left.xor(&high_right));
-                }
-                SpaceRelationKind::Disjoint => {
-                    // The intervals are disjoint iff one lies strictly before the other.
-                    let left_before_right = Bool::and(&[low_left.clone(), high_right.not()]);
-                    let right_before_left = Bool::and(&[low_right.clone(), high_left.not()]);
-                    terms.push(Bool::or(&[left_before_right, right_before_left]));
-                }
-                SpaceRelationKind::Intersects => {
-                    // The intervals intersect iff `low_left <= high_right` and
-                    // `low_right <= high_left`.
-                    terms.push(Bool::or(&[low_left.not(), high_right]));
-                    terms.push(Bool::or(&[low_right.not(), high_left]));
-                }
-                SpaceRelationKind::Equal => {
-                    terms.push(low_left.iff(&low_right));
-                    terms.push(high_left.iff(&high_right));
-                }
-            }
-        }
-
-        Ok(match self.kind {
-            SpaceRelationKind::Disjoint => Bool::or(&terms),
-            // `A ⊊ B` is `A ⊆ B` and at least one bound differs.
-            SpaceRelationKind::ProperSubspace => {
-                Bool::and(&[Bool::and(&terms), Bool::or(&differences)])
-            }
-            _ => Bool::and(&terms),
-        })
+        let variables = encoder.problem().variables().collect::<Vec<_>>();
+        let left = variables
+            .iter()
+            .map(|variable| space_bounds(encoder, &self.left, *variable))
+            .collect::<Vec<_>>();
+        let right = variables
+            .iter()
+            .map(|variable| space_bounds(encoder, &self.right, *variable))
+            .collect::<Vec<_>>();
+        Ok(self.kind.mk_formula(&left, &right))
     }
 }
 

@@ -97,7 +97,7 @@
 //! blockers, not CEGAR refinement of the encoded network theory. The only CEGAR involved is the
 //! existing `all_fixed_points` extension, which runs unchanged inside the solver.
 
-use crate::bn_inference::constraints::SpaceIsTrapSpace;
+use crate::bn_inference::constraints::{SpaceIsTrapSpace, SpaceRelationKind, space_bounds};
 use crate::bn_inference::{
     DEFAULT_MAX_SPEC_EXPANSION_ARITY, Encoder, InferenceProblem, PerturbationMode,
     PerturbationValue, ProblemEncoder, SpaceValue,
@@ -355,24 +355,11 @@ fn validate_concrete_fixed_perturbation(
     Ok(())
 }
 
-/// Temporary assumptions for level `k`: at most `k` variables are fixed by `M`.
+/// Temporary assumptions for level `k`: at most `k` of the `fixed_atoms` are true.
 /// At the final level (`k` is the number of variables) the cardinality bound is vacuous and
 /// omitted.
-fn level_assumption(
-    encoder: &ProblemEncoder,
-    space: &str,
-    variables: &[VariableId],
-    k: usize,
-) -> Vec<Bool> {
-    let fixed_atoms = variables
-        .iter()
-        .map(|variable| {
-            let (low, high) = bound_atoms(encoder, space, *variable);
-            low.iff(&high)
-        })
-        .collect::<Vec<_>>();
-
-    if k < variables.len() {
+fn level_assumption(fixed_atoms: &[Bool], k: usize) -> Vec<Bool> {
+    if k < fixed_atoms.len() {
         let values = fixed_atoms.iter().map(|atom| (atom, 1)).collect::<Vec<_>>();
         vec![Bool::pb_le(
             &values,
@@ -430,6 +417,13 @@ where
     let mut total_any_witness_arguments = 0usize;
     let mut total_formula_terms = 0usize;
     let max_solutions = options.max_solutions;
+    let fixed_atoms = variables
+        .iter()
+        .map(|variable| {
+            let (low, high) = space_bounds(encoder, space, *variable);
+            low.iff(&high)
+        })
+        .collect::<Vec<_>>();
 
     // For k = 0..=number of variables: check with the assumption "at most k variables of M
     // are fixed". Note that k = number of variables admits every space, so after it
@@ -449,7 +443,7 @@ where
         let mut level_any_witness_arguments = 0usize;
         let mut level_formula_terms = 0usize;
 
-        let assumption = level_assumption(encoder, space, variables, k);
+        let assumption = level_assumption(&fixed_atoms, k);
 
         loop {
             if max_solutions.is_some_and(|limit| count >= limit) {
@@ -505,22 +499,6 @@ where
     Ok(count)
 }
 
-/// The `(low, high)` bound atoms of `variable` in `space`.
-fn bound_atoms(encoder: &ProblemEncoder, space: &str, variable: VariableId) -> (Bool, Bool) {
-    let space = encoder
-        .problem
-        .get_space(space)
-        .expect("Correctness violation: Space must exist.");
-    let bound = |state: &str| {
-        encoder
-            .state_atom(state, variable)
-            .as_bool()
-            .expect("Correctness violation: Space bounds are Boolean.")
-            .clone()
-    };
-    (bound(space.low()), bound(space.high()))
-}
-
 /// The concrete interval of a [`SpaceValue`].
 fn value_bounds(value: SpaceValue) -> (bool, bool) {
     match value {
@@ -530,37 +508,29 @@ fn value_bounds(value: SpaceValue) -> (bool, bool) {
     }
 }
 
-/// The Boolean formula `space == X` for a concrete space assignment `X`.
-fn mk_space_eq(
-    encoder: &ProblemEncoder,
-    space: &str,
-    assignment: &BTreeMap<VariableId, SpaceValue>,
-) -> Bool {
-    let mut terms = Vec::new();
-    for (variable, value) in assignment {
-        let (low, high) = bound_atoms(encoder, space, *variable);
-        let (expected_low, expected_high) = value_bounds(*value);
-        terms.push(low.iff(Bool::from_bool(expected_low)));
-        terms.push(high.iff(Bool::from_bool(expected_high)));
-    }
-    Bool::and(&terms)
-}
+/// The `(low, high)` bounds of a Boolean interval.
+type BoundInterval = (Bool, Bool);
 
-/// The Boolean formula `space ⊆ X` for a concrete space assignment `X`.
-fn mk_subspace(
+/// The bounds of the symbolic `space` and the concrete space assignment `X`, in the problem's
+/// variable order.
+fn relation_bounds(
     encoder: &ProblemEncoder,
     space: &str,
     assignment: &BTreeMap<VariableId, SpaceValue>,
-) -> Bool {
-    let mut terms = Vec::new();
-    for (variable, value) in assignment {
-        let (low, high) = bound_atoms(encoder, space, *variable);
-        let (x_low, x_high) = value_bounds(*value);
-        // `[low, high] ⊆ [x_low, x_high]` iff `x_low <= low` and `high <= x_high`.
-        terms.push(Bool::from_bool(x_low).implies(&low));
-        terms.push(high.implies(Bool::from_bool(x_high)));
-    }
-    Bool::and(&terms)
+) -> (Vec<BoundInterval>, Vec<BoundInterval>) {
+    let variables = encoder.problem().variables().collect::<Vec<_>>();
+    let symbolic = variables
+        .iter()
+        .map(|variable| space_bounds(encoder, space, *variable))
+        .collect();
+    let concrete = variables
+        .iter()
+        .map(|variable| {
+            let (low, high) = value_bounds(assignment[variable]);
+            (Bool::from_bool(low), Bool::from_bool(high))
+        })
+        .collect();
+    (symbolic, concrete)
 }
 
 /// Default maximum number of non-monotonic `*` regulators for which `¬TrapSpace(X)` expands the
@@ -602,7 +572,7 @@ pub(crate) fn mk_not_trap_space_formula(
     encoder: &dyn Encoder,
     assignment: &BTreeMap<VariableId, SpaceValue>,
 ) -> Bool {
-    mk_not_trap_space_formula_with_cutoff(encoder, assignment, DEFAULT_WITNESS_EXPANSION_CUTOFF)
+    mk_not_trap_space_formula_with_stats(encoder, assignment, DEFAULT_WITNESS_EXPANSION_CUTOFF).0
 }
 
 /// Number of non-monotonic `*` regulators for which `¬TrapSpace(X)` expands the box to extreme
@@ -643,13 +613,24 @@ fn extreme_expansion_non_monotone_count(
 /// constants. With declared monotone regulators, a cutoff of `0` still expands boxes whose `*`
 /// regulators are all monotone (or fixed). Used by tests to exercise both expansion paths; on
 /// networks without declared monotonicity a cutoff of `0` selects the fresh-witness path.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn mk_not_trap_space_formula_with_cutoff(
     encoder: &dyn Encoder,
     assignment: &BTreeMap<VariableId, SpaceValue>,
     expansion_cutoff: usize,
 ) -> Bool {
+    mk_not_trap_space_formula_with_stats(encoder, assignment, expansion_cutoff).0
+}
+
+/// Build [`mk_not_trap_space_formula_with_cutoff`] and its size statistics in one pass.
+fn mk_not_trap_space_formula_with_stats(
+    encoder: &dyn Encoder,
+    assignment: &BTreeMap<VariableId, SpaceValue>,
+    expansion_cutoff: usize,
+) -> (Bool, WitnessStats) {
     let mut violations = Vec::new();
     let mut witnesses: Vec<Bool> = Vec::new();
+    let mut stats = WitnessStats::default();
     for (variable, output_value) in assignment {
         // If the output is `*`, no input can violate the trap-space condition.
         let (required_low, required_high) = value_bounds(*output_value);
@@ -661,20 +642,19 @@ pub(crate) fn mk_not_trap_space_formula_with_cutoff(
             .regulators_iter()
             .collect::<Vec<_>>();
 
-        if extreme_expansion_non_monotone_count(
+        if let Some(non_monotone_any) = extreme_expansion_non_monotone_count(
             encoder,
             *variable,
             &regulators,
             assignment,
             expansion_cutoff,
-        )
-        .is_some()
-        {
+        ) {
             // Expand the box to the extreme input points that can violate the required output.
             // With monotonicity, a violating input exists iff the worst-case extreme point
             // violates: the maximum point for required `0`, the minimum point for required `1`.
             // Non-monotonic `*` regulators are enumerated over both values. These applications
             // are reused between blockers, instead of creating fresh witness constants.
+            stats.witness_applications += 1usize << non_monotone_any;
             let bounds = regulators
                 .iter()
                 .map(|regulator| {
@@ -710,6 +690,7 @@ pub(crate) fn mk_not_trap_space_formula_with_cutoff(
             continue;
         }
 
+        stats.witness_applications += 1;
         let mut args = Vec::new();
         for (index, regulator) in regulators.into_iter().enumerate() {
             let arg = match assignment[&regulator] {
@@ -721,6 +702,8 @@ pub(crate) fn mk_not_trap_space_formula_with_cutoff(
                     while witnesses.len() <= index {
                         witnesses.push(Bool::fresh_const("__maximal_trap_space_witness"));
                     }
+                    stats.witness_constants = stats.witness_constants.max(index + 1);
+                    stats.any_witness_arguments += 1;
                     witnesses[index].clone()
                 }
             };
@@ -739,7 +722,7 @@ pub(crate) fn mk_not_trap_space_formula_with_cutoff(
         let violation = if required { output.not() } else { output };
         violations.push(violation);
     }
-    Bool::or(&violations)
+    (Bool::or(&violations), stats)
 }
 
 /// Size statistics of the `¬TrapSpace(X)` part of one blocker.
@@ -751,47 +734,6 @@ struct WitnessStats {
     witness_constants: usize,
     /// Total number of argument positions filled with a fresh witness constant.
     any_witness_arguments: usize,
-}
-
-/// Size statistics of `¬TrapSpace(X)`, matching [`mk_not_trap_space_formula`].
-fn witness_stats(
-    encoder: &dyn Encoder,
-    assignment: &BTreeMap<VariableId, SpaceValue>,
-    expansion_cutoff: usize,
-) -> WitnessStats {
-    let mut witness_applications = 0usize;
-    let mut witness_constants = 0usize;
-    let mut any_witness_arguments = 0usize;
-    for (variable, output_value) in assignment {
-        if *output_value == SpaceValue::Any {
-            continue;
-        }
-        let regulators = encoder.problem()[*variable]
-            .regulators_iter()
-            .collect::<Vec<_>>();
-        if let Some(non_monotone_any) = extreme_expansion_non_monotone_count(
-            encoder,
-            *variable,
-            &regulators,
-            assignment,
-            expansion_cutoff,
-        ) {
-            witness_applications += 1usize << non_monotone_any;
-            continue;
-        }
-        witness_applications += 1;
-        for (index, regulator) in regulators.into_iter().enumerate() {
-            if assignment[&regulator] == SpaceValue::Any {
-                witness_constants = witness_constants.max(index + 1);
-                any_witness_arguments += 1;
-            }
-        }
-    }
-    WitnessStats {
-        witness_applications,
-        witness_constants,
-        any_witness_arguments,
-    }
 }
 
 /// Size statistics of one blocker formula.
@@ -820,11 +762,15 @@ fn mk_blocker_with_stats(
     assignment: &BTreeMap<VariableId, SpaceValue>,
     expansion_cutoff: usize,
 ) -> (Bool, BlockerStats) {
-    let not_exact = mk_space_eq(encoder, space, assignment).not();
-    let not_subspace = mk_subspace(encoder, space, assignment).not();
-    let not_trap =
-        mk_not_trap_space_formula_with_cutoff(trap_encoder, assignment, expansion_cutoff);
-    let witness = witness_stats(trap_encoder, assignment, expansion_cutoff);
+    let (symbolic, concrete) = relation_bounds(encoder, space, assignment);
+    let not_exact = SpaceRelationKind::Equal
+        .mk_formula(&symbolic, &concrete)
+        .not();
+    let not_subspace = SpaceRelationKind::Subspace
+        .mk_formula(&symbolic, &concrete)
+        .not();
+    let (not_trap, witness) =
+        mk_not_trap_space_formula_with_stats(trap_encoder, assignment, expansion_cutoff);
     let stats = BlockerStats {
         variables: assignment.len(),
         witness_applications: witness.witness_applications,
