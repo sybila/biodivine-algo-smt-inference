@@ -1,6 +1,7 @@
 use biodivine_algo_smt_inference::bn_inference::constraints::SoftConstraint;
 use biodivine_algo_smt_inference::bn_inference::{
-    BlockingAtom, EnumerationOptions, InferenceProblem, ProblemEncoder,
+    BlockingAtom, DEFAULT_MAX_SPEC_EXPANSION_ARITY, EnumerationOptions, InferenceProblem,
+    ProblemEncoder,
 };
 use biodivine_algo_smt_inference::smt_solver::extensions::all_fixed_points_cegar::{
     AllFixedPointsCegarExtension, DEFAULT_MAX_CEX_PER_PROP_PER_ROUND,
@@ -103,6 +104,13 @@ struct Arguments {
     /// disjunction).
     #[clap(long, default_value_t = DEFAULT_CNF_EXPANSION_CUTOFF)]
     cnf_expansion_cutoff: u64,
+
+    /// The largest arity of a fully specified update function whose trap-space or cube
+    /// specification is expanded into a quantifier-free formula (`2^arity` conjuncts). Wider
+    /// functions keep a quantified specification, which Z3 may fail to decide when the space
+    /// bounds are symbolic.
+    #[clap(long, default_value_t = DEFAULT_MAX_SPEC_EXPANSION_ARITY)]
+    max_spec_expansion_arity: usize,
 
     /// If set to `true`, the solver will print the inferred update functions for all variables.
     #[clap(long, default_value = "false")]
@@ -591,11 +599,12 @@ fn main() -> Result<(), anyhow::Error> {
 
     info!("Inference problem initialized. Creating solver...");
 
-    let mut encoder = ProblemEncoder::prepare(
+    let mut encoder = ProblemEncoder::prepare_with_max_spec_expansion_arity(
         inference_problem,
         args.propagate_observations.unwrap_or(true),
         monotonicity_encoding,
         args.boolean_quantifier_optimization.unwrap_or(true),
+        args.max_spec_expansion_arity,
     )?;
     if !encoder.check_sidecars()? {
         info!("Sidecar check is UNSAT.");

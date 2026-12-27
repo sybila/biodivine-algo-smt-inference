@@ -1,6 +1,6 @@
 use super::{
-    Encoder, PerturbationEncoder, PerturbationSymbol, ProblemEncoder, SidecarChecks,
-    UpdateFunctionSpec,
+    DEFAULT_MAX_SPEC_EXPANSION_ARITY, Encoder, PerturbationEncoder, PerturbationSymbol,
+    ProblemEncoder, SidecarChecks, UpdateFunctionSpec,
 };
 use crate::bn_inference::UpdateFunctionDefinition;
 use crate::bn_inference::constraints::{
@@ -30,11 +30,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use z3::ast::{Bool, Int};
 use z3::{AstKind, SortKind};
-
-/// The largest arity for which the specification of a fully specified update function is
-/// expanded into a quantifier-free formula (`2^arity` conjuncts). Wider functions keep the
-/// quantified formula to avoid an exponential blow-up.
-const MAX_SPEC_EXPANSION_ARITY: usize = 16;
 
 impl Encoder for ProblemEncoder {
     fn problem(&self) -> &InferenceProblem {
@@ -143,7 +138,7 @@ impl Encoder for ProblemEncoder {
                 };
                 // The expansion has `2^arity` conjuncts. For an unusually wide function, fall
                 // back to the quantified form rather than build an enormous formula.
-                let formula = if spec.arity() <= MAX_SPEC_EXPANSION_ARITY {
+                let formula = if spec.arity() <= self.max_spec_expansion_arity {
                     spec.mk_expanded_with(output)
                 } else {
                     spec.mk_quantified_with(output)
@@ -181,6 +176,26 @@ impl ProblemEncoder {
         monotonicity: MonotonicityEncoding,
         optimize_boolean_quantifiers: bool,
     ) -> Result<Self, anyhow::Error> {
+        Self::prepare_with_max_spec_expansion_arity(
+            problem,
+            propagate_observations,
+            monotonicity,
+            optimize_boolean_quantifiers,
+            DEFAULT_MAX_SPEC_EXPANSION_ARITY,
+        )
+    }
+
+    /// Same as [`Self::prepare`], but allows setting the largest arity of a fully specified
+    /// update function whose subspace specification is expanded into a quantifier-free formula
+    /// (see [`DEFAULT_MAX_SPEC_EXPANSION_ARITY`]). Wider functions keep a quantified
+    /// specification.
+    pub fn prepare_with_max_spec_expansion_arity(
+        problem: InferenceProblem,
+        propagate_observations: bool,
+        monotonicity: MonotonicityEncoding,
+        optimize_boolean_quantifiers: bool,
+        max_spec_expansion_arity: usize,
+    ) -> Result<Self, anyhow::Error> {
         problem.validate_perturbations()?;
         problem.validate_spaces()?;
         let mut encoder = ProblemEncoder {
@@ -204,6 +219,7 @@ impl ProblemEncoder {
             problem,
             extensions: None,
             sidecars: SidecarChecks::Pending(Vec::new()),
+            max_spec_expansion_arity,
         };
 
         if propagate_observations {

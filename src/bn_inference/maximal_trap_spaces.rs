@@ -84,7 +84,8 @@
 
 use crate::bn_inference::constraints::{SpaceIsTrapSpace, VariableInSpaceBinding};
 use crate::bn_inference::{
-    Encoder, InferenceProblem, PerturbationMode, PerturbationValue, ProblemEncoder, SpaceValue,
+    DEFAULT_MAX_SPEC_EXPANSION_ARITY, Encoder, InferenceProblem, PerturbationMode,
+    PerturbationValue, ProblemEncoder, SpaceValue,
 };
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
 use crate::smt_solver::{SoftConstraintStrategy, Solver};
@@ -106,6 +107,11 @@ pub struct MaximalTrapSpacesOptions {
     pub propagate_observations: bool,
     /// Forwarded to [`ProblemEncoder::prepare`]: simplify Boolean universal quantifiers.
     pub optimize_boolean_quantifiers: bool,
+    /// Forwarded to [`ProblemEncoder::prepare_with_max_spec_expansion_arity`]: the largest arity
+    /// of a fully specified update function whose specification is expanded into a
+    /// quantifier-free formula. Wider functions keep a quantified specification, which Z3 may
+    /// fail to decide when the space bounds are symbolic.
+    pub max_spec_expansion_arity: usize,
     /// Whether the target space itself is a candidate. If `false`, enumeration starts at level
     /// `k = 1` and `T` must be a proper subspace of the target, so maximality is assessed among
     /// proper subspaces of the target.
@@ -129,6 +135,7 @@ impl Default for MaximalTrapSpacesOptions {
             encoding: MonotonicityEncoding::InstantiatedEager,
             propagate_observations: true,
             optimize_boolean_quantifiers: true,
+            max_spec_expansion_arity: DEFAULT_MAX_SPEC_EXPANSION_ARITY,
             include_target: true,
             max_solutions: None,
             perturbation: None,
@@ -215,6 +222,7 @@ where
         options.propagate_observations,
         options.encoding,
         options.optimize_boolean_quantifiers,
+        options.max_spec_expansion_arity,
     )?;
     if !encoder.check_sidecars()? {
         // A sidecar check failed, so the inference problem has no valid network.

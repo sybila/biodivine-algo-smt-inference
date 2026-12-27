@@ -198,15 +198,20 @@ fn fully_specified_trap_space_spec_is_not_quantified() -> Result<(), anyhow::Err
         #! comparison : equal : `#ts/b` : `*` :
         #! space : trap_space : ts :
     "#;
+    let spec_of = |encoder: &ProblemEncoder| {
+        let a = encoder.problem().find_variable("a").unwrap();
+        let b = encoder.problem().find_variable("b").unwrap();
+        let spec = FnSpec::new(
+            vec![space_bounds(encoder, "ts", a)],
+            space_bounds(encoder, "ts", b),
+        );
+        (b, spec)
+    };
+
     let problem = problem_from_aeon(aeon)?;
     let encoder =
         ProblemEncoder::prepare(problem, true, MonotonicityEncoding::InstantiatedEager, true)?;
-    let a = encoder.problem().find_variable("a").unwrap();
-    let b = encoder.problem().find_variable("b").unwrap();
-    let spec = FnSpec::new(
-        vec![space_bounds(&encoder, "ts", a)],
-        space_bounds(&encoder, "ts", b),
-    );
+    let (b, spec) = spec_of(&encoder);
     let encoded = encoder.encode_update_function_spec(b, spec);
     let formula = encoded
         .formula
@@ -216,5 +221,24 @@ fn fully_specified_trap_space_spec_is_not_quantified() -> Result<(), anyhow::Err
         "unexpected quantified specification: {formula}"
     );
     assert_ne!(formula.kind(), z3::AstKind::Quantifier);
+
+    // The expansion cutoff is configurable; lowering it keeps the quantified form.
+    let problem = problem_from_aeon(aeon)?;
+    let encoder = ProblemEncoder::prepare_with_max_spec_expansion_arity(
+        problem,
+        true,
+        MonotonicityEncoding::InstantiatedEager,
+        true,
+        0,
+    )?;
+    let (b, spec) = spec_of(&encoder);
+    let encoded = encoder.encode_update_function_spec(b, spec);
+    let formula = encoded
+        .formula
+        .expect("a fully specified function is a formula");
+    assert!(
+        formula.to_string().contains("forall"),
+        "expected a quantified specification with cutoff 0: {formula}"
+    );
     Ok(())
 }
