@@ -62,7 +62,7 @@ pub trait Encoder {
     /// The declared monotone arguments of the update function of `variable`, by argument index.
     ///
     /// For a prepared [`ProblemEncoder`], an uninterpreted function returns `Some` (possibly
-    /// empty) from [`FunctionData::monotone_arguments`], and a fully specified function returns
+    /// empty) from [`crate::smt_solver::FunctionData::monotone_arguments`], and a fully specified function returns
     /// `Some` only when it has declared `RegulatorIsMonotone` constraints (verified by the
     /// sidecar queries). `None` when no information is available. Monotonicity is preserved by
     /// perturbations (fixing an argument or replacing the output with a constant keeps the
