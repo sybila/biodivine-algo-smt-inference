@@ -632,25 +632,28 @@ mod tests {
             f.apply(&arguments).as_bool().unwrap()
         };
 
-        // Every combination of concrete interval bounds (including an empty interval).
+        // Every combination of concrete interval bounds (including empty intervals), for both
+        // the arguments and the output.
         let intervals = [(false, false), (true, true), (false, true), (true, false)];
         for first in intervals {
             for second in intervals {
                 for third in intervals {
-                    let spec = FnSpec::new(
-                        vec![
-                            (Bool::from_bool(first.0), Bool::from_bool(first.1)),
-                            (Bool::from_bool(second.0), Bool::from_bool(second.1)),
-                            (Bool::from_bool(third.0), Bool::from_bool(third.1)),
-                        ],
-                        (Bool::from_bool(false), Bool::from_bool(true)),
-                    );
-                    let expanded = spec.mk_expanded_with(with_function);
-                    let quantified = spec.mk_quantified(&f);
-                    assert!(
-                        !is_sat(&[expanded.iff(&quantified).not()]),
-                        "bounds {first:?} {second:?} {third:?}"
-                    );
+                    for output in intervals {
+                        let spec = FnSpec::new(
+                            vec![
+                                (Bool::from_bool(first.0), Bool::from_bool(first.1)),
+                                (Bool::from_bool(second.0), Bool::from_bool(second.1)),
+                                (Bool::from_bool(third.0), Bool::from_bool(third.1)),
+                            ],
+                            (Bool::from_bool(output.0), Bool::from_bool(output.1)),
+                        );
+                        let expanded = spec.mk_expanded_with(with_function);
+                        let quantified = spec.mk_quantified(&f);
+                        assert!(
+                            !is_sat(&[expanded.iff(&quantified).not()]),
+                            "bounds {first:?} {second:?} {third:?}, output {output:?}"
+                        );
+                    }
                 }
             }
         }
