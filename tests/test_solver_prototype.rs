@@ -665,12 +665,13 @@ fn minimal_trap_spaces() -> Command {
 
 const MINIMAL_TRAP_SPACE_MODEL: &str = "data/example_trap_space/minimal-trap-spaces.aeon";
 const MINIMAL_TRAP_SPACE_RESULTS: [&str; 2] =
-    ["space: a = 0, b = 0, c = 0", "space: a = 1, b = 1, c = 1"];
+    ["space: a = 1, b = 0, c = *", "space: a = 0, b = 1, c = *"];
 
 #[test]
 fn minimal_trap_spaces_text_with_declared_space_and_encodings() {
-    // The example model uses the same network and constraints as the maximal example, but
-    // its minimal trap spaces are the two fixed points `000` and `111`.
+    // The example network has no fixed point (every update function flips its input), so
+    // its minimal trap spaces are not single states: `10*` and `01*` are minimal because
+    // fixing `c` destroys trapness.
     for solver in TRAP_SPACE_SOLVERS {
         let output = minimal_trap_spaces()
             .arg(MINIMAL_TRAP_SPACE_MODEL)
@@ -699,8 +700,8 @@ fn minimal_trap_spaces_text_with_declared_space_and_encodings() {
         .args(["--space", "M"])
         .assert()
         .success()
-        .stdout(contains("space: a = 0, b = 0, c = 0\n"))
-        .stdout(contains("space: a = 1, b = 1, c = 1\n"));
+        .stdout(contains("space: a = 1, b = 0, c = *\n"))
+        .stdout(contains("space: a = 0, b = 1, c = *\n"));
 }
 
 #[test]
@@ -714,8 +715,8 @@ fn minimal_trap_spaces_json_output_and_solution_limit() {
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let results = json.as_array().expect("JSON output must be an array");
     assert_eq!(results.len(), 2);
-    assert!(results.contains(&serde_json::json!({"a": "0", "b": "0", "c": "0"})));
-    assert!(results.contains(&serde_json::json!({"a": "1", "b": "1", "c": "1"})));
+    assert!(results.contains(&serde_json::json!({"a": "1", "b": "0", "c": "*"})));
+    assert!(results.contains(&serde_json::json!({"a": "0", "b": "1", "c": "*"})));
 
     let output = minimal_trap_spaces()
         .arg(MINIMAL_TRAP_SPACE_MODEL)

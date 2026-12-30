@@ -2192,6 +2192,51 @@ fn minimal_trap_spaces_of_example_model() -> Result<(), anyhow::Error> {
     Ok(())
 }
 
+/// The minimal example model (`minimal-trap-spaces.aeon`) has minimal trap spaces that are
+/// not single states: `10*` and `01*`. Every update function flips its input, so no singleton
+/// is a trap space and fixing `c` in `10*` / `01*` destroys trapness; the only maximal trap
+/// space is the universal space.
+#[test]
+fn minimal_trap_spaces_example_has_star_minimal() -> Result<(), anyhow::Error> {
+    let aeon = include_str!("../../../data/example_trap_space/minimal-trap-spaces.aeon");
+    let problem = problem_from_aeon(aeon)?;
+    let expected_minimal = BTreeSet::from([
+        vec![SpaceValue::One, SpaceValue::Zero, SpaceValue::Any],
+        vec![SpaceValue::Zero, SpaceValue::One, SpaceValue::Any],
+    ]);
+    let expected_maximal =
+        BTreeSet::from([vec![SpaceValue::Any, SpaceValue::Any, SpaceValue::Any]]);
+    for encoding in MONOTONICITY_ENCODINGS {
+        let minimal = enumerate_minimal_trap_spaces(
+            problem_from_aeon(aeon)?,
+            "M",
+            &TrapSpaceEnumerationOptions {
+                encoding,
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(
+            result_set(&problem, &minimal),
+            expected_minimal,
+            "minimal, encoding `{encoding:?}`"
+        );
+        let maximal = enumerate_maximal_trap_spaces(
+            problem_from_aeon(aeon)?,
+            "M",
+            &MaximalTrapSpacesOptions {
+                encoding,
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(
+            result_set(&problem, &maximal),
+            expected_maximal,
+            "maximal, encoding `{encoding:?}`"
+        );
+    }
+    Ok(())
+}
+
 /// Minimal trap spaces match the exhaustive oracle for two variables, with and without
 /// position constraints, for every monotonicity encoding.
 #[test]

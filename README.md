@@ -404,14 +404,16 @@ cargo run --release --bin solver_prototype -- maximal-trap-spaces \
 [{"a":"0","b":"0","c":"*"},{"a":"1","b":"1","c":"*"}]
 ```
 
-The same network and constraints in `data/example_trap_space/minimal-trap-spaces.aeon` have the
-two fixed points as their minimal trap spaces:
+In `data/example_trap_space/minimal-trap-spaces.aeon`, every update function flips its input,
+so there is no fixed point and no singleton trap space. The minimal trap spaces leave `c`
+free (fixing it would destroy trapness), while the only maximal trap space is the universal
+space:
 
 ```
 cargo run --release --bin solver_prototype -- minimal-trap-spaces \
     data/example_trap_space/minimal-trap-spaces.aeon --space M
-space: a = 0, b = 0, c = 0
-space: a = 1, b = 1, c = 1
+space: a = 1, b = 0, c = *
+space: a = 0, b = 1, c = *
 ```
 
 The order of the reported spaces is unspecified. Missing/undeclared candidate spaces,
