@@ -11,8 +11,8 @@
 //!
 //! Given a declared space `M`, a network context (the wild type by default, or the network under
 //! a selected named concrete fixed perturbation; see
-//! [`TrapSpaceEnumerationOptions::perturbation`]), and an [`TrapSpaceExtremum`],
-//! [`enumerate_trap_spaces`] returns
+//! [`ExtremalTrapSpacesOptions::perturbation`]), and an [`TrapSpaceExtremum`],
+//! [`enumerate_extremal_trap_spaces`] returns
 //!
 //! ```text
 //! { T | ∃ N ∈ N(P): T is a trap space of N in the selected context,
@@ -28,7 +28,7 @@
 //! (resp. larger) trap space that satisfies it. Each distinct space is reported once. The
 //! convenience wrappers [`enumerate_maximal_trap_spaces`] and
 //! [`enumerate_minimal_trap_spaces`] (and their streaming `for_each_*` counterparts) fix the
-//! extremum; [`enumerate_trap_spaces`] / [`for_each_trap_space`] take it from the options.
+//! extremum; [`enumerate_extremal_trap_spaces`] / [`for_each_extremal_trap_space`] take it from the options.
 //!
 //! # Algorithm
 //!
@@ -74,8 +74,8 @@
 //! through a reported constraint-satisfying trap space `X` of the same network with `T ⊊ X`
 //! (maximal) resp. `X ⊊ T` (minimal), contradicting the extremality of `T`.
 //!
-//! Use [`for_each_trap_space`] for a streaming callback API and
-//! [`TrapSpaceEnumerationOptions::max_solutions`] to limit the number of reported spaces.
+//! Use [`for_each_extremal_trap_space`] for a streaming callback API and
+//! [`ExtremalTrapSpacesOptions::max_solutions`] to limit the number of reported spaces.
 //!
 //! Minimal enumeration is the exact dual of maximal enumeration: the same validation, solver
 //! setup, `¬TrapSpace(X)` formula and level loop, with the level bound, level order and blocker
@@ -162,9 +162,9 @@ impl TrapSpaceExtremum {
     }
 }
 
-/// Settings of [`enumerate_trap_spaces`].
+/// Settings of [`enumerate_extremal_trap_spaces`].
 #[derive(Clone, Debug)]
-pub struct TrapSpaceEnumerationOptions {
+pub struct ExtremalTrapSpacesOptions {
     /// Whether to report maximal or minimal trap spaces (see [`TrapSpaceExtremum`]).
     /// The `enumerate_maximal_trap_spaces` / `enumerate_minimal_trap_spaces` wrappers override
     /// this field, so callers of those wrappers need not set it.
@@ -203,9 +203,9 @@ pub struct TrapSpaceEnumerationOptions {
     pub cnf_expansion_cutoff: u64,
 }
 
-impl Default for TrapSpaceEnumerationOptions {
+impl Default for ExtremalTrapSpacesOptions {
     fn default() -> Self {
-        TrapSpaceEnumerationOptions {
+        ExtremalTrapSpacesOptions {
             extremum: TrapSpaceExtremum::Maximal,
             encoding: MonotonicityEncoding::InstantiatedEager,
             propagate_observations: true,
@@ -221,25 +221,25 @@ impl Default for TrapSpaceEnumerationOptions {
     }
 }
 
-/// Backwards-compatible alias for [`TrapSpaceEnumerationOptions`]. Prefer the new name; the
+/// Backwards-compatible alias for [`ExtremalTrapSpacesOptions`]. Prefer the new name; the
 /// default extremum is [`TrapSpaceExtremum::Maximal`], and
 /// [`enumerate_maximal_trap_spaces`] / [`for_each_maximal_trap_space`] force it regardless.
-pub type MaximalTrapSpacesOptions = TrapSpaceEnumerationOptions;
+pub type MaximalTrapSpacesOptions = ExtremalTrapSpacesOptions;
 
-/// Alias for [`TrapSpaceEnumerationOptions`] for callers that enumerate minimal trap spaces
-/// directly through [`enumerate_trap_spaces`] / [`for_each_trap_space`]. The default extremum
+/// Alias for [`ExtremalTrapSpacesOptions`] for callers that enumerate minimal trap spaces
+/// directly through [`enumerate_extremal_trap_spaces`] / [`for_each_extremal_trap_space`]. The default extremum
 /// is still [`TrapSpaceExtremum::Maximal`]; set `extremum: TrapSpaceExtremum::Minimal` (or use
 /// [`enumerate_minimal_trap_spaces`], which forces it).
-pub type MinimalTrapSpacesOptions = TrapSpaceEnumerationOptions;
+pub type MinimalTrapSpacesOptions = ExtremalTrapSpacesOptions;
 
 /// A copy of `options` with the extremum forced to `extremum`, for the extremum-specific
-/// wrappers. The wrappers take `&TrapSpaceEnumerationOptions` so existing call sites keep
+/// wrappers. The wrappers take `&ExtremalTrapSpacesOptions` so existing call sites keep
 /// compiling; forcing here makes the wrapper's contract hold even if the caller set the other
 /// extremum in the options.
 fn with_extremum(
-    options: &TrapSpaceEnumerationOptions,
+    options: &ExtremalTrapSpacesOptions,
     extremum: TrapSpaceExtremum,
-) -> TrapSpaceEnumerationOptions {
+) -> ExtremalTrapSpacesOptions {
     let mut options = options.clone();
     options.extremum = extremum;
     options
@@ -252,7 +252,7 @@ fn with_extremum(
 /// `space : declare : <name>` in a `.aeon` model). Every hard constraint of the problem is kept,
 /// including user constraints on that space such as `M ⊆ target` or `M ∩ avoid = ∅`; the
 /// enumerator only adds the trap-space requirement for `space` in the selected network context
-/// (see [`TrapSpaceEnumerationOptions::perturbation`]).
+/// (see [`ExtremalTrapSpacesOptions::perturbation`]).
 ///
 /// The result contains one assignment (a space over the problem's variables) for each distinct
 /// space, in discovery order; the order is not significant. A space `T` is reported when some
@@ -262,24 +262,24 @@ fn with_extremum(
 /// among the constraint-satisfying trap spaces). If the inference problem has no valid network,
 /// or the constraints on `space` are unsatisfiable, the result is empty.
 ///
-/// This is a convenience wrapper around [`for_each_trap_space`]; `options.max_solutions`
+/// This is a convenience wrapper around [`for_each_extremal_trap_space`]; `options.max_solutions`
 /// limits the length of the returned vector.
 ///
 /// The method treats every inference constraint as hard and supports Boolean models only. Trap
 /// spaces are evaluated for the wild-type network by default, or for the network under the
-/// selected named perturbation when [`TrapSpaceEnumerationOptions::perturbation`] is set; a
+/// selected named perturbation when [`ExtremalTrapSpacesOptions::perturbation`] is set; a
 /// perturbation must be declared in the problem and consist only of `must` entries with fixed
 /// constant values (inferred values and candidates are rejected; see issue
 /// <https://github.com/sybila/biodivine-algo-smt-inference/issues/18>). An [`Err`] is returned
 /// when the problem, the selected space, or the selected perturbation are invalid or unsupported,
 /// or when the underlying solver / encoder fails.
-pub fn enumerate_trap_spaces(
+pub fn enumerate_extremal_trap_spaces(
     problem: InferenceProblem,
     space: &str,
-    options: &TrapSpaceEnumerationOptions,
+    options: &ExtremalTrapSpacesOptions,
 ) -> Result<Vec<BTreeMap<VariableId, SpaceValue>>, anyhow::Error> {
     let mut results = Vec::new();
-    for_each_trap_space(problem, space, options, |found| {
+    for_each_extremal_trap_space(problem, space, options, |found| {
         results.push(found.clone());
         Ok(())
     })?;
@@ -287,14 +287,14 @@ pub fn enumerate_trap_spaces(
 }
 
 /// Enumerate all maximal trap spaces of the declared space `space` over all networks satisfying
-/// `problem`. See [`enumerate_trap_spaces`] for the semantics; `options.extremum` is forced to
+/// `problem`. See [`enumerate_extremal_trap_spaces`] for the semantics; `options.extremum` is forced to
 /// [`TrapSpaceExtremum::Maximal`].
 pub fn enumerate_maximal_trap_spaces(
     problem: InferenceProblem,
     space: &str,
-    options: &TrapSpaceEnumerationOptions,
+    options: &ExtremalTrapSpacesOptions,
 ) -> Result<Vec<BTreeMap<VariableId, SpaceValue>>, anyhow::Error> {
-    enumerate_trap_spaces(
+    enumerate_extremal_trap_spaces(
         problem,
         space,
         &with_extremum(options, TrapSpaceExtremum::Maximal),
@@ -302,14 +302,14 @@ pub fn enumerate_maximal_trap_spaces(
 }
 
 /// Enumerate all minimal trap spaces of the declared space `space` over all networks satisfying
-/// `problem`. See [`enumerate_trap_spaces`] for the semantics; `options.extremum` is forced to
+/// `problem`. See [`enumerate_extremal_trap_spaces`] for the semantics; `options.extremum` is forced to
 /// [`TrapSpaceExtremum::Minimal`].
 pub fn enumerate_minimal_trap_spaces(
     problem: InferenceProblem,
     space: &str,
-    options: &TrapSpaceEnumerationOptions,
+    options: &ExtremalTrapSpacesOptions,
 ) -> Result<Vec<BTreeMap<VariableId, SpaceValue>>, anyhow::Error> {
-    enumerate_trap_spaces(
+    enumerate_extremal_trap_spaces(
         problem,
         space,
         &with_extremum(options, TrapSpaceExtremum::Minimal),
@@ -321,21 +321,21 @@ pub fn enumerate_minimal_trap_spaces(
 /// extremum selected by `options.extremum` (maximal by default).
 ///
 /// The declared space, its user constraints and the semantics are described in
-/// [`enumerate_trap_spaces`]. `callback` is called once per distinct space in discovery order.
+/// [`enumerate_extremal_trap_spaces`]. `callback` is called once per distinct space in discovery order.
 /// If it returns an error, the enumeration stops and that error is returned. The return value is
 /// the number of spaces reported. `options.max_solutions` stops the enumeration early as soon as
 /// that many spaces have been reported.
 ///
 /// Validation, the supported problems, and the perturbation context are the same as for
-/// [`enumerate_trap_spaces`]: Boolean hard-constraint problems only, wild type by default
+/// [`enumerate_extremal_trap_spaces`]: Boolean hard-constraint problems only, wild type by default
 /// (`perturbation: None`), and a selected perturbation must be concrete fixed (`must` with fixed
 /// constant values), with inferred values and candidates rejected (see
-/// [`TrapSpaceEnumerationOptions::perturbation`] and issue
+/// [`ExtremalTrapSpacesOptions::perturbation`] and issue
 /// <https://github.com/sybila/biodivine-algo-smt-inference/issues/18>).
-pub fn for_each_trap_space<F>(
+pub fn for_each_extremal_trap_space<F>(
     mut problem: InferenceProblem,
     space: &str,
-    options: &TrapSpaceEnumerationOptions,
+    options: &ExtremalTrapSpacesOptions,
     mut callback: F,
 ) -> Result<usize, anyhow::Error>
 where
@@ -410,34 +410,34 @@ where
     )
 }
 
-/// Stream maximal trap spaces; see [`for_each_trap_space`]. `options.extremum` is forced to
+/// Stream maximal trap spaces; see [`for_each_extremal_trap_space`]. `options.extremum` is forced to
 /// [`TrapSpaceExtremum::Maximal`].
 pub fn for_each_maximal_trap_space<F>(
     problem: InferenceProblem,
     space: &str,
-    options: &TrapSpaceEnumerationOptions,
+    options: &ExtremalTrapSpacesOptions,
     callback: F,
 ) -> Result<usize, anyhow::Error>
 where
     F: FnMut(&BTreeMap<VariableId, SpaceValue>) -> anyhow::Result<()>,
 {
     let options = with_extremum(options, TrapSpaceExtremum::Maximal);
-    for_each_trap_space(problem, space, &options, callback)
+    for_each_extremal_trap_space(problem, space, &options, callback)
 }
 
-/// Stream minimal trap spaces; see [`for_each_trap_space`]. `options.extremum` is forced to
+/// Stream minimal trap spaces; see [`for_each_extremal_trap_space`]. `options.extremum` is forced to
 /// [`TrapSpaceExtremum::Minimal`].
 pub fn for_each_minimal_trap_space<F>(
     problem: InferenceProblem,
     space: &str,
-    options: &TrapSpaceEnumerationOptions,
+    options: &ExtremalTrapSpacesOptions,
     callback: F,
 ) -> Result<usize, anyhow::Error>
 where
     F: FnMut(&BTreeMap<VariableId, SpaceValue>) -> anyhow::Result<()>,
 {
     let options = with_extremum(options, TrapSpaceExtremum::Minimal);
-    for_each_trap_space(problem, space, &options, callback)
+    for_each_extremal_trap_space(problem, space, &options, callback)
 }
 
 /// Reject unsupported problems and check that the selected `space` is declared.
@@ -557,7 +557,7 @@ fn enumerate_levels<F>(
     solver: &mut Solver,
     space: &str,
     variables: &[VariableId],
-    options: &TrapSpaceEnumerationOptions,
+    options: &ExtremalTrapSpacesOptions,
     callback: &mut F,
 ) -> Result<usize, anyhow::Error>
 where
@@ -719,7 +719,7 @@ const DEFAULT_WITNESS_EXPANSION_CUTOFF: usize = 5;
 /// argument positions of one variable still use distinct constants.
 ///
 /// For a variable whose box has at most the configured
-/// [`TrapSpaceEnumerationOptions::witness_expansion_cutoff`] non-monotonic `*` regulators (default 5),
+/// [`ExtremalTrapSpacesOptions::witness_expansion_cutoff`] non-monotonic `*` regulators (default 5),
 /// the violating input is enumerated concretely instead of being represented by a fresh witness
 /// constant. The concrete points are the worst-case extreme point of the monotone regulators
 /// (maximum for required `0`, minimum for required `1`) combined with every value of the

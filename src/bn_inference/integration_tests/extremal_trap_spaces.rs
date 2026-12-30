@@ -1,6 +1,6 @@
 //! Tests for trap space enumeration: [`crate::bn_inference::enumerate_maximal_trap_spaces`]
 //! and [`crate::bn_inference::enumerate_minimal_trap_spaces`] (both backed by the shared
-//! `trap_space_enumeration` module).
+//! `extremal_trap_spaces` module).
 //!
 //! The main tests compare the enumeration with an exhaustive oracle: for a small regulatory
 //! graph, all Boolean networks are enumerated explicitly, each network's extremal trap spaces
@@ -12,17 +12,17 @@ use crate::bn_inference::constraints::{
     AllFixedPoints, CmpOp, ComparedValue, RegulatorIsMonotone, SoftConstraint, SpaceRelation,
     StateIsFixedPoint, ValueComparison, VariableInSpaceBinding,
 };
+use crate::bn_inference::extremal_trap_spaces::{
+    mk_not_trap_space_formula, mk_not_trap_space_formula_with_cutoff,
+};
 use crate::bn_inference::integration_tests::{
     MONOTONICITY_ENCODINGS, problem_from_aeon, problem_from_aeon_with,
 };
-use crate::bn_inference::trap_space_enumeration::{
-    mk_not_trap_space_formula, mk_not_trap_space_formula_with_cutoff,
-};
 use crate::bn_inference::{
-    Encoder, InferenceProblem, MaximalTrapSpacesOptions, PerturbationEntry, PerturbationValue,
-    PerturbedElement, ProblemEncoder, SpaceValue, TrapSpaceEnumerationOptions, TrapSpaceExtremum,
-    enumerate_maximal_trap_spaces, enumerate_minimal_trap_spaces, enumerate_trap_spaces,
-    for_each_maximal_trap_space, for_each_minimal_trap_space,
+    Encoder, ExtremalTrapSpacesOptions, InferenceProblem, MaximalTrapSpacesOptions,
+    PerturbationEntry, PerturbationValue, PerturbedElement, ProblemEncoder, SpaceValue,
+    TrapSpaceExtremum, enumerate_extremal_trap_spaces, enumerate_maximal_trap_spaces,
+    enumerate_minimal_trap_spaces, for_each_maximal_trap_space, for_each_minimal_trap_space,
 };
 use crate::smt_solver::Monotonicity;
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
@@ -688,7 +688,7 @@ fn check_minimal_constraints(
             target_values.as_deref(),
             avoid_values.as_deref(),
         )?;
-        let options = TrapSpaceEnumerationOptions {
+        let options = ExtremalTrapSpacesOptions {
             encoding,
             perturbation: perturbation.map(str::to_string),
             // Deliberately left at the Maximal default: the wrapper must force Minimal.
@@ -2150,12 +2150,12 @@ fn minimal_trap_spaces_of_example_model() -> Result<(), anyhow::Error> {
         vec![SpaceValue::One, SpaceValue::One, SpaceValue::Any],
     ]);
     for encoding in MONOTONICITY_ENCODINGS {
-        let options = TrapSpaceEnumerationOptions {
+        let options = ExtremalTrapSpacesOptions {
             encoding,
             extremum: TrapSpaceExtremum::Minimal,
             ..Default::default()
         };
-        let generic = enumerate_trap_spaces(problem_from_aeon(aeon)?, "M", &options)?;
+        let generic = enumerate_extremal_trap_spaces(problem_from_aeon(aeon)?, "M", &options)?;
         assert_eq!(
             result_set(&problem, &generic),
             expected_minimal,
@@ -2164,7 +2164,7 @@ fn minimal_trap_spaces_of_example_model() -> Result<(), anyhow::Error> {
         let wrapped = enumerate_minimal_trap_spaces(
             problem_from_aeon(aeon)?,
             "M",
-            &TrapSpaceEnumerationOptions {
+            &ExtremalTrapSpacesOptions {
                 encoding,
                 ..Default::default()
             },
@@ -2210,7 +2210,7 @@ fn minimal_trap_spaces_example_has_star_minimal() -> Result<(), anyhow::Error> {
         let minimal = enumerate_minimal_trap_spaces(
             problem_from_aeon(aeon)?,
             "M",
-            &TrapSpaceEnumerationOptions {
+            &ExtremalTrapSpacesOptions {
                 encoding,
                 ..Default::default()
             },
@@ -2338,7 +2338,7 @@ fn binding_makes_larger_trap_space_minimal() -> Result<(), anyhow::Error> {
         let result = enumerate_minimal_trap_spaces(
             problem,
             "M",
-            &TrapSpaceEnumerationOptions {
+            &ExtremalTrapSpacesOptions {
                 encoding,
                 ..Default::default()
             },
@@ -2369,7 +2369,7 @@ fn minimal_intermediate_levels_block_superspaces() -> Result<(), anyhow::Error> 
         let result = enumerate_minimal_trap_spaces(
             problem,
             "M",
-            &TrapSpaceEnumerationOptions {
+            &ExtremalTrapSpacesOptions {
                 encoding,
                 ..Default::default()
             },
@@ -2401,7 +2401,7 @@ fn minimal_callback_and_limit() -> Result<(), anyhow::Error> {
         declare_space_constraints(&mut problem, Some(&target_values), None)?;
         Ok(problem)
     };
-    let options = TrapSpaceEnumerationOptions {
+    let options = ExtremalTrapSpacesOptions {
         encoding: MONOTONICITY_ENCODINGS[0],
         ..Default::default()
     };
@@ -2425,7 +2425,7 @@ fn minimal_callback_and_limit() -> Result<(), anyhow::Error> {
         let count = for_each_minimal_trap_space(
             make_problem()?,
             "M",
-            &TrapSpaceEnumerationOptions {
+            &ExtremalTrapSpacesOptions {
                 max_solutions: Some(limit),
                 ..options.clone()
             },
@@ -2439,7 +2439,7 @@ fn minimal_callback_and_limit() -> Result<(), anyhow::Error> {
         let result = enumerate_minimal_trap_spaces(
             make_problem()?,
             "M",
-            &TrapSpaceEnumerationOptions {
+            &ExtremalTrapSpacesOptions {
                 max_solutions: Some(limit),
                 ..options.clone()
             },
@@ -2460,7 +2460,7 @@ fn minimal_callback_and_limit() -> Result<(), anyhow::Error> {
 #[test]
 fn minimal_rejects_invalid_problems() -> Result<(), anyhow::Error> {
     let aeon = "a -?? a\nb -?? b\n";
-    let options = TrapSpaceEnumerationOptions::default();
+    let options = ExtremalTrapSpacesOptions::default();
     let problem = problem_from_aeon(aeon)?;
     let error = enumerate_minimal_trap_spaces(problem, "missing", &options)
         .expect_err("an undeclared space must be rejected");

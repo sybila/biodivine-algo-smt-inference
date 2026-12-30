@@ -1,7 +1,7 @@
 use biodivine_algo_smt_inference::bn_inference::constraints::SoftConstraint;
 use biodivine_algo_smt_inference::bn_inference::{
-    BlockingAtom, DEFAULT_MAX_SPEC_EXPANSION_ARITY, EnumerationOptions, InferenceProblem,
-    ProblemEncoder, TrapSpaceEnumerationOptions, TrapSpaceExtremum, for_each_trap_space,
+    BlockingAtom, DEFAULT_MAX_SPEC_EXPANSION_ARITY, EnumerationOptions, ExtremalTrapSpacesOptions,
+    InferenceProblem, ProblemEncoder, TrapSpaceExtremum, for_each_extremal_trap_space,
 };
 use biodivine_algo_smt_inference::smt_solver::extensions::all_fixed_points_cegar::{
     AllFixedPointsCegarExtension, DEFAULT_MAX_CEX_PER_PROP_PER_ROUND,
@@ -130,10 +130,10 @@ enum Commands {
     Infer(InferArgs),
     /// Enumerate maximal trap spaces of a declared candidate space.
     #[command(name = "maximal-trap-spaces")]
-    MaximalTrapSpaces(TrapSpacesArgs),
+    MaximalTrapSpaces(ExtremalTrapSpacesArgs),
     /// Enumerate minimal trap spaces of a declared candidate space.
     #[command(name = "minimal-trap-spaces")]
-    MinimalTrapSpaces(TrapSpacesArgs),
+    MinimalTrapSpaces(ExtremalTrapSpacesArgs),
 }
 
 /// Options of the `infer` command.
@@ -240,7 +240,7 @@ struct InferArgs {
 
 /// Options shared by the `maximal-trap-spaces` and `minimal-trap-spaces` commands.
 #[derive(Args)]
-struct TrapSpacesArgs {
+struct ExtremalTrapSpacesArgs {
     /// Path to an AEON file with a PSBN model and annotations.
     model_path: String,
 
@@ -835,9 +835,9 @@ fn run_infer(options: &SolverOptions, args: InferArgs) -> Result<(), anyhow::Err
     Ok(())
 }
 
-fn run_trap_spaces(
+fn run_extremal_trap_spaces(
     options: &SolverOptions,
-    args: TrapSpacesArgs,
+    args: ExtremalTrapSpacesArgs,
     extremum: TrapSpaceExtremum,
 ) -> Result<(), anyhow::Error> {
     let encoding = parse_monotonicity_encoding(&options.solver)?;
@@ -851,7 +851,7 @@ fn run_trap_spaces(
         .collect::<BTreeMap<_, _>>();
     let space_name = args.space;
 
-    let trap_options = TrapSpaceEnumerationOptions {
+    let trap_options = ExtremalTrapSpacesOptions {
         extremum,
         encoding,
         propagate_observations: options.propagate_observations.unwrap_or(true),
@@ -872,7 +872,7 @@ fn run_trap_spaces(
 
     match output_format {
         OutputFormat::Text => {
-            for_each_trap_space(problem, &space_name, &trap_options, |space| {
+            for_each_extremal_trap_space(problem, &space_name, &trap_options, |space| {
                 let values = variables
                     .iter()
                     .map(|variable| format!("{} = {}", names[variable], space[variable]))
@@ -886,7 +886,7 @@ fn run_trap_spaces(
             // Buffer the result so that an enumeration error cannot leave a partial JSON
             // document on stdout.
             let mut spaces = Vec::new();
-            for_each_trap_space(problem, &space_name, &trap_options, |space| {
+            for_each_extremal_trap_space(problem, &space_name, &trap_options, |space| {
                 spaces.push(space.clone());
                 Ok(())
             })?;
@@ -912,10 +912,10 @@ fn main() -> Result<(), anyhow::Error> {
     match cli.command {
         Commands::Infer(args) => run_infer(&cli.solver, args),
         Commands::MaximalTrapSpaces(args) => {
-            run_trap_spaces(&cli.solver, args, TrapSpaceExtremum::Maximal)
+            run_extremal_trap_spaces(&cli.solver, args, TrapSpaceExtremum::Maximal)
         }
         Commands::MinimalTrapSpaces(args) => {
-            run_trap_spaces(&cli.solver, args, TrapSpaceExtremum::Minimal)
+            run_extremal_trap_spaces(&cli.solver, args, TrapSpaceExtremum::Minimal)
         }
     }
 }
