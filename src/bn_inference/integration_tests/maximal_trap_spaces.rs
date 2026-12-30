@@ -1,7 +1,9 @@
-//! Tests for [`crate::bn_inference::enumerate_maximal_trap_spaces`].
+//! Tests for trap space enumeration: [`crate::bn_inference::enumerate_maximal_trap_spaces`]
+//! and [`crate::bn_inference::enumerate_minimal_trap_spaces`] (both backed by the shared
+//! `trap_space_enumeration` module).
 //!
 //! The main tests compare the enumeration with an exhaustive oracle: for a small regulatory
-//! graph, all Boolean networks are enumerated explicitly, each network's maximal trap spaces
+//! graph, all Boolean networks are enumerated explicitly, each network's extremal trap spaces
 //! inside the target are computed, and their union is taken. The helper tests for
 //! `¬TrapSpace(X)` likewise compare the formula with exhaustive evaluation of the trap-space
 //! condition.
@@ -13,13 +15,14 @@ use crate::bn_inference::constraints::{
 use crate::bn_inference::integration_tests::{
     MONOTONICITY_ENCODINGS, problem_from_aeon, problem_from_aeon_with,
 };
-use crate::bn_inference::maximal_trap_spaces::{
+use crate::bn_inference::trap_space_enumeration::{
     mk_not_trap_space_formula, mk_not_trap_space_formula_with_cutoff,
 };
 use crate::bn_inference::{
     Encoder, InferenceProblem, MaximalTrapSpacesOptions, PerturbationEntry, PerturbationValue,
-    PerturbedElement, ProblemEncoder, SpaceValue, enumerate_maximal_trap_spaces,
-    for_each_maximal_trap_space,
+    PerturbedElement, ProblemEncoder, SpaceValue, TrapSpaceEnumerationOptions, TrapSpaceExtremum,
+    enumerate_maximal_trap_spaces, enumerate_minimal_trap_spaces, enumerate_trap_spaces,
+    for_each_maximal_trap_space, for_each_minimal_trap_space,
 };
 use crate::smt_solver::Monotonicity;
 use crate::smt_solver::extensions::monotonicity::MonotonicityEncoding;
@@ -395,6 +398,41 @@ impl Oracle {
         result
     }
 
+    /// The dual of [`Self::maximal_trap_spaces`]: the union of the inclusion-minimal
+    /// constraint-satisfying trap spaces of every valid network.
+    fn minimal_trap_spaces(
+        &self,
+        target: Option<&[SpaceValue]>,
+        avoid: Option<&[SpaceValue]>,
+    ) -> BTreeSet<Vec<SpaceValue>> {
+        let all_spaces = Self::all_spaces(self.variables.len());
+        let spaces = all_spaces
+            .iter()
+            .filter(|space| target.is_none_or(|target| is_subspace(space, target)))
+            .filter(|space| avoid.is_none_or(|avoid| is_disjoint(space, avoid)))
+            .collect::<Vec<_>>();
+        let mut result = BTreeSet::new();
+        for network in &self.networks {
+            if !self.satisfies_properties(network) {
+                continue;
+            }
+            let traps = spaces
+                .iter()
+                .copied()
+                .filter(|space| self.is_trap(space, network))
+                .collect::<Vec<_>>();
+            for space in &traps {
+                let minimal = !traps
+                    .iter()
+                    .any(|other| *space != *other && is_subspace(other, space));
+                if minimal {
+                    result.insert((*space).clone());
+                }
+            }
+        }
+        result
+    }
+
     /// All spaces of `variable_count` variables, as vectors of per-variable values.
     fn all_spaces(variable_count: usize) -> Vec<Vec<SpaceValue>> {
         let mut spaces = vec![Vec::new()];
@@ -618,6 +656,85 @@ fn check_perturbed_target_allowing_empty(
     target: &[(&str, SpaceValue)],
 ) -> Result<BTreeSet<Vec<SpaceValue>>, anyhow::Error> {
     check_constraints(aeon, Some(target), None, Some(perturbation), false)
+}
+
+/// Minimal-trap-space analogue of [`check_constraints`]: check
+/// `enumerate_minimal_trap_spaces` (with `extremum` forced, even though the options passed
+/// carry the maximal default) against the exhaustive oracle for every monotonicity encoding.
+fn check_minimal_constraints(
+    aeon: &str,
+    target: Option<&[(&str, SpaceValue)]>,
+    avoid: Option<&[(&str, SpaceValue)]>,
+    perturbation: Option<&str>,
+    require_non_empty: bool,
+) -> Result<BTreeSet<Vec<SpaceValue>>, anyhow::Error> {
+    let oracle_problem = problem_from_aeon(aeon)?;
+    let target_values = target.map(|it| resolve_target(&oracle_problem, it));
+    let avoid_values = avoid.map(|it| resolve_target(&oracle_problem, it));
+    let oracle = match perturbation {
+        Some(perturbation) => Oracle::new_perturbed(&oracle_problem, perturbation),
+        None => Oracle::new(&oracle_problem),
+    };
+    let expected = oracle.minimal_trap_spaces(target_values.as_deref(), avoid_values.as_deref());
+    assert!(
+        !require_non_empty || !expected.is_empty(),
+        "the oracle must find at least one minimal trap space"
+    );
+
+    for encoding in MONOTONICITY_ENCODINGS {
+        let mut problem = problem_from_aeon(aeon)?;
+        declare_space_constraints(
+            &mut problem,
+            target_values.as_deref(),
+            avoid_values.as_deref(),
+        )?;
+        let options = TrapSpaceEnumerationOptions {
+            encoding,
+            perturbation: perturbation.map(str::to_string),
+            // Deliberately left at the Maximal default: the wrapper must force Minimal.
+            ..Default::default()
+        };
+        let result = enumerate_minimal_trap_spaces(problem, "M", &options)?;
+        let problem = problem_from_aeon(aeon)?;
+        let actual = result_set(&problem, &result);
+        assert_eq!(
+            actual, expected,
+            "encoding `{encoding:?}`, target={target:?}, avoid={avoid:?}, perturbation={perturbation:?}"
+        );
+        assert_eq!(
+            result.len(),
+            actual.len(),
+            "duplicate spaces for encoding `{encoding:?}`"
+        );
+    }
+    Ok(expected)
+}
+
+fn check_minimal_target(
+    aeon: &str,
+    target: &[(&str, SpaceValue)],
+) -> Result<BTreeSet<Vec<SpaceValue>>, anyhow::Error> {
+    check_minimal_constraints(aeon, Some(target), None, None, true)
+}
+
+fn check_minimal_unconstrained(aeon: &str) -> Result<BTreeSet<Vec<SpaceValue>>, anyhow::Error> {
+    check_minimal_constraints(aeon, None, None, None, true)
+}
+
+fn check_minimal_target_with_avoid(
+    aeon: &str,
+    target: &[(&str, SpaceValue)],
+    avoid: &[(&str, SpaceValue)],
+) -> Result<BTreeSet<Vec<SpaceValue>>, anyhow::Error> {
+    check_minimal_constraints(aeon, Some(target), Some(avoid), None, true)
+}
+
+fn check_minimal_perturbed_target(
+    aeon: &str,
+    perturbation: &str,
+    target: &[(&str, SpaceValue)],
+) -> Result<BTreeSet<Vec<SpaceValue>>, anyhow::Error> {
+    check_minimal_constraints(aeon, Some(target), None, Some(perturbation), true)
 }
 
 /// All assignments of the variables to `{0, 1, *}`.
@@ -1077,7 +1194,7 @@ fn not_trap_formula_uses_worst_case_extreme_point() -> Result<(), anyhow::Error>
     )?;
     let text = fully_specified.to_string();
     assert!(
-        !text.contains("__maximal_trap_space_witness"),
+        !text.contains("__trap_space_witness"),
         "a monotone fully specified function must not use fresh witnesses: {text}"
     );
     Ok(())
@@ -2008,5 +2125,318 @@ fn hard_all_fixed_points_matches_oracle() -> Result<(), anyhow::Error> {
         expected, expected_without,
         "the hard property must affect the enumerated spaces"
     );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Minimal trap spaces: the dual of the maximal enumeration above.
+// ---------------------------------------------------------------------------
+
+/// Minimal trap spaces of the example model are its two fixed points: `000` and `111` are
+/// singletons (no strict subspace exists), while the maximal trap spaces `00*` and `11*` have
+/// them as subspaces. Also checks that the generic API with `extremum: Minimal` agrees with
+/// the minimal wrapper and that the maximal wrapper still reports the maximal spaces.
+#[test]
+fn minimal_trap_spaces_of_example_model() -> Result<(), anyhow::Error> {
+    let aeon = include_str!("../../../data/example_trap_space/maximal-trap-spaces.aeon");
+    let problem = problem_from_aeon(aeon)?;
+    let variables = problem.variables().collect::<Vec<_>>();
+    let expected_minimal = BTreeSet::from([
+        vec![SpaceValue::Zero, SpaceValue::Zero, SpaceValue::Zero],
+        vec![SpaceValue::One, SpaceValue::One, SpaceValue::One],
+    ]);
+    let expected_maximal = BTreeSet::from([
+        vec![SpaceValue::Zero, SpaceValue::Zero, SpaceValue::Any],
+        vec![SpaceValue::One, SpaceValue::One, SpaceValue::Any],
+    ]);
+    for encoding in MONOTONICITY_ENCODINGS {
+        let options = TrapSpaceEnumerationOptions {
+            encoding,
+            extremum: TrapSpaceExtremum::Minimal,
+            ..Default::default()
+        };
+        let generic = enumerate_trap_spaces(problem_from_aeon(aeon)?, "M", &options)?;
+        assert_eq!(
+            result_set(&problem, &generic),
+            expected_minimal,
+            "generic minimal, encoding `{encoding:?}`"
+        );
+        let wrapped = enumerate_minimal_trap_spaces(
+            problem_from_aeon(aeon)?,
+            "M",
+            &TrapSpaceEnumerationOptions {
+                encoding,
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(
+            result_set(&problem, &wrapped),
+            expected_minimal,
+            "minimal wrapper, encoding `{encoding:?}`"
+        );
+        let maximal = enumerate_maximal_trap_spaces(
+            problem_from_aeon(aeon)?,
+            "M",
+            &MaximalTrapSpacesOptions {
+                encoding,
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(
+            result_set(&problem, &maximal),
+            expected_maximal,
+            "maximal, encoding `{encoding:?}`"
+        );
+        assert_eq!(variables.len(), 3);
+    }
+    Ok(())
+}
+
+/// Minimal trap spaces match the exhaustive oracle for two variables, with and without
+/// position constraints, for every monotonicity encoding.
+#[test]
+fn minimal_matches_oracle_for_two_variables() -> Result<(), anyhow::Error> {
+    let aeon = "a -?? a\na -?? b\nb -?? a\nb -?? b\n";
+    check_minimal_target(aeon, &[("a", SpaceValue::Zero), ("b", SpaceValue::Any)])?;
+    check_minimal_target(aeon, &[("a", SpaceValue::Any), ("b", SpaceValue::One)])?;
+    check_minimal_target(aeon, &[("a", SpaceValue::Any), ("b", SpaceValue::Any)])?;
+    check_minimal_target(aeon, &[("a", SpaceValue::Zero), ("b", SpaceValue::Zero)])?;
+    check_minimal_target(aeon, &[("a", SpaceValue::One), ("b", SpaceValue::Any)])?;
+
+    let expected = check_minimal_target_with_avoid(
+        aeon,
+        &[("a", SpaceValue::Zero), ("b", SpaceValue::Any)],
+        &[("a", SpaceValue::Zero), ("b", SpaceValue::Zero)],
+    )?;
+    assert_eq!(
+        expected,
+        BTreeSet::from([vec![SpaceValue::Zero, SpaceValue::One]]),
+        "only the point `a = 0, b = 1` satisfies both constraints"
+    );
+    // Without the avoid constraint, `a = 0, b = *` is a (non-minimal) trap space of some
+    // network, but it must not be reported: its subspace `a = 0, b = 0` is minimal there.
+    // The unconstrained check exercises networks without fixed points, whose only minimal
+    // trap space can be the universal space.
+    check_minimal_unconstrained(aeon)?;
+    Ok(())
+}
+
+/// Minimal trap spaces match the oracle under monotonicity declarations and perturbations.
+#[test]
+fn minimal_matches_oracle_with_monotonicity_and_perturbation() -> Result<(), anyhow::Error> {
+    let uninterpreted = "a -?? a\nb -?? a\na ->? b\nb -|? b\n";
+    check_minimal_target(
+        uninterpreted,
+        &[("a", SpaceValue::Any), ("b", SpaceValue::Zero)],
+    )?;
+    check_minimal_target(
+        uninterpreted,
+        &[("a", SpaceValue::Any), ("b", SpaceValue::One)],
+    )?;
+    let fully_positive = "a ->? b\nb ->? a\n$a: b\n$b: a\n";
+    check_minimal_target(
+        fully_positive,
+        &[("a", SpaceValue::Zero), ("b", SpaceValue::Any)],
+    )?;
+    check_minimal_target(
+        fully_positive,
+        &[("a", SpaceValue::Any), ("b", SpaceValue::Zero)],
+    )?;
+
+    let graph = "a -?? a\na -?? b\nb -?? a\nb -?? b\n";
+    let aeon = format!(
+        "{graph}\
+        #! perturbation : declare : ko_a\n\
+        #! perturbation : ko_a : must : variable : a : 0\n\
+        #! perturbation : declare : oe_b\n\
+        #! perturbation : oe_b : must : variable : b : 1\n"
+    );
+    check_minimal_perturbed_target(
+        &aeon,
+        "ko_a",
+        &[("a", SpaceValue::Any), ("b", SpaceValue::Any)],
+    )?;
+    check_minimal_perturbed_target(
+        &aeon,
+        "ko_a",
+        &[("a", SpaceValue::Zero), ("b", SpaceValue::Any)],
+    )?;
+    check_minimal_perturbed_target(
+        &aeon,
+        "oe_b",
+        &[("a", SpaceValue::Any), ("b", SpaceValue::One)],
+    )?;
+    check_minimal_perturbed_target(
+        &aeon,
+        "oe_b",
+        &[("a", SpaceValue::Zero), ("b", SpaceValue::One)],
+    )?;
+    Ok(())
+}
+
+/// A binding that excludes the singleton subspaces makes a larger trap space minimal.
+/// The network `f_a = b, f_b = a, f_c = a` has fixed points `000` and `111` (minimal
+/// trap spaces without constraints), but requiring `c = *` in `M` excludes every singleton;
+/// the remaining minimal trap spaces are `00*` and `11*`. This is the minimal analogue of
+/// `position_constraints_make_smaller_trap_space_maximal`.
+#[test]
+fn binding_makes_larger_trap_space_minimal() -> Result<(), anyhow::Error> {
+    let aeon = "b -> a\na -> b\na -> c\n$a: b\n$b: a\n$c: a\n\
+                #! space : declare : M\n\
+                #! comparison : equal : `#M/c` : `*` :\n";
+    let expected = BTreeSet::from([
+        vec![SpaceValue::Zero, SpaceValue::Zero, SpaceValue::Any],
+        vec![SpaceValue::One, SpaceValue::One, SpaceValue::Any],
+    ]);
+    for encoding in MONOTONICITY_ENCODINGS {
+        let problem = problem_from_aeon(aeon)?;
+        let result = enumerate_minimal_trap_spaces(
+            problem,
+            "M",
+            &TrapSpaceEnumerationOptions {
+                encoding,
+                ..Default::default()
+            },
+        )?;
+        let problem = problem_from_aeon(aeon)?;
+        assert_eq!(
+            result_set(&problem, &result),
+            expected,
+            "encoding `{encoding:?}`"
+        );
+    }
+    Ok(())
+}
+
+/// Minimal enumeration walks levels from most fixed downwards: in this network the level
+/// `k = 1` admits the trap space `a = *, b = 0`, but it is a superspace of the `k = 2`
+/// trap space `a = 0, b = 0`, so the blocker added at `k = 2` must exclude it.
+#[test]
+fn minimal_intermediate_levels_block_superspaces() -> Result<(), anyhow::Error> {
+    let aeon = "b -?? a\nb -?? b\n$a: b\n$b: 0\n";
+    for encoding in MONOTONICITY_ENCODINGS {
+        let mut problem = problem_from_aeon(aeon)?;
+        let a = problem.find_variable("a").expect("`a` exists");
+        let b = problem.find_variable("b").expect("`b` exists");
+        let target_values =
+            resolve_target(&problem, &[("a", SpaceValue::Zero), ("b", SpaceValue::Any)]);
+        declare_space_constraints(&mut problem, Some(&target_values), None)?;
+        let result = enumerate_minimal_trap_spaces(
+            problem,
+            "M",
+            &TrapSpaceEnumerationOptions {
+                encoding,
+                ..Default::default()
+            },
+        )?;
+        let expected = vec![BTreeMap::from([
+            (a, SpaceValue::Zero),
+            (b, SpaceValue::Zero),
+        ])];
+        assert_eq!(result, expected, "encoding `{encoding:?}`");
+    }
+    Ok(())
+}
+
+/// The minimal streaming callback reports the same spaces as the vector API, respects
+/// `max_solutions`, and propagates callback errors.
+#[test]
+fn minimal_callback_and_limit() -> Result<(), anyhow::Error> {
+    let aeon = "a -?? a\na -?? b\nb -?? a\nb -?? b\n";
+    let oracle_problem = problem_from_aeon(aeon)?;
+    let target_values = resolve_target(
+        &oracle_problem,
+        &[("a", SpaceValue::Zero), ("b", SpaceValue::Any)],
+    );
+    let oracle = Oracle::new(&oracle_problem);
+    let expected = oracle.minimal_trap_spaces(Some(&target_values), None);
+    assert!(expected.len() > 1, "the test requires several spaces");
+    let make_problem = || -> Result<InferenceProblem, anyhow::Error> {
+        let mut problem = problem_from_aeon(aeon)?;
+        declare_space_constraints(&mut problem, Some(&target_values), None)?;
+        Ok(problem)
+    };
+    let options = TrapSpaceEnumerationOptions {
+        encoding: MONOTONICITY_ENCODINGS[0],
+        ..Default::default()
+    };
+    let problem = problem_from_aeon(aeon)?;
+    let variables = problem.variables().collect::<Vec<_>>();
+    let mut streamed = Vec::new();
+    let count = for_each_minimal_trap_space(make_problem()?, "M", &options, |space| {
+        streamed.push(
+            variables
+                .iter()
+                .map(|variable| space[variable])
+                .collect::<Vec<_>>(),
+        );
+        Ok(())
+    })?;
+    assert_eq!(count, streamed.len());
+    assert_eq!(streamed.into_iter().collect::<BTreeSet<_>>(), expected);
+
+    for limit in [0, 1, 2] {
+        let mut calls = 0;
+        let count = for_each_minimal_trap_space(
+            make_problem()?,
+            "M",
+            &TrapSpaceEnumerationOptions {
+                max_solutions: Some(limit),
+                ..options.clone()
+            },
+            |_| {
+                calls += 1;
+                Ok(())
+            },
+        )?;
+        assert_eq!(count, calls);
+        assert_eq!(count, limit.min(expected.len()), "limit {limit}");
+        let result = enumerate_minimal_trap_spaces(
+            make_problem()?,
+            "M",
+            &TrapSpaceEnumerationOptions {
+                max_solutions: Some(limit),
+                ..options.clone()
+            },
+        )?;
+        assert_eq!(result.len(), count, "limit {limit}");
+    }
+
+    let error = for_each_minimal_trap_space(make_problem()?, "M", &options, |_| {
+        Err(anyhow::anyhow!("stop now"))
+    })
+    .expect_err("the callback error must be propagated");
+    assert!(error.to_string().contains("stop now"), "{error}");
+    Ok(())
+}
+
+/// Validation failures (undeclared space, soft constraints) are reported for minimal
+/// enumeration too, with the extremum named in the message.
+#[test]
+fn minimal_rejects_invalid_problems() -> Result<(), anyhow::Error> {
+    let aeon = "a -?? a\nb -?? b\n";
+    let options = TrapSpaceEnumerationOptions::default();
+    let problem = problem_from_aeon(aeon)?;
+    let error = enumerate_minimal_trap_spaces(problem, "missing", &options)
+        .expect_err("an undeclared space must be rejected");
+    assert!(
+        error
+            .to_string()
+            .contains("does not declare space `missing`"),
+        "{error}"
+    );
+    assert!(error.to_string().contains("minimal"), "{error}");
+
+    let mut problem = problem_from_aeon(aeon)?;
+    problem.declare_space("M")?;
+    assert!(problem.declare_state("s"));
+    problem.assert_constraint(SoftConstraint::with_weight(
+        StateIsFixedPoint::new("s"),
+        BigRational::one(),
+    ))?;
+    let error = enumerate_minimal_trap_spaces(problem, "M", &options)
+        .expect_err("soft constraints must be rejected");
+    assert!(error.to_string().contains("soft"), "{error}");
+    assert!(error.to_string().contains("minimal"), "{error}");
     Ok(())
 }

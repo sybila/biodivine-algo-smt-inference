@@ -49,9 +49,12 @@ Unsatisfiable:
 - `perturbed-trap-unsat.aeon`
     - 2-variable PSBN with a trap space of a perturbed network (a fixed regulation) that is not compatible with the regulation properties.
 
-Maximal trap space enumeration (the `maximal-trap-spaces` command):
+Maximal and minimal trap space enumeration (the `maximal-trap-spaces` and
+`minimal-trap-spaces` commands):
 - `maximal-trap-spaces.aeon`
     - Minimal 3-variable fully specified network (`a` and `b` toggle, `c` copies `a`). It declares the candidate space `M` as a proper subspace of the universal space and disjoint from an `avoid` space. Its maximal trap spaces are `a = 0, b = 0, c = *` and `a = 1, b = 1, c = *`; use `--space M`.
+- `minimal-trap-spaces.aeon`
+    - The same network and candidate-space constraints as `maximal-trap-spaces.aeon`. Its minimal trap spaces are the fixed points `a = 0, b = 0, c = 0` and `a = 1, b = 1, c = 1`; use `--space M` with `minimal-trap-spaces`.
 - `soft-constraint.aeon`
     - A model with a declared candidate space `M` and a soft fixed-point constraint, used to check that maximal trap space enumeration rejects soft constraints with a clear error.
 - `non-boolean.aeon`

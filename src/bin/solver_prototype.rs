@@ -1,7 +1,7 @@
 use biodivine_algo_smt_inference::bn_inference::constraints::SoftConstraint;
 use biodivine_algo_smt_inference::bn_inference::{
     BlockingAtom, DEFAULT_MAX_SPEC_EXPANSION_ARITY, EnumerationOptions, InferenceProblem,
-    MaximalTrapSpacesOptions, ProblemEncoder, for_each_maximal_trap_space,
+    ProblemEncoder, TrapSpaceEnumerationOptions, TrapSpaceExtremum, for_each_trap_space,
 };
 use biodivine_algo_smt_inference::smt_solver::extensions::all_fixed_points_cegar::{
     AllFixedPointsCegarExtension, DEFAULT_MAX_CEX_PER_PROP_PER_ROUND,
@@ -130,7 +130,10 @@ enum Commands {
     Infer(InferArgs),
     /// Enumerate maximal trap spaces of a declared candidate space.
     #[command(name = "maximal-trap-spaces")]
-    MaximalTrapSpaces(MaximalTrapSpacesArgs),
+    MaximalTrapSpaces(TrapSpacesArgs),
+    /// Enumerate minimal trap spaces of a declared candidate space.
+    #[command(name = "minimal-trap-spaces")]
+    MinimalTrapSpaces(TrapSpacesArgs),
 }
 
 /// Options of the `infer` command.
@@ -235,19 +238,19 @@ struct InferArgs {
     print_cegar_candidates: bool,
 }
 
-/// Options of the `maximal-trap-spaces` command.
+/// Options shared by the `maximal-trap-spaces` and `minimal-trap-spaces` commands.
 #[derive(Args)]
-struct MaximalTrapSpacesArgs {
+struct TrapSpacesArgs {
     /// Path to an AEON file with a PSBN model and annotations.
     model_path: String,
 
     /// Name of the candidate space declared in the input model (e.g., `space : declare : M`).
     /// The model can constrain this space with position relations or variable bindings; the
-    /// enumerator adds trapness and maximality itself.
+    /// enumerator adds trapness and extremality (maximality or minimality) itself.
     #[clap(long, value_name = "NAME")]
     space: String,
 
-    /// Maximum number of maximal trap spaces to report (at least 1; unlimited by default).
+    /// Maximum number of trap spaces to report (at least 1; unlimited by default).
     #[clap(long = "solutions", value_parser = parse_solution_count)]
     solutions: Option<usize>,
 
@@ -269,7 +272,7 @@ struct MaximalTrapSpacesArgs {
     output_format: String,
 }
 
-/// The selected output format of `maximal-trap-spaces`.
+/// The selected output format of the trap-space enumeration commands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OutputFormat {
     Text,
@@ -832,9 +835,10 @@ fn run_infer(options: &SolverOptions, args: InferArgs) -> Result<(), anyhow::Err
     Ok(())
 }
 
-fn run_maximal_trap_spaces(
+fn run_trap_spaces(
     options: &SolverOptions,
-    args: MaximalTrapSpacesArgs,
+    args: TrapSpacesArgs,
+    extremum: TrapSpaceExtremum,
 ) -> Result<(), anyhow::Error> {
     let encoding = parse_monotonicity_encoding(&options.solver)?;
     let output_format = parse_output_format(&args.output_format)?;
@@ -847,7 +851,8 @@ fn run_maximal_trap_spaces(
         .collect::<BTreeMap<_, _>>();
     let space_name = args.space;
 
-    let trap_options = MaximalTrapSpacesOptions {
+    let trap_options = TrapSpaceEnumerationOptions {
+        extremum,
         encoding,
         propagate_observations: options.propagate_observations.unwrap_or(true),
         optimize_boolean_quantifiers: options.boolean_quantifier_optimization.unwrap_or(true),
@@ -860,11 +865,14 @@ fn run_maximal_trap_spaces(
         cnf_expansion_cutoff: options.cnf_expansion_cutoff,
     };
 
-    info!("Enumerating maximal trap spaces of space `{space_name}`...");
+    info!(
+        "Enumerating {} trap spaces of space `{space_name}`...",
+        extremum.label()
+    );
 
     match output_format {
         OutputFormat::Text => {
-            for_each_maximal_trap_space(problem, &space_name, &trap_options, |space| {
+            for_each_trap_space(problem, &space_name, &trap_options, |space| {
                 let values = variables
                     .iter()
                     .map(|variable| format!("{} = {}", names[variable], space[variable]))
@@ -878,7 +886,7 @@ fn run_maximal_trap_spaces(
             // Buffer the result so that an enumeration error cannot leave a partial JSON
             // document on stdout.
             let mut spaces = Vec::new();
-            for_each_maximal_trap_space(problem, &space_name, &trap_options, |space| {
+            for_each_trap_space(problem, &space_name, &trap_options, |space| {
                 spaces.push(space.clone());
                 Ok(())
             })?;
@@ -903,6 +911,11 @@ fn main() -> Result<(), anyhow::Error> {
     init_logging(&cli.solver);
     match cli.command {
         Commands::Infer(args) => run_infer(&cli.solver, args),
-        Commands::MaximalTrapSpaces(args) => run_maximal_trap_spaces(&cli.solver, args),
+        Commands::MaximalTrapSpaces(args) => {
+            run_trap_spaces(&cli.solver, args, TrapSpaceExtremum::Maximal)
+        }
+        Commands::MinimalTrapSpaces(args) => {
+            run_trap_spaces(&cli.solver, args, TrapSpaceExtremum::Minimal)
+        }
     }
 }

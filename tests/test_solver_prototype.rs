@@ -455,7 +455,11 @@ fn cli_help_documents_global_and_command_options() {
         .assert()
         .success()
         .stdout(contains("Usage: solver_prototype [OPTIONS] <COMMAND>"))
-        .stdout(contains("infer").and(contains("maximal-trap-spaces")))
+        .stdout(
+            contains("infer")
+                .and(contains("maximal-trap-spaces"))
+                .and(contains("minimal-trap-spaces")),
+        )
         .stdout(
             contains("--solver")
                 .and(contains("--propagate-observations"))
@@ -477,6 +481,21 @@ fn cli_help_documents_global_and_command_options() {
         .success()
         .stdout(contains(
             "Usage: solver_prototype maximal-trap-spaces [OPTIONS] --space <NAME> <MODEL_PATH>",
+        ))
+        .stdout(
+            contains("--space <NAME>")
+                .and(contains("--perturbation <PERTURBATION>"))
+                .and(contains("--witness-expansion-cutoff"))
+                .and(contains("--output-format <OUTPUT_FORMAT>"))
+                .and(contains("--solver")),
+        );
+
+    minimal_trap_spaces()
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(contains(
+            "Usage: solver_prototype minimal-trap-spaces [OPTIONS] --space <NAME> <MODEL_PATH>",
         ))
         .stdout(
             contains("--space <NAME>")
@@ -633,4 +652,132 @@ fn maximal_trap_spaces_rejects_unsupported_problems() {
         .assert()
         .success()
         .stdout(contains("space: a = 0, b = *, c = *\n"));
+}
+
+// Minimal trap space enumeration through the `minimal-trap-spaces` command.
+
+/// A `solver_prototype` invocation of the `minimal-trap-spaces` command.
+fn minimal_trap_spaces() -> Command {
+    let mut command = Command::cargo_bin("solver_prototype").unwrap();
+    command.arg("minimal-trap-spaces");
+    command
+}
+
+const MINIMAL_TRAP_SPACE_MODEL: &str = "data/example_trap_space/minimal-trap-spaces.aeon";
+const MINIMAL_TRAP_SPACE_RESULTS: [&str; 2] =
+    ["space: a = 0, b = 0, c = 0", "space: a = 1, b = 1, c = 1"];
+
+#[test]
+fn minimal_trap_spaces_text_with_declared_space_and_encodings() {
+    // The example model uses the same network and constraints as the maximal example, but
+    // its minimal trap spaces are the two fixed points `000` and `111`.
+    for solver in TRAP_SPACE_SOLVERS {
+        let output = minimal_trap_spaces()
+            .arg(MINIMAL_TRAP_SPACE_MODEL)
+            .args(["--space", "M"])
+            .arg(format!("--solver={solver}"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let expected = MINIMAL_TRAP_SPACE_RESULTS
+            .iter()
+            .map(|line| line.to_string())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            maximal_trap_space_lines(&output.stdout),
+            expected,
+            "encoding `{solver}`"
+        );
+    }
+
+    // Global options are also accepted before the command name.
+    Command::cargo_bin("solver_prototype")
+        .unwrap()
+        .arg("--solver=quantified-merge")
+        .arg("minimal-trap-spaces")
+        .arg(MINIMAL_TRAP_SPACE_MODEL)
+        .args(["--space", "M"])
+        .assert()
+        .success()
+        .stdout(contains("space: a = 0, b = 0, c = 0\n"))
+        .stdout(contains("space: a = 1, b = 1, c = 1\n"));
+}
+
+#[test]
+fn minimal_trap_spaces_json_output_and_solution_limit() {
+    let output = minimal_trap_spaces()
+        .arg(MINIMAL_TRAP_SPACE_MODEL)
+        .args(["--space", "M", "--output-format", "json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let results = json.as_array().expect("JSON output must be an array");
+    assert_eq!(results.len(), 2);
+    assert!(results.contains(&serde_json::json!({"a": "0", "b": "0", "c": "0"})));
+    assert!(results.contains(&serde_json::json!({"a": "1", "b": "1", "c": "1"})));
+
+    let output = minimal_trap_spaces()
+        .arg(MINIMAL_TRAP_SPACE_MODEL)
+        .args(["--space", "M", "--solutions=1"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        maximal_trap_space_lines(&output.stdout).len(),
+        1,
+        "{:?}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+
+    minimal_trap_spaces()
+        .arg(MINIMAL_TRAP_SPACE_MODEL)
+        .args(["--space", "M", "--solutions=0"])
+        .assert()
+        .failure()
+        .stderr(contains("the number of solutions must be at least 1"));
+}
+
+#[test]
+fn minimal_trap_spaces_rejects_missing_or_undeclared_space() {
+    minimal_trap_spaces()
+        .arg(MINIMAL_TRAP_SPACE_MODEL)
+        .assert()
+        .failure()
+        .stderr(contains("required arguments were not provided").and(contains("--space <NAME>")));
+
+    minimal_trap_spaces()
+        .arg(MINIMAL_TRAP_SPACE_MODEL)
+        .args(["--space", "missing"])
+        .assert()
+        .failure()
+        .stderr(contains("does not declare space `missing`"));
+}
+
+#[test]
+fn minimal_trap_spaces_rejects_unsupported_problems() {
+    minimal_trap_spaces()
+        .arg("data/example_trap_space/soft-constraint.aeon")
+        .args(["--space", "M"])
+        .assert()
+        .failure()
+        .stderr(contains("only supports hard constraints"));
+
+    minimal_trap_spaces()
+        .arg("data/example_trap_space/non-boolean.aeon")
+        .args(["--space", "M"])
+        .assert()
+        .failure()
+        .stderr(contains("only supported in Boolean models"));
+
+    minimal_trap_spaces()
+        .arg("data/example_trap_space/perturbed-trap.aeon")
+        .args(["--space", "ts_ko", "--perturbation", "inferred"])
+        .assert()
+        .failure()
+        .stderr(
+            contains("only supports concrete fixed perturbations")
+                .and(contains("inferred"))
+                .and(contains("issues/18")),
+        );
 }
