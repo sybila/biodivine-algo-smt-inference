@@ -16,7 +16,9 @@ The available commands are:
 - `infer` — infer a model and optionally enumerate solutions, with usage
   `solver_prototype [GLOBAL OPTIONS] infer [OPTIONS] <INPUT_PATH>`; its options are described below.
 - `maximal-trap-spaces` — enumerate maximal trap spaces of a declared candidate space; see
-  *Maximal trap space enumeration* below.
+   *Extremal trap space enumeration* below.
+- `minimal-trap-spaces` — enumerate minimal trap spaces of a declared candidate space; see
+   *Extremal trap space enumeration* below.
 
 Run `solver_prototype --help` and `solver_prototype <COMMAND> --help` for the complete option
 lists.
@@ -187,7 +189,7 @@ The relations are always hard (no `weight` or `priority_class`), Boolean-only, a
 #! space : intersects : M : overlap :
 ```
 
-**Maximal trap space enumeration** The library functions `enumerate_maximal_trap_spaces(problem, "M", &options)` and `for_each_maximal_trap_space(problem, "M", &options, callback)` enumerate the maximal trap spaces of a space declared in the inference problem (e.g. `space : declare : M`). They take the **name of the declared space**, not a concrete target: impose any constraints on `M` in the problem, for example the position relations `space : subspace : M : target :` and `space : disjoint : M : avoid :`, or binding comparisons on `#M/...`. The enumerator validates that the space exists, automatically adds `space : trap_space : M :` in the selected context (the wild type by default, or the concrete-fixed perturbation named in `MaximalTrapSpacesOptions::perturbation`), and keeps all user constraints as ordinary hard constraints. With `C` the hard constraints of the problem, the result is the union over valid networks of the inclusion-maximal elements of `{ T | T is a trap space of the network and T satisfies C }`: maximality is assessed among the constraint-satisfying trap spaces, so a constraint that excludes a larger trap space makes a smaller one maximal. Problems with soft constraints and non-Boolean models are rejected. Examples: `data/example_trap_space/position-constraints.aeon` and the benchmark harness in `data/benchmarks/maximal-trap-spaces/`.
+**Extremal trap space enumeration** The library functions `enumerate_extremal_trap_spaces(problem, "M", &options)` and `for_each_extremal_trap_space(problem, "M", &options, callback)` enumerate the trap spaces of a space declared in the inference problem (e.g. `space : declare : M`), reporting the inclusion-maximal or inclusion-minimal ones according to `ExtremalTrapSpacesOptions::extremum` (maximal by default). The wrappers `enumerate_maximal_trap_spaces` / `for_each_maximal_trap_space` and `enumerate_minimal_trap_spaces` / `for_each_minimal_trap_space` fix the extremum. They take the **name of the declared space**, not a concrete target: impose any constraints on `M` in the problem, for example the position relations `space : subspace : M : target :` and `space : disjoint : M : avoid :`, or binding comparisons on `#M/...`. The enumerator validates that the space exists, automatically adds `space : trap_space : M :` in the selected context (the wild type by default, or the concrete-fixed perturbation named in `ExtremalTrapSpacesOptions::perturbation`), and keeps all user constraints as ordinary hard constraints. With `C` the hard constraints of the problem, the result is the union over valid networks of the inclusion-maximal (resp. inclusion-minimal) elements of `{ T | T is a trap space of the network and T satisfies C }`: extremality is assessed among the constraint-satisfying trap spaces, so a constraint that excludes a larger (resp. smaller) trap space makes a smaller (resp. larger) one extremal. Problems with soft constraints and non-Boolean models are rejected. Examples: `data/example_trap_space/position-constraints.aeon` and the benchmark harness in `data/benchmarks/maximal-trap-spaces/`.
 
 **Update functions on spaces** `$v/#space` is the update function of `v` on every state in a given space (projected to the regulators of `v`), as `$v/state` is the update function of `v` in single state. Compared with a constant, it requires one output on the whole cube: `equal` with `0` / `1`, or `not_equal` (the other output). The right side must be a constant, and the line is always hard (no `weight` or `priority_class` for now). Under `perturbed : <name>`, it constrains the update function of the perturbed network. If some variable is not specified in the space (not bound to `1`/`0`/`*`), the solver chooses what it evaluates to. Examples: `data/example_trap_space/update-function-on-space.aeon` and, with the cube below in a whole network, `update-function-on-space-larger.aeon`.
 
@@ -341,33 +343,39 @@ only at such points. `--fn-point-blocking-strategy` selects which points are blo
 Unless new function applications are added during the enumeration (e.g., by a lazy solver extension),
 `exclude-blocks` and `first-pre-check` block the same points and report the same solutions.
 
-### Maximal trap space enumeration
+### Extremal trap space enumeration
 
-The `maximal-trap-spaces` command enumerates the [maximal trap spaces] of the networks satisfying
-the inference problem, for a candidate space declared in the model:
+The `maximal-trap-spaces` and `minimal-trap-spaces` commands enumerate the [maximal trap spaces]
+(resp. inclusion-minimal trap spaces) of the networks satisfying the inference problem, for a
+candidate space declared in the model:
 
 ```
 solver_prototype [GLOBAL OPTIONS] maximal-trap-spaces --space <NAME> [OPTIONS] <INPUT_PATH>
+solver_prototype [GLOBAL OPTIONS] minimal-trap-spaces --space <NAME> [OPTIONS] <INPUT_PATH>
 ```
 
-The `.aeon` model declares the candidate space (e.g. `space : declare : M`) and any position
-constraints on it (`space : subspace : M : target :`, `space : proper_subspace : M : top :`,
+Both commands share the same options and the same underlying enumerator (minimal enumeration is
+the dual of maximal: levels are walked from most fixed variables downwards and superspaces of
+found trap spaces are blocked instead of subspaces). The `.aeon` model declares the candidate
+space (e.g. `space : declare : M`) and any position constraints on it
+(`space : subspace : M : target :`, `space : proper_subspace : M : top :`,
 `space : disjoint : M : avoid :`, …; see *Space position relations* above) or variable bindings.
 The enumerator adds the trap-space requirement for the selected space in the evaluated network
-context and reports the inclusion-maximal spaces that satisfy all hard constraints of the
-problem. A space `T` is reported if some valid network has `T` as a constraint-satisfying trap
-space and no strict superspace `U` of `T` is also a constraint-satisfying trap space of that same
-network. Each distinct space is reported once, and the result is the union over all valid
-networks. Order is unspecified.
+context and reports the inclusion-maximal (resp. inclusion-minimal) spaces that satisfy all hard
+constraints of the problem. A space `T` is reported if some valid network has `T` as a
+constraint-satisfying trap space and no strict superspace `U` (resp. strict subspace `U`) of `T`
+is also a constraint-satisfying trap space of that same network. Each distinct space is reported
+once, and the result is the union over all valid networks. Order is unspecified.
 
-**Scope.** Maximal trap space enumeration supports Boolean models with hard constraints only.
+**Scope.** Extremal trap space enumeration supports Boolean models with hard constraints only.
 Problems with any soft constraint (including a soft `all_fixed_points` property) and non-Boolean
 models are rejected with an error. By default the wild type is evaluated even when the inference
 problem contains perturbations; `--perturbation <NAME>` selects a concrete fixed perturbation as
 the evaluated network context (all entries must be applied unconditionally with fixed constants;
 candidate `may` entries and inferred `?` values are rejected for now).
 
-**Options.** All global solver and encoding options above apply. Command options:
+**Options.** All global solver and encoding options above apply. Command options (identical for
+both commands):
 
 - `--space NAME` (required): name of the candidate space declared in the input model. A missing or
   undeclared space is rejected with a clear error.
@@ -394,6 +402,18 @@ space: a = 1, b = 1, c = *
 cargo run --release --bin solver_prototype -- maximal-trap-spaces \
     data/example_trap_space/maximal-trap-spaces.aeon --space M --output-format json
 [{"a":"0","b":"0","c":"*"},{"a":"1","b":"1","c":"*"}]
+```
+
+In `data/example_trap_space/minimal-trap-spaces.aeon`, every update function flips its input,
+so there is no fixed point and no singleton trap space. The minimal trap spaces leave `c`
+free (fixing it would destroy trapness), while the only maximal trap space is the universal
+space:
+
+```
+cargo run --release --bin solver_prototype -- minimal-trap-spaces \
+    data/example_trap_space/minimal-trap-spaces.aeon --space M
+space: a = 1, b = 0, c = *
+space: a = 0, b = 1, c = *
 ```
 
 The order of the reported spaces is unspecified. Missing/undeclared candidate spaces,

@@ -1,0 +1,20 @@
+# Minimal fully specified Boolean network for minimal trap space enumeration.
+#
+# `a` and `b` inhibit each other and `c` inhibits itself, so every update function flips
+# its input: there is no fixed point, and no singleton can be a trap space (fixing `c`
+# would require `f_c = !c` to stay at that value). The trap spaces are the universal
+# space and the two spaces with `a` and `b` fixed and `c` free. The minimal trap spaces
+# are therefore `a = 1, b = 0, c = *` and `a = 0, b = 1, c = *`: they are not single
+# states, because fixing `c` to `0` or `1` destroys trapness. The only maximal trap
+# space is the universal space. Compare with `maximal-trap-spaces.aeon`, whose minimal
+# trap spaces are its fixed points.
+
+b -| a
+a -| b
+c -| c
+
+$a: !b
+$b: !a
+$c: !c
+
+#! space : declare : M

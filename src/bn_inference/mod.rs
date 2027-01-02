@@ -31,9 +31,12 @@ pub mod constraints;
 mod enumeration;
 pub use enumeration::{BlockingAtom, EnumerationOptions};
 
-mod maximal_trap_spaces;
-pub use maximal_trap_spaces::{
-    MaximalTrapSpacesOptions, enumerate_maximal_trap_spaces, for_each_maximal_trap_space,
+mod extremal_trap_spaces;
+pub use extremal_trap_spaces::{
+    ExtremalTrapSpacesOptions, MaximalTrapSpacesOptions, MinimalTrapSpacesOptions,
+    TrapSpaceExtremum, enumerate_extremal_trap_spaces, enumerate_maximal_trap_spaces,
+    enumerate_minimal_trap_spaces, for_each_extremal_trap_space, for_each_maximal_trap_space,
+    for_each_minimal_trap_space,
 };
 
 #[cfg(test)]

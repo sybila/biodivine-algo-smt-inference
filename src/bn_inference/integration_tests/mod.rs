@@ -30,8 +30,9 @@ mod space_relations;
 /// The legacy JSON annotations `#! fix` and `#! trap`.
 mod legacy_annotations;
 
-/// Maximal trap space enumeration: oracle tests and the `¬TrapSpace(X)` helper tests.
-mod maximal_trap_spaces;
+/// Extremal (maximal and minimal) trap space enumeration: oracle tests and the
+/// `¬TrapSpace(X)` helper tests.
+mod extremal_trap_spaces;
 
 use crate::bn_inference::{BlockingAtom, EnumerationOptions, InferenceProblem, ProblemEncoder};
 use crate::smt_solver::SoftConstraintStrategy;
